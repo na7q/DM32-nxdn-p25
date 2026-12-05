@@ -1,0 +1,116 @@
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -112,14 +112,15 @@
+ 
+ // ======================= Hub =======================
+ 
+-enum { HUB_LAST_CALLER, HUB_CONTACTS, HUB_MESSAGES, HUB_RECENT, HUB_ZONES, HUB_CHANNELS, HUB_TOOLS, HUB_SETTINGS };
++enum { HUB_LAST_CALLER, HUB_CONTACTS, HUB_MESSAGES, HUB_RECENT, HUB_ZONES, HUB_CHANNELS, HUB_TOOLS, HUB_SETTINGS,
++       HUB_QUICK, HUB_COUNT };
+ 
+ static bool hub_has_last(void)
+ {
+ 	return !ui_has_action(ACT_CONTEXT);	// few-key boards: "Last caller" stands in for CONTEXT (7.5)
+ }
+ 
+-static uint16_t hub_count(void) { return hub_has_last() ? 8 : 7; }
++static uint16_t hub_count(void) { return HUB_COUNT - (hub_has_last() ? 0 : 1); }
+ 
+ static uint8_t hub_entry(uint16_t i)
+ {
+@@ -130,7 +131,8 @@
+ {
+ 	static const tr_id_t names[] = { TRN(HUB_ROW_LAST_CALLER, "Last caller"), TRN(TITLE_CONTACTS, "Contacts"),
+ 		TRN(TITLE_MESSAGES, "Messages"), TRN(TITLE_RECENT, "Recent"), TRN(TITLE_ZONES, "Zones"),
+-		TRN(TITLE_CHANNELS, "Channels"), TRN(TITLE_TOOLS, "Tools"), TRN(TITLE_SETTINGS, "Settings") };
++		TRN(TITLE_CHANNELS, "Channels"), TRN(TITLE_TOOLS, "Tools"), TRN(TITLE_SETTINGS, "Settings"),
++		TRN(TITLE_QUICK_SETTINGS, "Quick Settings") };
+ 	uint8_t e = hub_entry(i);
+ 	str_copy(it->label, sizeof it->label, tr(names[e]));
+ 	item_num(it, e);
+@@ -156,7 +158,7 @@
+ static void hub_select(uint16_t i, bool hold)
+ {
+ 	static const uint8_t scr[] = { SCR_RECENT, SCR_CONTACTS, SCR_MESSAGES, SCR_RECENT, SCR_ZONES, SCR_CHANNELS,
+-				       SCR_TOOLS, SCR_SETTINGS };
++				       SCR_TOOLS, SCR_SETTINGS, SCR_QUICK };
+ 	(void)hold;
+ 	uint8_t e = hub_entry(i);
+ 	if (e == HUB_LAST_CALLER) {
+@@ -179,7 +181,7 @@
+ }
+ 
+ static const ui_scr_def_t hub_screen = {
+-	.name = "hub", .flags = SF_LIST | SF_NUMBERED | SF_FIELD, .hint = TRN(HINT_1_7_OPEN_BACK, "1-7 open  Back"),
++	.name = "hub", .flags = SF_LIST | SF_NUMBERED | SF_FIELD, .hint = TRN(HINT_1_8_OPEN_BACK, "1-8 open  Back"),
+ 	.count = hub_count, .item = hub_item, .select = hub_select,
+ };
+ 
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -5560,7 +5560,7 @@
+     case '4': idx = 4; break;
+     case '5': idx = 5; break;
+     case '6': idx = 6; break;
+-    case '7': idx = 3; break;
++    case '7': case '8': idx = 3; break;
+     default: return x;
+     }
+     int sz = row_h - 2;
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1690,7 +1690,7 @@
+ 	  "talk=3100 pos=4 screen=home", 1, false },
+ 	{ "N encoder: down a list", "ok", "enc+ enc+", "focus=Recent", 2, false },
+ 	{ "N encoder: back up a list", "ok enc+ enc+", "enc-", "focus=Messages", 1, false },
+-	{ "N encoder: wraps up to the last row", "ok", "enc-", "focus=Settings", 1, false },
++	{ "N encoder: wraps up to the last row", "ok", "enc-", "focus=Quick_Settings", 1, false },
+ 	{ "N encoder: a number goes up", "ok 7 2 ok", "enc+", "focus=Brightness", 1, false },
+ 	{ "P auto power off warns", "ok 7 7 down ok long:back", "wait:1741000", "banner=Switching_off poweroff=0", 0,
+ 	  false },
+@@ -1724,7 +1724,7 @@
+ 	  "writes=1 toast=Saved_channel_3", 1, true },
+ #endif
+ 	// No programmable keys: the Keys group ends at its three general rows (ui.md 3.1)
+-	{ "F no key rows without keys", "ok up ok up up up up ok", "down down down", "focus=Long hides=Key_1", 3, false },
++	{ "F no key rows without keys", "ok up up ok up up up up ok", "down down down", "focus=Long hides=Key_1", 3, false },
+ #if CONFIG_ZONE_EDIT
+ 	// No CONTEXT: long OK opens a zone's list in Zones and Channel actions in the list (information-architecture 7.5)
+ 	{ "F 23 move the channel in use down", "", "ok down down down down ok long:ok long:ok down ok",
+@@ -2338,7 +2338,9 @@
+ 		"dlmode:fm long:ctx expect:screen=home expect:toast=No_adjustable_talkgroup_in_this_mode",
+ 		"ok 7 8 up ok ok long:back dlmode:dmr long:ctx expect:screen=picker back",
+ 		"ok 7 8 up up ok ok ok ok expect:shows=Power_level long:back reboot ctx expect:power=5",
+-		"ok 7 8 up up up ok ok expect:shows=Talk_target long:back long:quick expect:screen=picker",
++		"ok 7 8 up up up ok ok expect:shows=Talk_target long:back long:quick expect:screen=picker back",
++		"quick expect:screen=recent back ok 8 expect:screen=quick back expect:screen=hub "
++			"back ok up expect:focus=Quick_Settings ok expect:screen=quick",
+ 	};
+ 	sim_reset(sim_geom_find("240x320i10x5"), SIM_MAP_K);
+ 	for (unsigned i = 0; i < sizeof scripts / sizeof scripts[0]; i++) {
+@@ -2748,21 +2750,21 @@
+ static void factory_menu_icon_checks(void)
+ {
+     static const char *const sizes[] = { "240x320", "240x320i10x5" };
+-    static const char *const labels[] = {"Contacts", "Messages", "Recent", "Zones", "Channels", "Tools", "Settings"};
++    static const char *const labels[] = {"Contacts", "Messages", "Recent", "Zones", "Channels", "Tools", "Settings", "Quick Settings"};
+     for (unsigned g = 0; g < 2; ++g) {
+         char err[240] = "", issues[1][160];
+         sim_reset(sim_geom_find(sizes[g]), SIM_MAP_K);
+         if (!sim_run("ok 7 2 down down down down down down down down expect:shows=Visual_style ok ok ok expect:shows=Factory_Classic long:back wait:2000 ok", err, sizeof err)) {
+             printf("FAIL menu icons setup [%s]: %s\n", sizes[g], err); fails++; continue;
+         }
+-        for (unsigned focus = 0; focus < 7; ++focus) {
++        for (unsigned focus = 0; focus < sizeof labels / sizeof labels[0]; ++focus) {
+             if (focus && !sim_run("down", err, sizeof err)) { fails++; break; }
+             int x = sim_text_x(labels[0]);
+             bool good = x > 20;
+-            for (unsigned i = 1; i < 7; ++i) good = good && sim_text_x(labels[i]) == x;
++            for (unsigned i = 1; i < sizeof labels / sizeof labels[0]; ++i) good = good && sim_text_x(labels[i]) == x;
+             if (!good || sim_layout_issues(issues, 1)) {
+                 printf("FAIL menu icon alignment [%s focus %u]\n", sizes[g], focus); fails++;
+-            } else printf("# PASS all 7 menu labels aligned [%s focus %u x=%d]\n", sizes[g], focus, x);
++            } else printf("# PASS all 8 menu labels aligned [%s focus %u x=%d]\n", sizes[g], focus, x);
+ 
+         }
+     }

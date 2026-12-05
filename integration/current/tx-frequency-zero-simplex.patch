@@ -1,0 +1,58 @@
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -1404,10 +1404,11 @@
+ {
+ 	if (ui_st.entry_len == 0)
+ 		return true;	// nothing typed: as Up / Down left it
+-	uint32_t hz = ui_freq_entry_hz(ui_st.entry_digits, ui_st.entry_len);
+-	if (hz == 0)
++	bool simplex = ui_st.entry_len == 1 && ui_st.entry_digits[0] == '0';
++	uint32_t hz = simplex ? 0 : ui_freq_entry_hz(ui_st.entry_digits, ui_st.entry_len);
++	if (!simplex && hz == 0)
+ 		return false;
+-	if (!board_in_band(hz, true)) {
++	if (!board_in_band(simplex ? view->ch.rx_hz : hz, true)) {
+ 		ui_toast(TR(QUICK_TOAST_CANT_TX_THERE, "Can't transmit there"));
+ 		return false;
+ 	}
+@@ -2178,6 +2178,14 @@
+ 				radio_req_squelch(n > 0 ? 1 : -1);
+ 			ui_st.quick_edit = false;
+ 		} else if (ui_st.quick_edit && kind == QT_SPLIT) {
++			if (ui_st.entry_len == 1 && ui_st.entry_digits[0] == '0')
++				entry_cancel();
++			if (ui_st.entry_len == 0 && d == 0) {
++				memcpy(ui_st.entry_digits, "0", 2);
++				ui_st.entry_len = 1;
++				dirty = true;
++				return true;
++			}
+ 			if (ui_st.entry_len >= UI_ENTRY_MAX)
+ 				ui_toast(TR(QUICK_TOAST_ALL_DIGITS_TYPED, "All digits typed: OK sets TX"));
+ 			else
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -6340,6 +6340,8 @@
+ 		return TR(QUICK_HINT_SPLIT, TEXT_ALT_OPEN "Up/Dn: +/- offset  Type: TX freq"
+ 			TEXT_ALT_NEXT "Up/Dn +/- offset  0-9 TX freq"
+ 			TEXT_ALT_NEXT "Up/Dn offset  0-9 TX freq" TEXT_ALT_NEXT "Up/Dn +/-  0-9 TX freq" TEXT_ALT_CLOSE);
++	if (s->entry_len == 1 && s->entry_digits[0] == '0')
++		return TR(QUICK_HINT_ZERO_OFFSET, "0: Offset off  OK sets");
+ 	sbuf_t b;
+ 	sb_init(&b, buf, len);
+ 	sb_str(&b, "TX ");
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -868,6 +868,12 @@
+ 	  "freq=146520000 txfreq=147120000 shows=+600k", 4, false },
+ 	{ "18 VFO split: Down from Off subtracts it", "ok 4 up ok", "quick 5 down ok", "txfreq=145920000", 4, false },
+ 	{ "18 VFO split: back to Off", "ok 4 up ok quick 5 up ok", "5 down ok", "txfreq=146520000 shows=Off", 3, false },
++	{ "18 FM VFO split: zero clears a positive offset", "ok 4 up ok ok 8 5 up ok",
++	  "5 0 ok", "freq=146520000 txfreq=146520000 shows=Off", 3, false },
++	{ "18 FM VFO split: zero clears a negative offset", "ok 4 up ok quick 5 down ok",
++	  "5 0 ok", "freq=146520000 txfreq=146520000 shows=Off", 3, false },
++	{ "18 FM VFO split: zero waits for confirmation", "ok 4 up ok quick 5 up ok",
++	  "5 0", "txfreq=147120000 shows=Offset_off", 2, false },
+ 	{ "18 VFO split: a typed TX frequency", "ok 4 up ok", "quick 5 1 4 7 0 0 ok", "freq=146520000 txfreq=147000000",
+ 	  8, false },
+ 	{ "18 VFO split: BACK takes a digit back", "ok 4 up ok quick 5 1 4 7", "back", "screen=quick shows=14", 1, false },

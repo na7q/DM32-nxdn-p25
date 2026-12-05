@@ -1,0 +1,138 @@
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -159,6 +159,9 @@
+ 
+ extern const ui_scr_def_t *const ui_scr[SCR_COUNT];
+ extern ui_state_t ui_st;
++#if CONFIG_KEY_ASSIGN
++const char *ui_keyfn_press_name(uint8_t fn);
++#endif
+ extern ui_target_t ui_target;		// the target of SCR_ACTIONS / SCR_COMPOSE
+ 
+ const radio_view_t *ui_view(void);
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8954,6 +8954,14 @@
+ 					     TRN(KEYFN_VALUE_SCAN_SKIP, "Scan skip"),
+ 					     TRN(KEYFN_VALUE_MONITOR_TOGGLE, "Monitor toggle"),
+ };
++const char *ui_keyfn_press_name(uint8_t fn)
++{
++	for (unsigned i = 0; i < sizeof v_keyfn_press / sizeof v_keyfn_press[0]; i++)
++		if (v_keyfn_press[i] == fn)
++			return tr(n_keyfn_press[i]);
++	return NULL;
++}
++
+ static const int16_t v_keyfn_hold[] = { KEYFN_DEFAULT, KEYFN_RECENT_CALLS, KEYFN_ENTER_TG, KEYFN_NONE, KEYFN_TALK_TARGET, KEYFN_POWER, KEYFN_ZONE_UP,
+ 					KEYFN_ZONE_DOWN, KEYFN_SCAN,
+ #if CONFIG_DMR_EMERGENCY
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -81,7 +81,10 @@
+ // side key set to key lock could unlock it
+ static bool has_unlock_key;
+ static int16_t knob_last = -1;	// the volume knob's position last seen, -1 = none since start-up
+-static char home_hint[32];
++static char home_hint[64];
++#if CONFIG_KEY_ASSIGN
++static bool has_assignable_star;
++#endif
+ 
+ // The hint's keys part, in the language in use: the quick settings key, or holding OK on a radio without it
+ static const char *home_hint_keys(void)
+@@ -2637,6 +2640,10 @@
+ 	hear_all_key = 0;
+ #endif
+ 	has_quick_key = ui_has_action(ACT_QUICK);
++#if CONFIG_KEY_ASSIGN
++	has_assignable_star = keyassign_symbol_available(board.keymap, board.keymap_len,
++		board.side_key_count + board.home_key_count, KEYASSIGN_STAR_ROLE, false);
++#endif
+ 	has_unlock_key = has_quick_key || ui_has_action(ACT_BACK);
+ 	has_context_key = ui_has_action(ACT_CONTEXT);
+ 	// ui_app_tick builds it again each tick, in the language in use then
+@@ -3526,8 +3533,23 @@
+ 	char name[12];
+ 	sbuf_t b;
+ 	sb_init(&b, home_hint, sizeof home_hint);
+-	sb_str(&b, home_hint_keys());
+-	if (has_context_key && recent_n && caller_target(&t)) {
++#if CONFIG_KEY_ASSIGN
++	uint8_t star_fn = KEYFN_DEFAULT;
++	if (has_assignable_star)
++		star_fn = (uint8_t)ui_svc_setting_get(UI_SET_STAR_PRESS);
++	ui_st.home_star_assigned = star_fn != KEYFN_DEFAULT;
++	if (ui_st.home_star_assigned) {
++		const char *label = star_fn != KEYFN_NONE ? ui_keyfn_press_name(star_fn) : NULL;
++		if (label != NULL) {
++			sb_str(&b, "* ");
++			sb_str(&b, label);
++			sb_str(&b, "  ");
++		}
++		sb_str(&b, view->vfo ? TR(HOME_HINT_VFO_TUNING, "0-9 freq  Up/Dn") : TR(HOME_HINT_OK_MENU, "OK Menu"));
++	} else
++#endif
++		sb_str(&b, home_hint_keys());
++	if (has_context_key && recent_n && caller_target(&t) && !(view->vfo && ui_st.home_star_assigned)) {
+ 		sb_str(&b, "  # ");
+ 		if (t.name[0]) {
+ 			memcpy(name, t.name, sizeof name - 1);
+--- a/core/ui/ui_screens.h
++++ b/core/ui/ui_screens.h
+@@ -158,6 +158,7 @@
+ 	bool knob_lock;		// the volume knob does nothing while the keys are locked (Knob when locked Off)
+ 	uint16_t auto_off_min;	// switch off after this long without use, 0 = never (Settings > Power saving)
+ 	uint16_t unread;	// unread messages
++	bool home_star_assigned;
+ 	const char *home_hint;	// the hint for Home's idle state, built from the board's keys ("OK Menu *Quick #Joe")
+ 	ui_banner_t banner;
+ #if CONFIG_DUAL_WATCH
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -3386,7 +3386,7 @@
+ 			TR(HOME_HINT_TALK_TARGET_CHANNEL, TEXT_ALT_OPEN "Back: channel's talkgroup"
+ 				TEXT_ALT_NEXT "Back default target" TEXT_ALT_CLOSE);
+ #endif
+-	if (v->vfo)
++	if (v->vfo && !s->home_star_assigned)
+ 		return TR(HOME_HINT_VFO, "0-9 freq  * Quick  Up/Dn");
+ 	return s->home_hint != NULL ? s->home_hint : TR(HOME_HINT_MENU_QUICK, "OK Menu  * Quick");
+ }
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -11,5 +11,6 @@
+ #include <stdio.h>
+ #include <string.h>
++#include "input/keyassign.h"
+ #include "sim/ui_sim.h"
+ #include "ui/ui_app.h"
+ #include "ui/ui_nav.h"
+@@ -2358,6 +2359,27 @@
+ 		}
+ 	}
+ 	puts("# PASS # hold choices, reboot, direct group entry and ranges");
++
++	char err[256] = "";
++	sim_reset(sim_geom_find("240x320i10x5"), SIM_MAP_K);
++	if (!sim_run("hints:on wait:3000 expect:shows=*_Quick", err, sizeof err))
++		goto hint_failed;
++	ui_svc_setting_set(UI_SET_STAR_PRESS, KEYFN_VFO_TOGGLE);
++	if (!sim_run("wait:1100 expect:shows=*_VFO/Channel expect:hides=*_Quick "
++	             "quick wait:3000 expect:vfo=1 expect:shows=*_VFO/Channel expect:hides=*_Quick", err, sizeof err))
++		goto hint_failed;
++	ui_svc_setting_set(UI_SET_STAR_PRESS, KEYFN_NONE);
++	if (!sim_run("wait:1100 expect:shows=0-9_freq expect:hides=*_VFO/Channel expect:hides=*_Quick", err, sizeof err))
++		goto hint_failed;
++	ui_svc_setting_set(UI_SET_STAR_PRESS, KEYFN_DEFAULT);
++	if (!sim_run("wait:1100 expect:shows=*_Quick", err, sizeof err))
++		goto hint_failed;
++	puts("# PASS Home star hint follows the short-press assignment");
++	return;
++
++hint_failed:
++	printf("FAIL Home star hint: %s\n", err);
++	fails++;
+ }
+ #endif
+ 

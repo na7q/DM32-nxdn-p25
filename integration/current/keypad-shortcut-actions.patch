@@ -1,0 +1,282 @@
+--- a/core/input/keyassign.h
++++ b/core/input/keyassign.h
+@@ -75,7 +75,7 @@
+ 	}
+ 	return found;
+ }
+-bool keyassign_symbol_allowed(uint8_t fn);
++bool keyassign_symbol_allowed(uint8_t fn, bool hold);
+ // The input action a function sends (ACT_NONE for Default and Nothing)
+ uint8_t keyassign_action(uint8_t fn);
+ // The function in role's press or long press slot: KEYFN_DEFAULT without the marker or for a value not allowed there
+--- a/core/input/keyassign.c
++++ b/core/input/keyassign.c
+@@ -56,9 +56,9 @@
+ 	return keyassign_allowed(fn, hold) && fn != KEYFN_MONITOR && fn != KEYFN_TONE_BURST && fn != KEYFN_EMERGENCY;
+ }
+ 
+-bool keyassign_symbol_allowed(uint8_t fn)
+-{
+-	return fn == KEYFN_DEFAULT || fn == KEYFN_RECENT_CALLS || fn == KEYFN_ENTER_TG;
++bool keyassign_symbol_allowed(uint8_t fn, bool hold)
++{
++	return keyassign_home_allowed(fn, hold);
+ }
+ 
+ uint8_t keyassign_action(uint8_t fn)
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -2081,7 +2081,7 @@
+ 	}
+ 	if (ui_set_symbol_key(id)) {
+ 		uint8_t fn = keyassign_get(key_slots, key_symbol_role(id), ui_set_symbol_hold(id));
+-		return keyassign_symbol_allowed(fn) ? fn : KEYFN_DEFAULT;
++		return keyassign_symbol_allowed(fn, ui_set_symbol_hold(id)) ? fn : KEYFN_DEFAULT;
+ 	}
+ 	uint8_t k = (uint8_t)(id - UI_SET_KEY_FIRST);
+ 	uint8_t fn = keyassign_get(key_slots, k / 2u, (k & 1u) != 0);
+@@ -2115,7 +2115,7 @@
+ 	if (ui_set_symbol_key(id))
+ 		return keyassign_symbol_available(board.keymap, board.keymap_len, board.side_key_count + board.home_key_count,
+ 						  key_symbol_role(id), ui_set_symbol_hold(id)) &&
+-		       keyassign_symbol_allowed((uint8_t)value);
++		       keyassign_symbol_allowed((uint8_t)value, ui_set_symbol_hold(id));
+ 	if (id < UI_SET_KEY_FIRST || id > UI_SET_KEY_LAST || value == KEYFN_RECENT_CALLS || value == KEYFN_ENTER_TG) {
+ 		return false;
+ 	}
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -2834,18 +2834,18 @@
+ #endif
+ 
+ #if CONFIG_KEY_ASSIGN
+-static bool symbol_shortcut(const input_event_t *ev)
+-{
+-	if (sp != 0 || ui_st.entry || ui_st.scanning || view->scan || ptt_held || view->state == RS_TX ||
++static uint8_t symbol_shortcut(const input_event_t *ev)
++{
++	if (sp != 0 || ui_st.entry || ptt_held || view->state == RS_TX ||
+ 	    (ev->gesture != GESTURE_PRESS && ev->gesture != GESTURE_LONG))
+-		return false;
++		return KEYFN_DEFAULT;
+ 	bool hold = ev->gesture == GESTURE_LONG;
+ 	uint8_t id, role;
+ 	switch (ev->action) {
+ 	case ACT_CONTEXT:
+ 		if (!hold && ui_st.banner.kind != UI_BANNER_NONE &&
+ 		    ui_st.banner.kind != UI_BANNER_RESULT && ui_st.banner.kind != UI_BANNER_INFO)
+-			return false;
++			return KEYFN_DEFAULT;
+ 		id = hold ? UI_SET_HASH_HOLD : UI_SET_HASH_PRESS;
+ 		role = KEYASSIGN_HASH_ROLE;
+ 		break;
+@@ -2854,24 +2854,16 @@
+ 		role = KEYASSIGN_STAR_ROLE;
+ 		break;
+ 	default:
+-		return false;
++		return KEYFN_DEFAULT;
+ 	}
+ 	if (!keyassign_symbol_available(board.keymap, board.keymap_len, board.side_key_count + board.home_key_count,
+ 					role, hold))
+-		return false;
+-	switch (ui_svc_setting_get(id)) {
+-	case KEYFN_RECENT_CALLS:
+-		ui_push(SCR_RECENT, 0);
+-		return true;
+-	case KEYFN_ENTER_TG:
+-		if (radio_group_target_max(view) != 0)
+-			ui_push(SCR_GROUP_DIAL, 0);
+-		else
+-			ui_toast(TR(GROUP_DIAL_UNSUPPORTED, "No adjustable talkgroup in this mode"));
+-		return true;
+-	default:
+-		return false;
+-	}
++		return KEYFN_DEFAULT;
++	uint8_t fn = (uint8_t)ui_svc_setting_get(id);
++	// Leave the normal scan controls available, except when this key was assigned to control the scan.
++	if ((ui_st.scanning || view->scan) && fn != KEYFN_SCAN && fn != KEYFN_SCAN_SKIP)
++		return KEYFN_DEFAULT;
++	return fn;
+ }
+ #endif
+ 
+@@ -2939,8 +2931,29 @@
+ 	bool typing = stack[sp].scr == SCR_TEXT || stack[sp].scr == SCR_APRS_TO ||
+ 		stack[sp].scr == SCR_MESSAGE_TEXT;
+ #if CONFIG_KEY_ASSIGN
+-	if (!ui_st.locked && !view->hotspot && symbol_shortcut(ev))
+-		return;
++	if (!ui_st.locked && !view->hotspot) {
++		uint8_t fn = symbol_shortcut(ev);
++		switch (fn) {
++		case KEYFN_DEFAULT:
++			break;
++		case KEYFN_RECENT_CALLS:
++			ui_push(SCR_RECENT, 0);
++			return;
++		case KEYFN_ENTER_TG:
++			if (radio_group_target_max(view) != 0)
++				ui_push(SCR_GROUP_DIAL, 0);
++			else
++				ui_toast(TR(GROUP_DIAL_UNSUPPORTED, "No adjustable talkgroup in this mode"));
++			return;
++		default:
++			home_ev = *ev;
++			home_ev.action = keyassign_action(fn);
++			if (home_ev.action == ACT_NONE)
++				return;
++			ev = &home_ev;
++			break;
++		}
++	}
+ #endif
+ 	bool lock_key = has_quick_key ? (ev->action == ACT_QUICK && ev->gesture == GESTURE_LONG && (sp == 0 || ui_st.locked)) :
+ 		(ev->action == ACT_BACK && ev->gesture == GESTURE_LONG && ui_st.locked);
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8905,7 +8905,7 @@
+ #if CONFIG_KEY_ASSIGN
+ // Side keys (core/input/keyassign.h, KEYFN_* values): monitor needs the key held, so it is a press only;
+ // emergency is hold to activate, so a long press only
+-static const int16_t v_keyfn_press[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_MONITOR, KEYFN_TALK_TARGET, KEYFN_POWER,
++static const int16_t v_keyfn_press[] = { KEYFN_DEFAULT, KEYFN_RECENT_CALLS, KEYFN_ENTER_TG, KEYFN_NONE, KEYFN_MONITOR, KEYFN_TALK_TARGET, KEYFN_POWER,
+ 					 KEYFN_ZONE_UP, KEYFN_ZONE_DOWN, KEYFN_SCAN, KEYFN_KEY_LOCK,
+ 					 KEYFN_HOME_ZONE,
+ #if CONFIG_FM_TX_TONES
+@@ -8925,7 +8925,8 @@
+ #endif
+ 					 KEYFN_SCAN_SKIP, KEYFN_MONITOR_TOGGLE,
+ };
+-static const tr_id_t n_keyfn_press[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN_VALUE_NOTHING, "Nothing"),
++static const tr_id_t n_keyfn_press[] = { TRN(VALUE_DEFAULT, "Default"),
++	TRN(HASH_HOLD_RECENT, "Recent calls"), TRN(HASH_HOLD_ENTER_TG, "Enter talkgroup"), TRN(KEYFN_VALUE_NOTHING, "Nothing"),
+ 	TRN(KEYFN_VALUE_MONITOR, "Monitor"), TRN(KEYFN_VALUE_TALK_TARGET, "Talk target"),
+ 					     TRN(KEYFN_VALUE_POWER_LEVEL, "Power level"),
+ 					TRN(KEYFN_VALUE_NEXT_ZONE, "Next zone"),
+@@ -8951,7 +8952,7 @@
+ 					     TRN(KEYFN_VALUE_SCAN_SKIP, "Scan skip"),
+ 					     TRN(KEYFN_VALUE_MONITOR_TOGGLE, "Monitor toggle"),
+ };
+-static const int16_t v_keyfn_hold[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_TALK_TARGET, KEYFN_POWER, KEYFN_ZONE_UP,
++static const int16_t v_keyfn_hold[] = { KEYFN_DEFAULT, KEYFN_RECENT_CALLS, KEYFN_ENTER_TG, KEYFN_NONE, KEYFN_TALK_TARGET, KEYFN_POWER, KEYFN_ZONE_UP,
+ 					KEYFN_ZONE_DOWN, KEYFN_SCAN,
+ #if CONFIG_DMR_EMERGENCY
+ 					KEYFN_EMERGENCY,
+@@ -8971,7 +8972,8 @@
+ #endif
+ 					KEYFN_SCAN_SKIP, KEYFN_MONITOR_TOGGLE,
+ };
+-static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN_VALUE_NOTHING, "Nothing"),
++static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"),
++	TRN(HASH_HOLD_RECENT, "Recent calls"), TRN(HASH_HOLD_ENTER_TG, "Enter talkgroup"), TRN(KEYFN_VALUE_NOTHING, "Nothing"),
+ 	TRN(KEYFN_VALUE_TALK_TARGET, "Talk target"), TRN(KEYFN_VALUE_POWER_LEVEL, "Power level"),
+ 					    TRN(KEYFN_VALUE_NEXT_ZONE, "Next zone"),
+ 					TRN(KEYFN_VALUE_PREV_ZONE, "Prev zone"), TRN(WORD_SCAN, "Scan"),
+@@ -9345,14 +9347,6 @@
+ 	}
+ }
+ #endif
+-#if CONFIG_KEY_ASSIGN
+-static const int16_t v_symbol_key[] = { KEYFN_DEFAULT, KEYFN_RECENT_CALLS, KEYFN_ENTER_TG };
+-static const tr_id_t n_symbol_key[] = {
+-	TRN(VALUE_DEFAULT, "Default"), TRN(HASH_HOLD_RECENT, "Recent calls"),
+-	TRN(HASH_HOLD_ENTER_TG, "Enter talkgroup")
+-};
+-#endif
+-
+ static const set_item_t s_keys[] = {
+ 	NUMBER(TRN(SET_LABEL_LONG_PRESS_TIME, "Long press time"), NULL, UI_SET_LONG_PRESS_MS, 400, 1200, 100, " ms"),
+ 	NUMBER(TRN(SET_LABEL_KEY_REPEAT, "Key repeat"), NULL, UI_SET_REPEAT_MS, 60, 300, 20, " ms"),
+@@ -9364,10 +9358,10 @@
+ 	     n_keyfn_hold)
+ 	KEY_ROWS(0), KEY_ROWS(1), KEY_ROWS(2), KEY_ROWS(3), KEY_ROWS(4), KEY_ROWS(5), KEY_ROWS(6), KEY_ROWS(7),
+ 	KEY_ROWS(8),
+-	LIST(TRN(SET_LABEL_STAR_PRESS, "* press"), "star keypad shortcut", UI_SET_STAR_PRESS, v_symbol_key, n_symbol_key),
+-	LIST(TRN(SET_LABEL_STAR_HOLD, "* hold"), "star keypad shortcut", UI_SET_STAR_HOLD, v_symbol_key, n_symbol_key),
+-	LIST(TRN(SET_LABEL_HASH_PRESS, "# press"), "pound keypad shortcut", UI_SET_HASH_PRESS, v_symbol_key, n_symbol_key),
+-	LIST(TRN(SET_LABEL_HASH_HOLD, "# hold"), "pound keypad shortcut", UI_SET_HASH_HOLD, v_symbol_key, n_symbol_key),
++	LIST(TRN(SET_LABEL_STAR_PRESS, "* press"), "star keypad shortcut", UI_SET_STAR_PRESS, v_keyfn_press, n_keyfn_press),
++	LIST(TRN(SET_LABEL_STAR_HOLD, "* hold"), "star keypad shortcut", UI_SET_STAR_HOLD, v_keyfn_hold, n_keyfn_hold),
++	LIST(TRN(SET_LABEL_HASH_PRESS, "# press"), "pound keypad shortcut", UI_SET_HASH_PRESS, v_keyfn_press, n_keyfn_press),
++	LIST(TRN(SET_LABEL_HASH_HOLD, "# hold"), "pound keypad shortcut", UI_SET_HASH_HOLD, v_keyfn_hold, n_keyfn_hold),
+ #endif
+ };
+ static const set_item_t s_my_radio[] = {
+@@ -9834,7 +9828,7 @@
+ 		uint8_t next = (uint8_t)((k + 1u) % s->n);
+ #if CONFIG_KEY_ASSIGN
+ 		// A key's slot skips what it can't hold (a home key: Monitor, Tone burst)
+-		if (s->id >= UI_SET_KEY_FIRST && s->id <= UI_SET_KEY_LAST) {
++		if (ui_set_symbol_key(s->id) || (s->id >= UI_SET_KEY_FIRST && s->id <= UI_SET_KEY_LAST)) {
+ 			for (uint8_t t = 0; t < s->n && !ui_svc_key_offered(s->id, s->values[next]); t++)
+ 				next = (uint8_t)((next + 1u) % s->n);
+ 		}
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -855,7 +855,7 @@
+ # the long-press rules; uiSim renders screens to PNG (make ui-gallery: docs/ux/screens/, contact sheets in
+ # docs/ux/screens/sheets/). Built without the __attribute__ override above so the weak service stubs
+ # (ui_svc_stub.c) give way to the simulator's.
+-UIAPP   := $(UI) $(CORE)/ui/ui_app.c $(CORE)/ui/ui_menus.c $(CORE)/ui/ui_find.c $(CORE)/ui/ui_aprs.c $(CORE)/ui/ui_position.c $(CORE)/ui/ui_gps.c $(CORE)/ui/ui_satellite.c $(CORE)/ui/ui_rssi.c $(CORE)/ui/ui_dual.c $(CORE)/ui/ui_dstar.c $(CORE)/radio/tones.c \
++UIAPP   := $(UI) $(CORE)/input/keyassign.c $(CORE)/ui/ui_app.c $(CORE)/ui/ui_menus.c $(CORE)/ui/ui_find.c $(CORE)/ui/ui_aprs.c $(CORE)/ui/ui_position.c $(CORE)/ui/ui_gps.c $(CORE)/ui/ui_satellite.c $(CORE)/ui/ui_rssi.c $(CORE)/ui/ui_dual.c $(CORE)/ui/ui_dstar.c $(CORE)/radio/tones.c \
+            $(CORE)/codeplug/codeplug_talk.c $(CORE)/codeplug/zone_edit.c $(CORE)/codeplug/zone_shift.c $(CORE)/radio/radio_am.c \
+            $(CORE)/radio/radio_bcast.c sim/ui_sim.c sim/ui_png.c
+ # The About page's data header, as the firmware build makes it (tools/gen_about.py; the STM32F4 list stands in)
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -785,11 +785,20 @@
+ #if CONFIG_KEY_ASSIGN
+ bool ui_svc_key_offered(uint8_t id, int32_t value)
+ {
+-	if (!ui_set_symbol_key(id))
+-		return false;
+-	uint8_t role = id == UI_SET_HASH_HOLD || id == UI_SET_HASH_PRESS ? KEYASSIGN_HASH_ROLE : KEYASSIGN_STAR_ROLE;
+-	return keyassign_symbol_available(board.keymap, board.keymap_len, board.side_key_count + board.home_key_count,
+-					  role, ui_set_symbol_hold(id)) && value == 0;
++	if (value < 0 || value >= KEYFN_COUNT)
++		return false;
++	if (ui_set_symbol_key(id)) {
++		uint8_t role = id == UI_SET_HASH_HOLD || id == UI_SET_HASH_PRESS ? KEYASSIGN_HASH_ROLE : KEYASSIGN_STAR_ROLE;
++		bool hold = ui_set_symbol_hold(id);
++		return keyassign_symbol_available(board.keymap, board.keymap_len, board.side_key_count + board.home_key_count,
++						  role, hold) && keyassign_symbol_allowed((uint8_t)value, hold);
++	}
++	if (id < UI_SET_KEY_FIRST || id > UI_SET_KEY_LAST || value == KEYFN_RECENT_CALLS || value == KEYFN_ENTER_TG)
++		return false;
++	uint8_t key = (uint8_t)(id - UI_SET_KEY_FIRST);
++	bool hold = (key & 1u) != 0;
++	return key / 2u < board.side_key_count ? keyassign_allowed((uint8_t)value, hold) :
++		keyassign_home_allowed((uint8_t)value, hold);
+ }
+ #endif
+ 
+--- a/tests/host/keyassignTest.c
++++ b/tests/host/keyassignTest.c
+@@ -425,8 +425,10 @@
+ 	uint16_t reloaded[KEYASSIGN_SLOTS];
+ 	CHECK(keyassign_symbol_available(hash, 1, 5, KEYASSIGN_HASH_ROLE, true));
+ 	CHECK(!keyassign_symbol_available(hash, 1, KEYASSIGN_ROLES, KEYASSIGN_HASH_ROLE, true));
+-	CHECK(keyassign_symbol_allowed(KEYFN_RECENT_CALLS) && keyassign_symbol_allowed(KEYFN_ENTER_TG));
+-	CHECK(!keyassign_symbol_allowed(KEYFN_POWER));
++	CHECK(keyassign_symbol_allowed(KEYFN_RECENT_CALLS, false) && keyassign_symbol_allowed(KEYFN_ENTER_TG, true));
++	CHECK(keyassign_symbol_allowed(KEYFN_POWER, false) && keyassign_symbol_allowed(KEYFN_KEY_LOCK, true));
++	CHECK(!keyassign_symbol_allowed(KEYFN_MONITOR, false) && !keyassign_symbol_allowed(KEYFN_TONE_BURST, false));
++	CHECK(!keyassign_symbol_allowed(KEYFN_EMERGENCY, true));
+ 	CHECK(keyassign_get(slots, KEYASSIGN_HASH_ROLE, true) == KEYFN_DEFAULT);
+ 	keyassign_set(slots, KEYASSIGN_HASH_ROLE, true, KEYFN_ENTER_TG);
+ 	keyassign_set(slots, KEYASSIGN_HASH_ROLE, false, KEYFN_RECENT_CALLS);
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -2336,7 +2336,9 @@
+ 		"dlmode:nxdn long:ctx 5 1 2 ok expect:screen=home expect:airtalk=512 expect:temporary=1",
+ #endif
+ 		"dlmode:fm long:ctx expect:screen=home expect:toast=No_adjustable_talkgroup_in_this_mode",
+-		"ok 7 8 up ok long:back dlmode:dmr long:ctx expect:screen=picker",
++		"ok 7 8 up ok ok long:back dlmode:dmr long:ctx expect:screen=picker back",
++		"ok 7 8 up up ok ok ok ok expect:shows=Power_level long:back reboot ctx expect:power=5",
++		"ok 7 8 up up up ok ok expect:shows=Talk_target long:back long:quick expect:screen=picker",
+ 	};
+ 	sim_reset(sim_geom_find("240x320i10x5"), SIM_MAP_K);
+ 	for (unsigned i = 0; i < sizeof scripts / sizeof scripts[0]; i++) {
