@@ -146,14 +146,20 @@ test("portable copies contain only selected components and leave unit-owned memo
     Object.assign(view, { bcl: "off", scan_resume: "time", vox: "off", reply_s: "codeplug" });
     const link = { version: async () => ({board: "Baofeng DM-32UV"}), request: async (cmd, data) => {
         if (cmd === 9) return new Uint8Array([0,0,0,0,255,...new TextEncoder().encode(Object.entries(view).map(([k,v]) => "set."+k+"="+v).join("\n"))]);
-        assert.deepEqual([...data], [24,11,42,0]); view.beep_level = 42;
+        if (data[1] === 16) {
+            assert.deepEqual([...data], [24,16,6,0]); view.rx_save = 6;
+        } else {
+            assert.deepEqual([...data], [24,11,42,0]); view.beep_level = 42;
+        }
     }};
     const settings = await readPrefs(link);
     settings.beep_level = 42;
+    settings.rx_save = 6;
     const only = await readClone(await cloneFile(settings, null));
     assert.equal(only.image, null);
     await applyPrefs(link, only.prefs);
     assert.equal(view.beep_level, 42);
+    assert.equal(view.rx_save, 6);
     link.version = async () => ({board: "Baofeng DM-36"});
     await assert.rejects(applyPrefs(link, settings), /DM-32UV/);
 });

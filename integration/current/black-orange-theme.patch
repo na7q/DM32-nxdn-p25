@@ -6,7 +6,7 @@ index ba0e9a8..a521cd4 100644
  #define SETTINGS_HOME_NO_ZONE		0x01u
  #define SETTINGS_HOME_COMPACT_DUAL	0x02u
  #define SETTINGS_HOME_NO_SCAN_NUMBER	0x04u
-+#define SETTINGS_HOME_ORANGE_THEME	0x08u	// fifth theme; the original theme byte also holds crash-contact bits
++#define SETTINGS_HOME_ORANGE_THEME	0x10u	// fifth theme; the original theme byte also holds crash-contact bits
 +#define SETTINGS_THEME_BLACK_ORANGE	4u
  #define SETTINGS_PAGE_BYTES	236u
  #define SETTINGS_PAGES_MAX	16u

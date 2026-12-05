@@ -1,0 +1,429 @@
+--- a/core/input/keyassign.h
++++ b/core/input/keyassign.h
+@@ -19,6 +19,7 @@
+ #define KEYASSIGN_MARKER_V1	0x4B01u	// "K", layout 1
+ #define KEYASSIGN_ROLES		9	// a slot each after the marker
+ #define KEYASSIGN_HASH_ROLE (KEYASSIGN_ROLES - 1)
++#define KEYASSIGN_STAR_ROLE (KEYASSIGN_HASH_ROLE - 1)
+ #define KEYASSIGN_HOME_KEYS	4	// board.home_keys at most: ACT_HOME_KEY_1 .. 4
+ 
+ // A role's function. Stored: append only, never renumbered (gotchas 9.11), and below 256 (a byte in layout 2)
+@@ -56,22 +57,25 @@
+ // The same for a home key (board.home_keys): its arrow sends a press and a long press, never raw edges, so the
+ // functions held for as long as the key is (Monitor, Tone burst) can't go there
+ bool keyassign_home_allowed(uint8_t fn, bool hold);
+-// The # hold shortcut uses the last quick-key role only on boards where the role is free.
+-static inline bool keyassign_hash_available(const keymap_entry_t *map, uint8_t len, uint8_t roles)
++// The keypad shortcuts use the last two quick-key roles where those slots are unused.
++static inline bool keyassign_symbol_available(const keymap_entry_t *map, uint8_t len, uint8_t roles,
++					      uint8_t role, bool hold)
+ {
+-	bool hash = false;
+-	if (roles > KEYASSIGN_HASH_ROLE)
++	bool found = false;
++	if (roles > role)
+ 		return false;
++	const uint8_t action = role == KEYASSIGN_HASH_ROLE ? ACT_CONTEXT : ACT_QUICK;
++	const char digit = role == KEYASSIGN_HASH_ROLE ? '#' : '*';
+ 	for (uint8_t i = 0; i < len; i++) {
+-		if (map[i].long_action != ACT_CONTEXT)
++		if ((hold ? map[i].long_action : map[i].short_action) != action)
+ 			continue;
+-		if (map[i].dtmf != '#')
++		if (map[i].dtmf != digit)
+ 			return false;
+-		hash = true;
++		found = true;
+ 	}
+-	return hash;
++	return found;
+ }
+-bool keyassign_hash_allowed(uint8_t fn);
++bool keyassign_symbol_allowed(uint8_t fn);
+ // The input action a function sends (ACT_NONE for Default and Nothing)
+ uint8_t keyassign_action(uint8_t fn);
+ // The function in role's press or long press slot: KEYFN_DEFAULT without the marker or for a value not allowed there
+--- a/core/input/keyassign.c
++++ b/core/input/keyassign.c
+@@ -44,7 +44,7 @@
+ 		return false;
+ #endif
+ 	if (fn == KEYFN_RECENT_CALLS || fn == KEYFN_ENTER_TG)
+-		return hold;
++		return true;
+ 	return hold ? fn != KEYFN_MONITOR && fn != KEYFN_TONE_BURST : fn != KEYFN_EMERGENCY;
+ }
+ 
+@@ -56,7 +56,7 @@
+ 	return keyassign_allowed(fn, hold) && fn != KEYFN_MONITOR && fn != KEYFN_TONE_BURST && fn != KEYFN_EMERGENCY;
+ }
+ 
+-bool keyassign_hash_allowed(uint8_t fn)
++bool keyassign_symbol_allowed(uint8_t fn)
+ {
+ 	return fn == KEYFN_DEFAULT || fn == KEYFN_RECENT_CALLS || fn == KEYFN_ENTER_TG;
+ }
+@@ -107,6 +107,8 @@
+ 	memcpy(out, base, base_len * sizeof(*base));
+ 	for (uint8_t role = 0; role < side_key_count && role < KEYASSIGN_ROLES; role++) {
+ 		uint8_t press = keyassign_get(slots, role, false), hold = keyassign_get(slots, role, true);
++		if (press == KEYFN_RECENT_CALLS || press == KEYFN_ENTER_TG)
++			press = KEYFN_DEFAULT;
+ 		if (hold == KEYFN_RECENT_CALLS || hold == KEYFN_ENTER_TG)
+ 			hold = KEYFN_DEFAULT;
+ 		if (press == KEYFN_DEFAULT && hold == KEYFN_DEFAULT) {
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -510,6 +510,7 @@
+ 	UI_SET_DIGITAL_BASS, UI_SET_DIGITAL_TREBLE,
+ 	UI_SET_HOME_CHANNEL_NUMBER,
+ 	UI_SET_HASH_HOLD,
++	UI_SET_HASH_PRESS, UI_SET_STAR_PRESS, UI_SET_STAR_HOLD,
+ 	UI_SET_COUNT
+ } ui_setting_t;
+ 
+@@ -521,6 +522,16 @@
+ 	UI_ACCENT_DEFAULT, UI_ACCENT_RED, UI_ACCENT_ORANGE, UI_ACCENT_YELLOW, UI_ACCENT_TEAL, UI_ACCENT_BLUE,
+ 	UI_ACCENT_PURPLE, UI_ACCENT_PINK, UI_ACCENT_COUNT
+ };
++static inline bool ui_set_symbol_key(uint8_t id)
++{
++	return id >= UI_SET_HASH_HOLD && id <= UI_SET_STAR_HOLD;
++}
++
++static inline bool ui_set_symbol_hold(uint8_t id)
++{
++	return id == UI_SET_HASH_HOLD || id == UI_SET_STAR_HOLD;
++}
++
+ int32_t ui_svc_setting_get(uint8_t id);
+ bool ui_svc_setting_set(uint8_t id, int32_t value);
+ // The RAM table behind the stub (defaults until set): for the settings no package stores
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -494,7 +494,7 @@
+ int32_t ui_svc_setting_get(uint8_t id)
+ {
+ #if CONFIG_KEY_ASSIGN
+-	if (id == UI_SET_HASH_HOLD || (id >= UI_SET_KEY_FIRST && id <= UI_SET_KEY_LAST))
++	if (ui_set_symbol_key(id) || (id >= UI_SET_KEY_FIRST && id <= UI_SET_KEY_LAST))
+ 		return key_get(id);
+ #endif
+ 	return setting_get_regular(id);
+@@ -504,7 +504,7 @@
+ {
+ 	settings_t *st;
+ #if CONFIG_KEY_ASSIGN
+-	if (id == UI_SET_HASH_HOLD || (id >= UI_SET_KEY_FIRST && id <= UI_SET_KEY_LAST)) {
++	if (ui_set_symbol_key(id) || (id >= UI_SET_KEY_FIRST && id <= UI_SET_KEY_LAST)) {
+ 		return key_set(id, value);
+ 	}
+ #endif
+@@ -2052,14 +2052,19 @@
+ 	}
+ }
+ 
++static uint8_t key_symbol_role(uint8_t id)
++{
++	return id == UI_SET_HASH_HOLD || id == UI_SET_HASH_PRESS ? KEYASSIGN_HASH_ROLE : KEYASSIGN_STAR_ROLE;
++}
++
+ static int32_t key_get(uint8_t id)
+ {
+ 	if (!key_loaded) {
+ 		key_load();
+ 	}
+-	if (id == UI_SET_HASH_HOLD) {
+-		uint8_t fn = keyassign_get(key_slots, KEYASSIGN_HASH_ROLE, true);
+-		return keyassign_hash_allowed(fn) ? fn : KEYFN_DEFAULT;
++	if (ui_set_symbol_key(id)) {
++		uint8_t fn = keyassign_get(key_slots, key_symbol_role(id), ui_set_symbol_hold(id));
++		return keyassign_symbol_allowed(fn) ? fn : KEYFN_DEFAULT;
+ 	}
+ 	uint8_t k = (uint8_t)(id - UI_SET_KEY_FIRST);
+ 	uint8_t fn = keyassign_get(key_slots, k / 2u, (k & 1u) != 0);
+@@ -2090,10 +2095,10 @@
+ 	uint8_t k = (uint8_t)(id - UI_SET_KEY_FIRST);
+ 	if (value < 0 || value >= KEYFN_COUNT)
+ 		return false;
+-	if (id == UI_SET_HASH_HOLD)
+-		return keyassign_hash_available(board.keymap, board.keymap_len,
+-						board.side_key_count + board.home_key_count) &&
+-		       keyassign_hash_allowed((uint8_t)value);
++	if (ui_set_symbol_key(id))
++		return keyassign_symbol_available(board.keymap, board.keymap_len, board.side_key_count + board.home_key_count,
++						  key_symbol_role(id), ui_set_symbol_hold(id)) &&
++		       keyassign_symbol_allowed((uint8_t)value);
+ 	if (id < UI_SET_KEY_FIRST || id > UI_SET_KEY_LAST || value == KEYFN_RECENT_CALLS || value == KEYFN_ENTER_TG) {
+ 		return false;
+ 	}
+@@ -2113,8 +2118,8 @@
+ 	if (!key_loaded) {
+ 		key_load();
+ 	}
+-	if (id == UI_SET_HASH_HOLD)
+-		keyassign_set(key_slots, KEYASSIGN_HASH_ROLE, true, (uint8_t)value);
++	if (ui_set_symbol_key(id))
++		keyassign_set(key_slots, key_symbol_role(id), ui_set_symbol_hold(id), (uint8_t)value);
+ 	else {
+ 		keyassign_set(key_slots, k / 2u, (k & 1u) != 0, (uint8_t)value);
+ 		key_apply();
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -9331,8 +9331,8 @@
+ }
+ #endif
+ #if CONFIG_KEY_ASSIGN
+-static const int16_t v_hash_hold[] = { KEYFN_DEFAULT, KEYFN_RECENT_CALLS, KEYFN_ENTER_TG };
+-static const tr_id_t n_hash_hold[] = {
++static const int16_t v_symbol_key[] = { KEYFN_DEFAULT, KEYFN_RECENT_CALLS, KEYFN_ENTER_TG };
++static const tr_id_t n_symbol_key[] = {
+ 	TRN(VALUE_DEFAULT, "Default"), TRN(HASH_HOLD_RECENT, "Recent calls"),
+ 	TRN(HASH_HOLD_ENTER_TG, "Enter talkgroup")
+ };
+@@ -9349,7 +9349,10 @@
+ 	     n_keyfn_hold)
+ 	KEY_ROWS(0), KEY_ROWS(1), KEY_ROWS(2), KEY_ROWS(3), KEY_ROWS(4), KEY_ROWS(5), KEY_ROWS(6), KEY_ROWS(7),
+ 	KEY_ROWS(8),
+-	LIST(TRN(SET_LABEL_HASH_HOLD, "# hold"), "pound keypad shortcut", UI_SET_HASH_HOLD, v_hash_hold, n_hash_hold),
++	LIST(TRN(SET_LABEL_STAR_PRESS, "* press"), "star keypad shortcut", UI_SET_STAR_PRESS, v_symbol_key, n_symbol_key),
++	LIST(TRN(SET_LABEL_STAR_HOLD, "* hold"), "star keypad shortcut", UI_SET_STAR_HOLD, v_symbol_key, n_symbol_key),
++	LIST(TRN(SET_LABEL_HASH_PRESS, "# press"), "pound keypad shortcut", UI_SET_HASH_PRESS, v_symbol_key, n_symbol_key),
++	LIST(TRN(SET_LABEL_HASH_HOLD, "# hold"), "pound keypad shortcut", UI_SET_HASH_HOLD, v_symbol_key, n_symbol_key),
+ #endif
+ };
+ static const set_item_t s_my_radio[] = {
+@@ -9456,9 +9459,8 @@
+ 		return !ui_home_name_first_available();
+ #endif
+ #if CONFIG_KEY_ASSIGN
+-	if (s->type != ST_ACTION && s->id == UI_SET_HASH_HOLD)
+-		return !keyassign_hash_available(board.keymap, board.keymap_len,
+-						board.side_key_count + board.home_key_count);
++	if (s->type != ST_ACTION && ui_set_symbol_key(s->id))
++		return !ui_svc_key_offered(s->id, KEYFN_DEFAULT);
+ 	if (s->type != ST_ACTION && s->id >= UI_SET_KEY_FIRST && s->id <= UI_SET_KEY_LAST) {
+ 		key_labels();
+ 		// a key this radio doesn't have (side keys, then the keys programmable on Home)
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -2833,6 +2833,48 @@
+ bool ui_key_is_injected(void) { return injected_action; }
+ #endif
+ 
++#if CONFIG_KEY_ASSIGN
++static bool symbol_shortcut(const input_event_t *ev)
++{
++	if (sp != 0 || ui_st.entry || ui_st.scanning || view->scan || ptt_held || view->state == RS_TX ||
++	    (ev->gesture != GESTURE_PRESS && ev->gesture != GESTURE_LONG))
++		return false;
++	bool hold = ev->gesture == GESTURE_LONG;
++	uint8_t id, role;
++	switch (ev->action) {
++	case ACT_CONTEXT:
++		if (!hold && ui_st.banner.kind != UI_BANNER_NONE &&
++		    ui_st.banner.kind != UI_BANNER_RESULT && ui_st.banner.kind != UI_BANNER_INFO)
++			return false;
++		id = hold ? UI_SET_HASH_HOLD : UI_SET_HASH_PRESS;
++		role = KEYASSIGN_HASH_ROLE;
++		break;
++	case ACT_QUICK:
++		id = hold ? UI_SET_STAR_HOLD : UI_SET_STAR_PRESS;
++		role = KEYASSIGN_STAR_ROLE;
++		break;
++	default:
++		return false;
++	}
++	if (!keyassign_symbol_available(board.keymap, board.keymap_len, board.side_key_count + board.home_key_count,
++					role, hold))
++		return false;
++	switch (ui_svc_setting_get(id)) {
++	case KEYFN_RECENT_CALLS:
++		ui_push(SCR_RECENT, 0);
++		return true;
++	case KEYFN_ENTER_TG:
++		if (radio_group_target_max(view) != 0)
++			ui_push(SCR_GROUP_DIAL, 0);
++		else
++			ui_toast(TR(GROUP_DIAL_UNSUPPORTED, "No adjustable talkgroup in this mode"));
++		return true;
++	default:
++		return false;
++	}
++}
++#endif
++
+ void ui_app_key(const input_event_t *ev)
+ {
+ #if CONFIG_STARTUP_PIN
+@@ -2896,6 +2938,10 @@
+ 	// is a delete. It unlocks from anywhere (auto lock can lock with a menu open)
+ 	bool typing = stack[sp].scr == SCR_TEXT || stack[sp].scr == SCR_APRS_TO ||
+ 		stack[sp].scr == SCR_MESSAGE_TEXT;
++#if CONFIG_KEY_ASSIGN
++	if (!ui_st.locked && !view->hotspot && symbol_shortcut(ev))
++		return;
++#endif
+ 	bool lock_key = has_quick_key ? (ev->action == ACT_QUICK && ev->gesture == GESTURE_LONG && (sp == 0 || ui_st.locked)) :
+ 		(ev->action == ACT_BACK && ev->gesture == GESTURE_LONG && ui_st.locked);
+ 	// A side key set to key lock (keyassign.h) locks and unlocks on a press or a long press, as long QUICK does
+@@ -2933,20 +2979,6 @@
+ #if CONFIG_KEY_ASSIGN
+ 		if (stack[sp].scr == SCR_GROUP_DIAL)
+ 			return;
+-		if (sp == 0 && !ui_st.entry && !ui_st.scanning && !view->scan && !ptt_held && view->state != RS_TX &&
+-		    keyassign_hash_available(board.keymap, board.keymap_len, board.side_key_count + board.home_key_count)) {
+-			switch (ui_svc_setting_get(UI_SET_HASH_HOLD)) {
+-			case KEYFN_RECENT_CALLS:
+-				ui_push(SCR_RECENT, 0);
+-				return;
+-			case KEYFN_ENTER_TG:
+-				if (radio_group_target_max(view) != 0)
+-					ui_push(SCR_GROUP_DIAL, 0);
+-				else
+-					ui_toast(TR(GROUP_DIAL_UNSUPPORTED, "No adjustable talkgroup in this mode"));
+-				return;
+-			}
+-		}
+ #endif
+ 		if (!CONFIG_DMR || view->ch.mode != RADIO_MODE_DMR)
+ 			ui_toast(TR(TALK_WHY_DMR_CHANNELS_ONLY, "Talk target: DMR channels only"));
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -71,6 +71,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include "ui_sim.h"
++#include "input/keyassign.h"
+ #include <zlib.h>
+ // The board is changed at run time here (display, key map): this file defines it writable, the UI sees it const
+ #define board board_as_declared
+@@ -341,7 +342,7 @@
+ static const keymap_entry_t map_k[] = {	// DM-1701 (7.1)
+ 	{ K_GREEN, ACT_SELECT, ACT_SELECT, false, false, 0 }, { K_RED, ACT_BACK, ACT_BACK, false, false, 0 },
+ 	{ K_UP, ACT_NAV_UP, ACT_NAV_UP, false, true, 0 }, { K_DOWN, ACT_NAV_DOWN, ACT_NAV_DOWN, false, true, 0 },
+-	{ K_STAR, ACT_QUICK, ACT_QUICK, false, false, 0 }, { K_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' },
++	{ K_STAR, ACT_QUICK, ACT_QUICK, false, false, '*' }, { K_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' },
+ 	{ K_0, ACT_DIGIT_0, ACT_DIGIT_0, false, false, 0 }, { K_0 + 1, ACT_DIGIT_1, ACT_DIGIT_1, false, false, 0 },
+ 	{ K_0 + 2, ACT_DIGIT_2, ACT_DIGIT_2, false, false, 0 }, { K_0 + 3, ACT_DIGIT_3, ACT_DIGIT_3, false, false, 0 },
+ 	{ K_0 + 4, ACT_DIGIT_4, ACT_DIGIT_4, false, false, 0 }, { K_0 + 5, ACT_DIGIT_5, ACT_DIGIT_5, false, false, 0 },
+@@ -355,7 +356,7 @@
+ 	{ K_GREEN, ACT_SELECT, ACT_SELECT, false, false, 0 }, { K_RED, ACT_BACK, ACT_BACK, false, false, 0 },
+ 	{ K_UP, ACT_NAV_UP, ACT_NAV_UP, false, true, 0 }, { K_DOWN, ACT_NAV_DOWN, ACT_NAV_DOWN, false, true, 0 },
+ 	{ K_LEFT, ACT_NAV_LEFT, ACT_NAV_LEFT, false, true, 0 }, { K_RIGHT, ACT_NAV_RIGHT, ACT_NAV_RIGHT, false, true, 0 },
+-	{ K_STAR, ACT_QUICK, ACT_QUICK, false, false, 0 }, { K_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' },
++	{ K_STAR, ACT_QUICK, ACT_QUICK, false, false, '*' }, { K_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' },
+ 	{ K_0, ACT_DIGIT_0, ACT_DIGIT_0, false, false, 0 }, { K_0 + 1, ACT_DIGIT_1, ACT_DIGIT_1, false, false, 0 },
+ 	{ K_0 + 2, ACT_DIGIT_2, ACT_DIGIT_2, false, false, 0 }, { K_0 + 3, ACT_DIGIT_3, ACT_DIGIT_3, false, false, 0 },
+ 	{ K_0 + 4, ACT_DIGIT_4, ACT_DIGIT_4, false, false, 0 }, { K_0 + 5, ACT_DIGIT_5, ACT_DIGIT_5, false, false, 0 },
+@@ -368,7 +369,7 @@
+ 	{ K_GREEN, ACT_SELECT, ACT_SELECT, false, false, 0 }, { K_RED, ACT_BACK, ACT_BACK, false, false, 0 },
+ 	{ K_P1, ACT_QUICK, ACT_QUICK, false, false, 0 }, { K_P2, ACT_CONTEXT, ACT_CONTEXT, false, false, 0 },
+ 	{ K_UP, ACT_NAV_UP, ACT_NAV_UP, false, true, 0 }, { K_DOWN, ACT_NAV_DOWN, ACT_NAV_DOWN, false, true, 0 },
+-	{ K_STAR, ACT_QUICK, ACT_QUICK, false, false, 0 }, { K_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' },
++	{ K_STAR, ACT_QUICK, ACT_QUICK, false, false, '*' }, { K_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' },
+ 	{ K_0, ACT_DIGIT_0, ACT_DIGIT_0, false, false, 0 }, { K_0 + 1, ACT_DIGIT_1, ACT_DIGIT_1, false, false, 0 },
+ 	{ K_0 + 2, ACT_DIGIT_2, ACT_DIGIT_2, false, false, 0 }, { K_0 + 3, ACT_DIGIT_3, ACT_DIGIT_3, false, false, 0 },
+ 	{ K_0 + 4, ACT_DIGIT_4, ACT_DIGIT_4, false, false, 0 }, { K_0 + 5, ACT_DIGIT_5, ACT_DIGIT_5, false, false, 0 },
+@@ -780,6 +781,17 @@
+ #endif
+ 	return id >= UI_SET_RAM_COUNT && id < UI_SET_COUNT ? sim_late[id - UI_SET_RAM_COUNT] : ui_svc_ram_get(id);
+ }
++
++#if CONFIG_KEY_ASSIGN
++bool ui_svc_key_offered(uint8_t id, int32_t value)
++{
++	if (!ui_set_symbol_key(id))
++		return false;
++	uint8_t role = id == UI_SET_HASH_HOLD || id == UI_SET_HASH_PRESS ? KEYASSIGN_HASH_ROLE : KEYASSIGN_STAR_ROLE;
++	return keyassign_symbol_available(board.keymap, board.keymap_len, board.side_key_count + board.home_key_count,
++					  role, ui_set_symbol_hold(id)) && value == 0;
++}
++#endif
+ 
+ bool ui_svc_setting_set(uint8_t id, int32_t value)
+ {
+@@ -3229,7 +3241,8 @@
+ 	ui_svc_setting_set(UI_SET_NOISE_REDUCTION, 1);
+ 	ui_svc_setting_set(UI_SET_MIC_AGC, 0);
+ 	ui_svc_setting_set(UI_SET_UPDOWN_HOME, 0);
+-	ui_svc_setting_set(UI_SET_HASH_HOLD, 0);
++	for (uint8_t id = UI_SET_HASH_HOLD; id <= UI_SET_STAR_HOLD; id++)
++		ui_svc_setting_set(id, 0);
+ 	ui_svc_setting_set(UI_SET_VFO_STEP, 0);
+ 	ui_svc_setting_set(UI_SET_BCAST_STEP, 200);
+ 	sim_step = 0;
+--- a/tests/host/keyassignTest.c
++++ b/tests/host/keyassignTest.c
+@@ -423,17 +423,22 @@
+ 	const keymap_entry_t hash[] = { { 0, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' } };
+ 	uint16_t slots[KEYASSIGN_SLOTS] = { KEYASSIGN_MARKER_V1, KEYFN_POWER, KEYFN_SCAN };
+ 	uint16_t reloaded[KEYASSIGN_SLOTS];
+-	CHECK(keyassign_hash_available(hash, 1, 5));
+-	CHECK(!keyassign_hash_available(hash, 1, KEYASSIGN_ROLES));
+-	CHECK(keyassign_hash_allowed(KEYFN_RECENT_CALLS) && keyassign_hash_allowed(KEYFN_ENTER_TG));
+-	CHECK(!keyassign_hash_allowed(KEYFN_POWER));
++	CHECK(keyassign_symbol_available(hash, 1, 5, KEYASSIGN_HASH_ROLE, true));
++	CHECK(!keyassign_symbol_available(hash, 1, KEYASSIGN_ROLES, KEYASSIGN_HASH_ROLE, true));
++	CHECK(keyassign_symbol_allowed(KEYFN_RECENT_CALLS) && keyassign_symbol_allowed(KEYFN_ENTER_TG));
++	CHECK(!keyassign_symbol_allowed(KEYFN_POWER));
+ 	CHECK(keyassign_get(slots, KEYASSIGN_HASH_ROLE, true) == KEYFN_DEFAULT);
+ 	keyassign_set(slots, KEYASSIGN_HASH_ROLE, true, KEYFN_ENTER_TG);
++	keyassign_set(slots, KEYASSIGN_HASH_ROLE, false, KEYFN_RECENT_CALLS);
++	keyassign_set(slots, KEYASSIGN_STAR_ROLE, false, KEYFN_RECENT_CALLS);
++	keyassign_set(slots, KEYASSIGN_STAR_ROLE, true, KEYFN_ENTER_TG);
+ 	memcpy(reloaded, slots, sizeof slots);
+ 	CHECK(reloaded[0] == KEYASSIGN_MARKER);
+ 	CHECK(keyassign_get(reloaded, 0, false) == KEYFN_POWER && keyassign_get(reloaded, 0, true) == KEYFN_SCAN);
+-	CHECK(keyassign_get(reloaded, KEYASSIGN_HASH_ROLE, false) == KEYFN_DEFAULT);
++	CHECK(keyassign_get(reloaded, KEYASSIGN_HASH_ROLE, false) == KEYFN_RECENT_CALLS);
+ 	CHECK(keyassign_get(reloaded, KEYASSIGN_HASH_ROLE, true) == KEYFN_ENTER_TG);
++	CHECK(keyassign_get(reloaded, KEYASSIGN_STAR_ROLE, false) == KEYFN_RECENT_CALLS);
++	CHECK(keyassign_get(reloaded, KEYASSIGN_STAR_ROLE, true) == KEYFN_ENTER_TG);
+ 	keyassign_set(reloaded, KEYASSIGN_HASH_ROLE, true, KEYFN_RECENT_CALLS);
+ 	CHECK(keyassign_get(reloaded, KEYASSIGN_HASH_ROLE, true) == KEYFN_RECENT_CALLS);
+ }
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1495,21 +1495,21 @@
+ 	{ "K side key 1 hold while it monitors (DMR)", "ok 7 8", "down down down down ok", "set43=1", 5, false },
+ 	{ "K side key 1 hold once it doesn't", "ok 7 8 down down down ok down", "ok", "set43=1", 1, false },
+ 	{ "K side key 2 hold", "ok 7 8", "down down down down down down ok", "set45=1", 7, false },
+-	{ "K top key hold: emergency after scan", "ok 7 8 up up ok ok ok ok ok ok", "ok", "set47=8 shows=Emergency", 1,
+-	  false },
+-	{ "K top key hold: copy to VFO", "ok 7 8 up up ok ok ok ok ok ok ok ok ok", "ok", "set47=14 shows=Copy_to_VFO", 1,
+-	  false },
+-	{ "K top key hold: VFO/Channel after copy to VFO", "ok 7 8 up up ok ok ok ok ok ok ok ok ok ok", "ok",
++	{ "K top key hold: emergency after scan", "ok 7 8 up up up up up ok ok ok ok ok ok", "ok", "set47=8 shows=Emergency", 1,
++	  false },
++	{ "K top key hold: copy to VFO", "ok 7 8 up up up up up ok ok ok ok ok ok ok ok ok", "ok", "set47=14 shows=Copy_to_VFO", 1,
++	  false },
++	{ "K top key hold: VFO/Channel after copy to VFO", "ok 7 8 up up up up up ok ok ok ok ok ok ok ok ok ok", "ok",
+ 	  "set47=17 shows=VFO/Channel", 1, false },
+-	{ "K top key hold: call back last", "ok 7 8 up up ok ok ok ok ok ok ok ok ok ok ok", "ok", "set47=12 shows=Call_back",
++	{ "K top key hold: call back last", "ok 7 8 up up up up up ok ok ok ok ok ok ok ok ok ok ok", "ok", "set47=12 shows=Call_back",
+ 	  1, false },
+-	{ "K top key hold wraps to default", "ok 7 8 up up ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok"
++	{ "K top key hold wraps to default", "ok 7 8 up up up up up ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok"
+ #if CONFIG_DMR_REPLAY
+ 	  " ok"
+ #endif
+ 	  , "ok", "set47=0", 1,
+ 	  false },
+-	{ "K top key hold: TG name / number after call back", "ok 7 8 up up ok ok ok ok ok ok ok ok ok ok ok ok", "ok",
++	{ "K top key hold: TG name / number after call back", "ok 7 8 up up up up up ok ok ok ok ok ok ok ok ok ok ok ok", "ok",
+ 	  "set47=19 shows=TG_name", 1, false },
+ 	{ "K a key set to power", "", "powerkey", "power=5", 1, false },
+ 	{ "K a key set to power, long", "", "long:powerkey", "power=5", 1, false },
+@@ -2310,6 +2310,11 @@
+ 			"0 ok expect:screen=group-dial back 1 6 7 7 7 2 1 5 ok expect:screen=group-dial "
+ 			"back back back back back back back back 3 1 0 0 ok expect:screen=home expect:talk=3100 expect:writes=0",
+ 		"back long:ctx 1 2 3 back 4 ok expect:talk=124",
++		"quick expect:screen=quick back long:quick expect:locked=1 long:quick expect:locked=0",
++		"ok 7 8 up up expect:focus=#_press ok up expect:focus=*_hold ok ok "
++			"up expect:focus=*_press ok long:back reboot "
++			"ctx expect:screen=recent back quick expect:screen=recent back "
++			"long:quick expect:screen=group-dial 3 1 0 1 ok expect:talk=3101",
+ #if CONFIG_P25
+ 		"dlmode:p25 long:ctx 6 5 5 3 6 ok expect:screen=group-dial back 5 ok "
+ 			"expect:screen=home expect:airtalk=65535 expect:temporary=1",

@@ -245,6 +245,9 @@ python3 tools/build_current.py      # build/current: RadioFoundry e89121e9 + int
 make -C build/current/tests/host voiceCipherTest nxdnEngineTestAes p25EngineTestAes
 ```
 
+Con un ZIP del código fuente, pasa también `--source-version COMMIT --source-date-epoch SEGUNDOS`.
+Usa el ID del commit del fork (el comentario del ZIP de GitHub) y su fecha Unix en segundos.
+
 La imagen queda en `build/current/build/dm32/rfoundry_dm32.bin`. Detalle del cifrado: `docs/spec/air-encryption.md` dentro del árbol `build/current`.
 
 El flasher ofrece **Completa**, **Multimodo** (FM, DMR, P25, NXDN y YSF) y **DMR + FM**. Las tres conservan APRS.
@@ -325,3 +328,17 @@ En **Ajustes → Mi radio** puedes activar cada protección por separado. Ambas 
 
 - **PIN de encendido.** Elige cuatro dígitos. La radio los pide antes de iniciar su funcionamiento normal. Si ya usabas un PIN de seis dígitos, sigue funcionando después de actualizar. Al cambiarlo, el nuevo será de cuatro dígitos.
 - **PIN de lectura CPS.** Elige seis dígitos. Cuando pulses **Leer de la radio** en el editor web compatible, introdúcelos en la computadora. Para cambiar o quitar este PIN se pide el actual en la radio. Para escribir o usar un CPS antiguo con la protección activa, desbloquea la programación desde la radio.
+
+## Shipping firmware with its patches
+
+After packaging a Full DM32 release, attach the integration patches from the
+commit recorded in its release manifest.
+
+```sh
+python3 tools/attach_release_source.py DM32-full-TAG.zip DM32-full-TAG-with-patches.zip
+```
+
+The output contains the original BIN, JSON manifest, and SHA256SUMS, plus
+`*.patch` files under `integration/current/`. Add `--full-source` when a
+complete source snapshot and rebuild guide are needed. Run this from a checkout
+that contains the firmware commit.

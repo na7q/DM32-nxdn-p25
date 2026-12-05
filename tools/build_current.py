@@ -11,6 +11,7 @@ The image is TREE/build/dm32/rfoundry_dm32.bin; package it with TREE/tools/relea
 """
 import argparse
 import os
+import re
 import shutil
 from pathlib import Path
 import subprocess
@@ -355,6 +356,13 @@ def prepare(tree, dstar=False):
 	if dstar:
 		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-tx-eq.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C0', PATCH_DIR / 'ysf-hotspot-channel.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'mike-scan2-forward.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'battery-saver-ratios.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'battery-saver-long-ratios.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'focused-menu-scroll.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'hash-hold-talkgroup.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'keypad-shortcuts.patch', cwd=tree)
+	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 
@@ -375,11 +383,29 @@ def check_monitor_cw():
 		run(binary)
 
 
+def source_metadata(parser, args):
+	if args.source_version is None and args.source_date_epoch is None:
+		if not (ROOT / '.git').exists():
+			parser.error('source archives require --source-version and --source-date-epoch')
+		return (out('git', 'rev-parse', '--short=8', 'HEAD', cwd=ROOT),
+		        out('git', 'log', '-1', '--format=%ct', 'HEAD', cwd=ROOT))
+	if args.source_version is None or args.source_date_epoch is None:
+		parser.error('--source-version and --source-date-epoch must be supplied together')
+	if not re.fullmatch(r'[0-9a-f]{8,40}', args.source_version):
+		parser.error('--source-version must be a lowercase Git commit ID (8 to 40 hex digits)')
+	if not 0 <= args.source_date_epoch <= 0xffffffff:
+		parser.error('--source-date-epoch must be an unsigned 32-bit Unix timestamp')
+	return args.source_version[:8], str(args.source_date_epoch)
+
+
 def main():
 	ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 	ap.add_argument('--tree', type=Path, default=ROOT / 'build/current',
 	                help='dedicated build directory (must be empty on first use)')
 	ap.add_argument('--cross', default=os.environ.get('CROSS', str(ROOT / 'toolchain/bin/csky-elf-')))
+	ap.add_argument('--source-version', help='fork commit ID for a source archive')
+	ap.add_argument('--build-tag', help='short suffix to identify a local firmware revision on the radio')
+	ap.add_argument('--source-date-epoch', type=int, help='fork commit timestamp in Unix seconds for a source archive')
 	ap.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 8))
 	ap.add_argument('--variant', choices=RELEASE_VARIANTS, default='full', help='firmware preset')
 	ap.add_argument('--without', action='append', choices=OPTIONAL_MODULES, default=[], metavar='MODULE',
@@ -396,9 +422,15 @@ def main():
 	ap.add_argument('--monitor-cw-tests-only', action='store_true',
 	                help='run native Monitor Scan/CW regression tests without fetching or building firmware')
 	args = ap.parse_args()
-	check_monitor_cw()
 	if args.monitor_cw_tests_only:
+		check_monitor_cw()
 		return
+	version, git_time = source_metadata(ap, args)
+	if args.build_tag is not None:
+		if not re.fullmatch(r'[a-z0-9]{1,6}', args.build_tag):
+			ap.error('--build-tag must contain 1 to 6 lowercase letters or digits')
+		version += '-' + args.build_tag
+	check_monitor_cw()
 	tree = args.tree.resolve()
 	disabled = set(args.without)
 	if not args.dstar or args.variant != 'full' or 'p25' in disabled:
@@ -411,9 +443,6 @@ def main():
 		disabled.add('mdc1200')
 	dstar = 'dstar' not in disabled
 	prepare(tree, dstar)
-	# The version is this repository's commit, the time its commit time: the patched tree is never committed
-	version = out('git', 'rev-parse', '--short=8', 'HEAD', cwd=ROOT)
-	git_time = out('git', 'log', '-1', '--format=%ct', 'HEAD', cwd=ROOT)
 	# Reserve more main RAM for the private D-STAR build while keeping the host link and APRS enabled.
 	dstar_options = ('CONFIG_NET_HTTP=n', 'CONFIG_SFR=n') if dstar or 'satellite' in args.with_modules else ()
 	variant = ('VARIANT=' + args.variant,) if args.variant != 'full' else ()

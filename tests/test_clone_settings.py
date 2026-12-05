@@ -31,7 +31,7 @@ class Link:
 class ProfileTest(unittest.TestCase):
     def test_round_trip_and_resume(self):
         source, target = Link(), Link()
-        source.values.update(vox=1, vox_level=7, reply_s=255, bcl=2, scan_resume=1)
+        source.values.update(vox=1, vox_level=7, reply_s=255, bcl=2, scan_resume=1, rx_save=6)
         profile = read_preferences(source)
         self.assertNotIn("ref_trim", profile)
         target.fail_on = "reply_s"
@@ -50,7 +50,7 @@ class ProfileTest(unittest.TestCase):
     def test_rejects_wrong_board_and_damaged_profiles_before_writing(self):
         target = Link()
         profile = read_preferences(target)
-        for bad in ({}, dict(profile, ref_trim=200), dict(profile, vox_level=True), dict(profile, reply_s=90)):
+        for bad in ({}, dict(profile, ref_trim=200), dict(profile, vox_level=True), dict(profile, reply_s=90), dict(profile, rx_save=7)):
             with self.assertRaises(ValueError):
                 restore(target, bad)
         target.board = "DM-36"

@@ -1,0 +1,887 @@
+--- a/core/input/keyassign.h
++++ b/core/input/keyassign.h
+@@ -18,6 +18,7 @@
+ #define KEYASSIGN_MARKER	0x4B02u	// "K", layout 2
+ #define KEYASSIGN_MARKER_V1	0x4B01u	// "K", layout 1
+ #define KEYASSIGN_ROLES		9	// a slot each after the marker
++#define KEYASSIGN_HASH_ROLE (KEYASSIGN_ROLES - 1)
+ #define KEYASSIGN_HOME_KEYS	4	// board.home_keys at most: ACT_HOME_KEY_1 .. 4
+ 
+ // A role's function. Stored: append only, never renumbered (gotchas 9.11), and below 256 (a byte in layout 2)
+@@ -45,6 +46,8 @@
+ 	KEYFN_DMR_REPLAY,	// local replay of the last clear DMR group call
+ 	KEYFN_SCAN_SKIP,	// skip the last channel that stopped this scan, until the scan ends
+ 	KEYFN_MONITOR_TOGGLE,	// latch FM monitor or toggle digital monitor
++	KEYFN_RECENT_CALLS,
++	KEYFN_ENTER_TG,
+ 	KEYFN_COUNT
+ } keyfn_t;
+ 
+@@ -53,6 +56,22 @@
+ // The same for a home key (board.home_keys): its arrow sends a press and a long press, never raw edges, so the
+ // functions held for as long as the key is (Monitor, Tone burst) can't go there
+ bool keyassign_home_allowed(uint8_t fn, bool hold);
++// The # hold shortcut uses the last quick-key role only on boards where the role is free.
++static inline bool keyassign_hash_available(const keymap_entry_t *map, uint8_t len, uint8_t roles)
++{
++	bool hash = false;
++	if (roles > KEYASSIGN_HASH_ROLE)
++		return false;
++	for (uint8_t i = 0; i < len; i++) {
++		if (map[i].long_action != ACT_CONTEXT)
++			continue;
++		if (map[i].dtmf != '#')
++			return false;
++		hash = true;
++	}
++	return hash;
++}
++bool keyassign_hash_allowed(uint8_t fn);
+ // The input action a function sends (ACT_NONE for Default and Nothing)
+ uint8_t keyassign_action(uint8_t fn);
+ // The function in role's press or long press slot: KEYFN_DEFAULT without the marker or for a value not allowed there
+--- a/core/input/keyassign.c
++++ b/core/input/keyassign.c
+@@ -43,6 +43,8 @@
+ 	if (fn == KEYFN_DMR_REPLAY)
+ 		return false;
+ #endif
++	if (fn == KEYFN_RECENT_CALLS || fn == KEYFN_ENTER_TG)
++		return hold;
+ 	return hold ? fn != KEYFN_MONITOR && fn != KEYFN_TONE_BURST : fn != KEYFN_EMERGENCY;
+ }
+ 
+@@ -52,6 +54,11 @@
+ 	// engine gives only a key whose long action is Emergency; a home key's long action is its home key action, so its
+ 	// hold would fire at the ordinary long press and set off accidental emergencies
+ 	return keyassign_allowed(fn, hold) && fn != KEYFN_MONITOR && fn != KEYFN_TONE_BURST && fn != KEYFN_EMERGENCY;
++}
++
++bool keyassign_hash_allowed(uint8_t fn)
++{
++	return fn == KEYFN_DEFAULT || fn == KEYFN_RECENT_CALLS || fn == KEYFN_ENTER_TG;
+ }
+ 
+ uint8_t keyassign_action(uint8_t fn)
+@@ -100,6 +107,8 @@
+ 	memcpy(out, base, base_len * sizeof(*base));
+ 	for (uint8_t role = 0; role < side_key_count && role < KEYASSIGN_ROLES; role++) {
+ 		uint8_t press = keyassign_get(slots, role, false), hold = keyassign_get(slots, role, true);
++		if (hold == KEYFN_RECENT_CALLS || hold == KEYFN_ENTER_TG)
++			hold = KEYFN_DEFAULT;
+ 		if (press == KEYFN_DEFAULT && hold == KEYFN_DEFAULT) {
+ 			continue;
+ 		}
+@@ -145,7 +154,7 @@
+ static uint8_t home_get(const uint16_t slots[KEYASSIGN_SLOTS], uint8_t role, bool hold)
+ {
+ 	uint8_t fn = keyassign_get(slots, role, hold);
+-	return keyassign_home_allowed(fn, hold) ? fn : (uint8_t)KEYFN_DEFAULT;
++	return fn != KEYFN_RECENT_CALLS && fn != KEYFN_ENTER_TG && keyassign_home_allowed(fn, hold) ? fn : (uint8_t)KEYFN_DEFAULT;
+ }
+ 
+ void keyassign_build_home(keymap_entry_t *out, uint8_t base_len, const uint8_t *home_keys, uint8_t home_count,
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -509,6 +509,7 @@
+ 	UI_SET_P25_TX_OFFSET,
+ 	UI_SET_DIGITAL_BASS, UI_SET_DIGITAL_TREBLE,
+ 	UI_SET_HOME_CHANNEL_NUMBER,
++	UI_SET_HASH_HOLD,
+ 	UI_SET_COUNT
+ } ui_setting_t;
+ 
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -156,7 +156,7 @@
+ static bool data_id_post(uint16_t key, uint32_t id);	// a job too: the key's write is the housekeeping task's
+ #endif
+ 
+-int32_t ui_svc_setting_get(uint8_t id)
++static __attribute__((noinline)) int32_t setting_get_regular(uint8_t id)
+ {
+ 	radio_settings_t rs;
+ 	settings_t st;
+@@ -164,11 +164,6 @@
+ 	if (id == UI_SET_DSTAR_DPRS) {
+ 		settings_read(&st);
+ 		return st.dstar_dprs == 1;
+-	}
+-#endif
+-#if CONFIG_KEY_ASSIGN
+-	if (id >= UI_SET_KEY_FIRST && id <= UI_SET_KEY_LAST) {
+-		return key_get(id);
+ 	}
+ #endif
+ 	switch (id) {
+@@ -496,11 +491,20 @@
+ 	}
+ }
+ 
++int32_t ui_svc_setting_get(uint8_t id)
++{
++#if CONFIG_KEY_ASSIGN
++	if (id == UI_SET_HASH_HOLD || (id >= UI_SET_KEY_FIRST && id <= UI_SET_KEY_LAST))
++		return key_get(id);
++#endif
++	return setting_get_regular(id);
++}
++
+ bool ui_svc_setting_set(uint8_t id, int32_t value)
+ {
+ 	settings_t *st;
+ #if CONFIG_KEY_ASSIGN
+-	if (id >= UI_SET_KEY_FIRST && id <= UI_SET_KEY_LAST) {
++	if (id == UI_SET_HASH_HOLD || (id >= UI_SET_KEY_FIRST && id <= UI_SET_KEY_LAST)) {
+ 		return key_set(id, value);
+ 	}
+ #endif
+@@ -2053,8 +2057,14 @@
+ 	if (!key_loaded) {
+ 		key_load();
+ 	}
++	if (id == UI_SET_HASH_HOLD) {
++		uint8_t fn = keyassign_get(key_slots, KEYASSIGN_HASH_ROLE, true);
++		return keyassign_hash_allowed(fn) ? fn : KEYFN_DEFAULT;
++	}
+ 	uint8_t k = (uint8_t)(id - UI_SET_KEY_FIRST);
+ 	uint8_t fn = keyassign_get(key_slots, k / 2u, (k & 1u) != 0);
++	if (fn == KEYFN_RECENT_CALLS || fn == KEYFN_ENTER_TG)
++		return KEYFN_DEFAULT;
+ 	// A home key's slot holding what it can't do (Monitor, Tone burst from a CPS) reads as Default, as it acts
+ 	if (k / 2u >= board.side_key_count && !keyassign_home_allowed(fn, (k & 1u) != 0)) {
+ 		return KEYFN_DEFAULT;
+@@ -2078,7 +2088,13 @@
+ bool ui_svc_key_offered(uint8_t id, int32_t value)
+ {
+ 	uint8_t k = (uint8_t)(id - UI_SET_KEY_FIRST);
+-	if (id < UI_SET_KEY_FIRST || id > UI_SET_KEY_LAST || value < 0 || value >= KEYFN_COUNT) {
++	if (value < 0 || value >= KEYFN_COUNT)
++		return false;
++	if (id == UI_SET_HASH_HOLD)
++		return keyassign_hash_available(board.keymap, board.keymap_len,
++						board.side_key_count + board.home_key_count) &&
++		       keyassign_hash_allowed((uint8_t)value);
++	if (id < UI_SET_KEY_FIRST || id > UI_SET_KEY_LAST || value == KEYFN_RECENT_CALLS || value == KEYFN_ENTER_TG) {
+ 		return false;
+ 	}
+ 	if (k / 2u < board.side_key_count) {
+@@ -2097,8 +2113,12 @@
+ 	if (!key_loaded) {
+ 		key_load();
+ 	}
+-	keyassign_set(key_slots, k / 2u, (k & 1u) != 0, (uint8_t)value);
+-	key_apply();
++	if (id == UI_SET_HASH_HOLD)
++		keyassign_set(key_slots, KEYASSIGN_HASH_ROLE, true, (uint8_t)value);
++	else {
++		keyassign_set(key_slots, k / 2u, (k & 1u) != 0, (uint8_t)value);
++		key_apply();
++	}
+ 	key_dirty = true;
+ 	return true;
+ }
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -1247,6 +1247,91 @@
+ #endif
+ 	return recent_mode() == RADIO_MODE_DMR ? TR(RECENT_HINT, "PTT talk  # more  Back") : TR(HINT_BACK, "Back");
+ }
++
++// The # shortcut takes a group ID directly. Invalid input stays in the editor for correction.
++#if CONFIG_KEY_ASSIGN
++static uint32_t group_dial_value, group_dial_max, group_dial_rx_hz;
++static uint8_t group_dial_mode;
++static char group_dial_text[9];
++static uint8_t group_dial_digits;
++
++static void group_dial_enter(void)
++{
++	group_dial_value = group_dial_digits = 0;
++	group_dial_text[0] = 0;
++	const radio_view_t *v = ui_view();
++	group_dial_max = radio_group_target_max(v);
++	group_dial_mode = v->ch.mode;
++	group_dial_rx_hz = v->ch.rx_hz;
++}
++
++static uint16_t group_dial_count(void) { return 1; }
++
++static void group_dial_item(uint16_t i, ui_item_t *it)
++{
++	strcpy(it->label, TR(GROUP_DIAL_ID, "Group ID"));
++	strcpy(it->value, group_dial_text);
++}
++
++static const char *group_dial_body(void)
++{
++	static char range[32];
++	sbuf_t b;
++	sb_init(&b, range, sizeof range);
++	sb_str(&b, TR(GROUP_DIAL_RANGE, "Valid IDs"));
++	sb_str(&b, " 1-");
++	sb_u32(&b, group_dial_max, 1);
++	return range;
++}
++
++static void group_dial_select(uint16_t i, bool hold)
++{
++	const radio_view_t *v = ui_view();
++	if (!group_dial_value || group_dial_value > group_dial_max) {
++		ui_toast(TR(GROUP_DIAL_INVALID, "Enter a valid group ID"));
++		return;
++	}
++	if (group_dial_value > radio_group_target_max(v) || v->state != RS_IDLE || v->scan ||
++	    v->ch.mode != group_dial_mode || v->ch.rx_hz != group_dial_rx_hz ||
++	    !radio_req_group_target(v->ch.mode, v->ch.rx_hz, group_dial_value)) {
++		ui_toast(TR(GROUP_DIAL_NOT_READY, "Talkgroup unavailable now"));
++		return;
++	}
++	ui_go_home();
++	ui_toast(TR(GROUP_DIAL_SET, "Temporary talkgroup set"));
++}
++
++static bool group_dial_key(const input_event_t *ev)
++{
++	if (ev->gesture != GESTURE_PRESS)
++		return false;
++	if (ev->action == ACT_BACK && group_dial_digits != 0) {
++		group_dial_value /= 10u;
++		group_dial_text[--group_dial_digits] = 0;
++		ui_dirty();
++		return true;
++	}
++	if (ev->action < ACT_DIGIT_0 || ev->action > ACT_DIGIT_9)
++		return false;
++	if (group_dial_digits >= 8) {
++		ui_toast(TR(GROUP_DIAL_INVALID, "Enter a valid group ID"));
++		return true;
++	}
++	group_dial_value = group_dial_value * 10u + (uint32_t)(ev->action - ACT_DIGIT_0);
++	group_dial_text[group_dial_digits++] = (char)('0' + ev->action - ACT_DIGIT_0);
++	group_dial_text[group_dial_digits] = 0;
++	ui_dirty();
++	return true;
++}
++
++static const ui_scr_def_t group_dial_screen = {
++	.name = "group-dial", .flags = SF_LIST | SF_FIELD,
++	.prefix = TRN(HASH_HOLD_ENTER_TG, "Enter talkgroup"),
++	.hint = TRN(HINT_TYPE_OK_EDIT_SAVE_BACK, "0-9 type  OK edit/save  Back"),
++	.enter = group_dial_enter, .count = group_dial_count, .item = group_dial_item,
++	.body = group_dial_body, .key = group_dial_key, .select = group_dial_select,
++};
++#endif
+ 
+ static const ui_scr_def_t recent_screen = {
+ 	.name = "recent", .flags = SF_LIST | SF_FIELD | SF_HINT_FN, .prefix = TRN(TITLE_RECENT, "Recent"),
+@@ -9245,6 +9330,14 @@
+ 	}
+ }
+ #endif
++#if CONFIG_KEY_ASSIGN
++static const int16_t v_hash_hold[] = { KEYFN_DEFAULT, KEYFN_RECENT_CALLS, KEYFN_ENTER_TG };
++static const tr_id_t n_hash_hold[] = {
++	TRN(VALUE_DEFAULT, "Default"), TRN(HASH_HOLD_RECENT, "Recent calls"),
++	TRN(HASH_HOLD_ENTER_TG, "Enter talkgroup")
++};
++#endif
++
+ static const set_item_t s_keys[] = {
+ 	NUMBER(TRN(SET_LABEL_LONG_PRESS_TIME, "Long press time"), NULL, UI_SET_LONG_PRESS_MS, 400, 1200, 100, " ms"),
+ 	NUMBER(TRN(SET_LABEL_KEY_REPEAT, "Key repeat"), NULL, UI_SET_REPEAT_MS, 60, 300, 20, " ms"),
+@@ -9256,6 +9349,7 @@
+ 	     n_keyfn_hold)
+ 	KEY_ROWS(0), KEY_ROWS(1), KEY_ROWS(2), KEY_ROWS(3), KEY_ROWS(4), KEY_ROWS(5), KEY_ROWS(6), KEY_ROWS(7),
+ 	KEY_ROWS(8),
++	LIST(TRN(SET_LABEL_HASH_HOLD, "# hold"), "pound keypad shortcut", UI_SET_HASH_HOLD, v_hash_hold, n_hash_hold),
+ #endif
+ };
+ static const set_item_t s_my_radio[] = {
+@@ -9362,6 +9456,9 @@
+ 		return !ui_home_name_first_available();
+ #endif
+ #if CONFIG_KEY_ASSIGN
++	if (s->type != ST_ACTION && s->id == UI_SET_HASH_HOLD)
++		return !keyassign_hash_available(board.keymap, board.keymap_len,
++						board.side_key_count + board.home_key_count);
+ 	if (s->type != ST_ACTION && s->id >= UI_SET_KEY_FIRST && s->id <= UI_SET_KEY_LAST) {
+ 		key_labels();
+ 		// a key this radio doesn't have (side keys, then the keys programmable on Home)
+@@ -10555,6 +10652,9 @@
+ 	[SCR_ACTIONS] = &actions_screen, [SCR_CONTACTS] = &contacts_screen,
+ 	[SCR_MESSAGES] = &messages_screen, [SCR_MESSAGE] = &message_screen, [SCR_COMPOSE] = &compose_screen,
+ 	[SCR_MESSAGE_READ] = &message_read_screen,
++#if CONFIG_KEY_ASSIGN
++	[SCR_GROUP_DIAL] = &group_dial_screen,
++#endif
+ 	[SCR_RECENT] = &recent_screen, [SCR_ZONES] = &channels_screen, [SCR_ZONE] = &zone_screen,
+ 	[SCR_TOOLS] = &tools_screen, [SCR_SETTINGS] = &settings_screen, [SCR_GROUP] = &group_screen,
+ 	[SCR_PICKER] = &picker_screen, [SCR_INFO] = &info_screen, [SCR_CONFIRM] = &confirm_screen,
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -82,6 +82,7 @@
+ #if CONFIG_CHANNEL_EDIT && CONFIG_NXDN
+ 	SCR_NXDN_CHMAP,			// Tools, Trunk table: an NXDN trunked channel's voice channel table
+ #endif
++	SCR_GROUP_DIAL,
+ 	SCR_COUNT
+ } ui_scr_t;
+ 
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -17,6 +17,9 @@
+ #include "board.h"
+ #include "ui_app.h"
+ #include "ui_nav.h"
++#if CONFIG_KEY_ASSIGN
++#include "input/keyassign.h"
++#endif
+ #include "ui_svc.h"
+ #include "ui_svc_aprs.h"
+ #include "ui_screens.h"		// ui_layout_init: a line of Chinese needs a taller font
+@@ -2927,6 +2930,24 @@
+ 		return;
+ 	}
+ 	if (ev->action == ACT_CONTEXT && ev->gesture == GESTURE_LONG) {
++#if CONFIG_KEY_ASSIGN
++		if (stack[sp].scr == SCR_GROUP_DIAL)
++			return;
++		if (sp == 0 && !ui_st.entry && !ui_st.scanning && !view->scan && !ptt_held && view->state != RS_TX &&
++		    keyassign_hash_available(board.keymap, board.keymap_len, board.side_key_count + board.home_key_count)) {
++			switch (ui_svc_setting_get(UI_SET_HASH_HOLD)) {
++			case KEYFN_RECENT_CALLS:
++				ui_push(SCR_RECENT, 0);
++				return;
++			case KEYFN_ENTER_TG:
++				if (radio_group_target_max(view) != 0)
++					ui_push(SCR_GROUP_DIAL, 0);
++				else
++					ui_toast(TR(GROUP_DIAL_UNSUPPORTED, "No adjustable talkgroup in this mode"));
++				return;
++			}
++		}
++#endif
+ 		if (!CONFIG_DMR || view->ch.mode != RADIO_MODE_DMR)
+ 			ui_toast(TR(TALK_WHY_DMR_CHANNELS_ONLY, "Talk target: DMR channels only"));
+ 		else if (stack[sp].scr != SCR_PICKER && stack[sp].scr != SCR_DMR_DIAL)
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -11,6 +11,7 @@
+ 
+ #define RADIO_RX_SAVE_MAX 6u
+ #include "codeplug/codeplug.h"
++#include "codeplug/codeplug_modes.h"
+ #include "config.h"
+ #if CONFIG_SATELLITE_TLE
+ #include "satellite/path.h"
+@@ -707,6 +708,29 @@
+ void radio_req_power(int8_t dir);		// temporary change of power level, wraps
+ void radio_req_squelch(int8_t dir);
+ void radio_req_talkaround(bool on);		// temporary simplex on a split FM or DMR channel
++// Maximum direct group ID for the current mode, or zero if its destination cannot be changed here.
++static inline uint32_t radio_group_target_max(const radio_view_t *v)
++{
++	switch (v->ch.mode) {
++#if CONFIG_DMR
++	case RADIO_MODE_DMR:
++		return 16777214u;
++#endif
++#if CONFIG_P25
++	case RADIO_MODE_P25:
++		return v->ch.kind == CODEPLUG_KIND_P25_TRUNK ? 0u : 65535u;
++#endif
++#if CONFIG_NXDN
++	case RADIO_MODE_NXDN:
++		return v->ch.kind == CODEPLUG_KIND_DPMR ? 0u : 65535u;
++#endif
++	default:
++		return 0;
++	}
++}
++#if CONFIG_KEY_ASSIGN
++bool radio_req_group_target(uint8_t mode, uint32_t rx_hz, uint32_t id);
++#endif
+ void radio_req_clear_temporary(void);		// BACK on Home: revert temporary changes
+ void radio_req_retune(void);			// tune again now, or after the transmission (the reference trim changed)
+ void radio_req_reload(void);			// the settings' preferences changed (squelch, master power, DMR ID)
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -154,6 +154,9 @@
+ 	RREQ_POWER,		// arg: direction
+ 	RREQ_SQUELCH,		// arg: direction
+ 	RREQ_CLEAR_TEMP,
++#if CONFIG_KEY_ASSIGN
++	RREQ_GROUP_TARGET,
++#endif
+ 	RREQ_TALKAROUND,	// arg: 1 simplex on the RX frequency, 0 use the programmed split
+ 	RREQ_BANDWIDTH,		// arg: radio_bw_t
+ 	RREQ_TONE,		// arg: radio_tone_arg()
+--- a/core/radio/radio_task.c
++++ b/core/radio/radio_task.c
+@@ -872,6 +872,14 @@
+ void radio_req_volume_override(int8_t step) { post(RREQ_VOLUME_OVERRIDE, step, pdMS_TO_TICKS(50)); }
+ void radio_req_volume_hold(bool hold) { post(RREQ_VOLUME_HOLD, hold, pdMS_TO_TICKS(50)); }
+ void radio_req_talkaround(bool on) { post(RREQ_TALKAROUND, on, 0); }
++#if CONFIG_KEY_ASSIGN
++bool radio_req_group_target(uint8_t mode, uint32_t rx_hz, uint32_t id)
++{
++	radio_req_t req = { .type = RREQ_GROUP_TARGET, .arg = (int32_t)(id | ((uint32_t)mode << 24)), .arg2 = rx_hz };
++	return requests != NULL && send(&req, 0);
++}
++#endif
++
+ void radio_req_clear_temporary(void) { post(RREQ_CLEAR_TEMP, 0, 0); }
+ void radio_req_retune(void) { post(RREQ_RETUNE, 0, pdMS_TO_TICKS(50)); }
+ void radio_req_reload(void) { post(RREQ_RELOAD, 0, pdMS_TO_TICKS(50)); }
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -545,6 +545,8 @@
+ 	if (sm->temp_squelch) {
+ 		t |= RADIO_TEMP_SQUELCH;
+ 	}
++	if (sm->temp_air)
++		t |= RADIO_TEMP_AIR;
+ 	if (!sm->view.vfo) {
+ 		if (sm->view.ch.bw != sm->base_bw) {
+ 			t |= RADIO_TEMP_BW;
+@@ -557,9 +559,6 @@
+ 		}
+ 		if (sm->view.ch.mode != sm->base_mode) {
+ 			t |= RADIO_TEMP_MODE;
+-		}
+-		if (sm->temp_air) {
+-			t |= RADIO_TEMP_AIR;
+ 		}
+ 		if (sm->view.ch.mode == RADIO_MODE_DMR) {
+ 			if (sm->view.ch.color_code != sm->base_cc) {
+@@ -10956,6 +10955,47 @@
+ 		break;
+ 	}
+ #endif
++#if CONFIG_KEY_ASSIGN
++	case RREQ_GROUP_TARGET: {
++		uint32_t id = (uint32_t)req->arg & 0xFFFFFFu;
++		uint8_t mode = (uint32_t)req->arg >> 24;
++		if (busy || sm->ptt || sm->view.state != RS_IDLE || sm->view.scan || sm->view.hotspot ||
++		    sm->view.ch.mode != mode || sm->view.ch.rx_hz != req->arg2 ||
++		    id == 0 || id > radio_group_target_max(&sm->view))
++			break;
++		switch (mode) {
++#if CONFIG_DMR
++		case RADIO_MODE_DMR:
++			dmr_set_manual(sm, id, false, 0, false);
++			break;
++#endif
++#if CONFIG_P25
++		case RADIO_MODE_P25: {
++			const radio_p25_settings_t s = { .tx_dst = id };
++			radio_p25_set_quick(&s, RADIO_P25_QUICK_TG, false);
++			radio_p25_apply(&sm->view.ch, air_number(sm), p25_own_id(sm));
++			sm->temp_air = true;
++			break;
++		}
++#endif
++#if CONFIG_NXDN
++		case RADIO_MODE_NXDN: {
++			const radio_nxdn_settings_t s = { .tx_dst = (uint16_t)id };
++			radio_nxdn_set_quick(&s, RADIO_NXDN_QUICK_TG, false);
++			radio_nxdn_apply(&sm->view.ch, air_number(sm));
++			radio_nxdn_poll(&sm->view.nxdn);
++			sm->temp_air = true;
++			break;
++		}
++#endif
++		default:
++			break;
++		}
++		set_temporary(sm);
++		changed(sm);
++		break;
++	}
++#endif
+ 	case RREQ_CLEAR_TEMP:
+ 		if (sm->view.temporary || sm->view.talkaround) {
+ 			if (clear_temporary(sm)) {
+--- a/core/radio/radio_nxdn.c
++++ b/core/radio/radio_nxdn.c
+@@ -252,25 +252,30 @@
+ 		if (!trunk_cfg_vfo(ch, t))
+ 			return false;
+ 		chmap_use(0, t);
+-		return true;
+-	}
+-	if (!nxdn_conv_load(number, ch, &cc) || !cc.conv.trunk)
+-		return false;
+-	memset(t, 0, sizeof *t);
+-	trunk_mode = cc.conv.trunk_all ? RADIO_NXDN_TRUNK_ALL : RADIO_NXDN_TRUNK_GROUP;
+-	t->cc_hz = ch->rx_hz;
+-	t->base_hz = cc.conv.plan_base_hz;
+-	t->spacing_hz = cc.conv.plan_spacing_hz;
+-	t->group = cc.target_unit ? 0 : cc.target;
+-	t->unit_id = cc.unit_id;
+-	t->all_groups = cc.conv.trunk_all || monitor;
+-	// The transmit side: the channel allows it (its tag), it has an inbound frequency and we have a unit ID
+-	t->cc_tx_hz = ch->tx_hz;
+-	t->tx = trunk_tx_ok(ch, cc.unit_id, cc.conv.rate9600);
+-	t->talk_dst = cc.target;
+-	t->talk_unit = cc.target_unit;
+-	t->rate9600 = cc.conv.rate9600;
+-	chmap_use(number, t);
++	} else {
++		if (!nxdn_conv_load(number, ch, &cc) || !cc.conv.trunk)
++			return false;
++		memset(t, 0, sizeof *t);
++		trunk_mode = cc.conv.trunk_all ? RADIO_NXDN_TRUNK_ALL : RADIO_NXDN_TRUNK_GROUP;
++		t->cc_hz = ch->rx_hz;
++		t->base_hz = cc.conv.plan_base_hz;
++		t->spacing_hz = cc.conv.plan_spacing_hz;
++		t->group = cc.target_unit ? 0 : cc.target;
++		t->unit_id = cc.unit_id;
++		t->all_groups = cc.conv.trunk_all || monitor;
++		// The transmit side: the channel allows it (its tag), it has an inbound frequency and we have a unit ID
++		t->cc_tx_hz = ch->tx_hz;
++		t->tx = trunk_tx_ok(ch, cc.unit_id, cc.conv.rate9600);
++		t->talk_dst = cc.target;
++		t->talk_unit = cc.target_unit;
++		t->rate9600 = cc.conv.rate9600;
++		chmap_use(number, t);
++	}
++	if (quick_mask & RADIO_NXDN_QUICK_TG) {
++		t->group = quick.tx_dst;
++		t->talk_dst = quick.tx_dst;
++		t->talk_unit = false;
++	}
+ 	return true;
+ }
+ 
+@@ -293,7 +298,7 @@
+ 		c->rx_ran = quick.rx_ran;
+ 		c->tx_ran = quick.tx_ran;
+ 	}
+-	if (!trunked && (quick_mask & RADIO_NXDN_QUICK_TG)) {
++	if (quick_mask & RADIO_NXDN_QUICK_TG) {
+ 		c->tx_call_type = NXDN_CALL_GROUP;
+ 		c->tx_dst = quick.tx_dst;
+ 		c->unaddressed = false;
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -341,7 +341,7 @@
+ static const keymap_entry_t map_k[] = {	// DM-1701 (7.1)
+ 	{ K_GREEN, ACT_SELECT, ACT_SELECT, false, false, 0 }, { K_RED, ACT_BACK, ACT_BACK, false, false, 0 },
+ 	{ K_UP, ACT_NAV_UP, ACT_NAV_UP, false, true, 0 }, { K_DOWN, ACT_NAV_DOWN, ACT_NAV_DOWN, false, true, 0 },
+-	{ K_STAR, ACT_QUICK, ACT_QUICK, false, false, 0 }, { K_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, 0 },
++	{ K_STAR, ACT_QUICK, ACT_QUICK, false, false, 0 }, { K_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' },
+ 	{ K_0, ACT_DIGIT_0, ACT_DIGIT_0, false, false, 0 }, { K_0 + 1, ACT_DIGIT_1, ACT_DIGIT_1, false, false, 0 },
+ 	{ K_0 + 2, ACT_DIGIT_2, ACT_DIGIT_2, false, false, 0 }, { K_0 + 3, ACT_DIGIT_3, ACT_DIGIT_3, false, false, 0 },
+ 	{ K_0 + 4, ACT_DIGIT_4, ACT_DIGIT_4, false, false, 0 }, { K_0 + 5, ACT_DIGIT_5, ACT_DIGIT_5, false, false, 0 },
+@@ -355,7 +355,7 @@
+ 	{ K_GREEN, ACT_SELECT, ACT_SELECT, false, false, 0 }, { K_RED, ACT_BACK, ACT_BACK, false, false, 0 },
+ 	{ K_UP, ACT_NAV_UP, ACT_NAV_UP, false, true, 0 }, { K_DOWN, ACT_NAV_DOWN, ACT_NAV_DOWN, false, true, 0 },
+ 	{ K_LEFT, ACT_NAV_LEFT, ACT_NAV_LEFT, false, true, 0 }, { K_RIGHT, ACT_NAV_RIGHT, ACT_NAV_RIGHT, false, true, 0 },
+-	{ K_STAR, ACT_QUICK, ACT_QUICK, false, false, 0 }, { K_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, 0 },
++	{ K_STAR, ACT_QUICK, ACT_QUICK, false, false, 0 }, { K_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' },
+ 	{ K_0, ACT_DIGIT_0, ACT_DIGIT_0, false, false, 0 }, { K_0 + 1, ACT_DIGIT_1, ACT_DIGIT_1, false, false, 0 },
+ 	{ K_0 + 2, ACT_DIGIT_2, ACT_DIGIT_2, false, false, 0 }, { K_0 + 3, ACT_DIGIT_3, ACT_DIGIT_3, false, false, 0 },
+ 	{ K_0 + 4, ACT_DIGIT_4, ACT_DIGIT_4, false, false, 0 }, { K_0 + 5, ACT_DIGIT_5, ACT_DIGIT_5, false, false, 0 },
+@@ -368,7 +368,7 @@
+ 	{ K_GREEN, ACT_SELECT, ACT_SELECT, false, false, 0 }, { K_RED, ACT_BACK, ACT_BACK, false, false, 0 },
+ 	{ K_P1, ACT_QUICK, ACT_QUICK, false, false, 0 }, { K_P2, ACT_CONTEXT, ACT_CONTEXT, false, false, 0 },
+ 	{ K_UP, ACT_NAV_UP, ACT_NAV_UP, false, true, 0 }, { K_DOWN, ACT_NAV_DOWN, ACT_NAV_DOWN, false, true, 0 },
+-	{ K_STAR, ACT_QUICK, ACT_QUICK, false, false, 0 }, { K_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, 0 },
++	{ K_STAR, ACT_QUICK, ACT_QUICK, false, false, 0 }, { K_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' },
+ 	{ K_0, ACT_DIGIT_0, ACT_DIGIT_0, false, false, 0 }, { K_0 + 1, ACT_DIGIT_1, ACT_DIGIT_1, false, false, 0 },
+ 	{ K_0 + 2, ACT_DIGIT_2, ACT_DIGIT_2, false, false, 0 }, { K_0 + 3, ACT_DIGIT_3, ACT_DIGIT_3, false, false, 0 },
+ 	{ K_0 + 4, ACT_DIGIT_4, ACT_DIGIT_4, false, false, 0 }, { K_0 + 5, ACT_DIGIT_5, ACT_DIGIT_5, false, false, 0 },
+@@ -2375,6 +2375,26 @@
+ 	(void)code;
+ 	return false;
+ }
++
++#if CONFIG_KEY_ASSIGN
++bool radio_req_group_target(uint8_t mode, uint32_t rx_hz, uint32_t id)
++{
++	to_selected();
++	if (view.ch.mode != mode || view.ch.rx_hz != rx_hz || !id || id > radio_group_target_max(&view))
++		return false;
++	if (mode == RADIO_MODE_DMR) {
++		temp_target = id;
++		temp_private = false;
++		default_target();
++		changed();
++		return true;
++	}
++	if (!ui_svc_air_target(id))
++		return false;
++	view.temporary = true;
++	return true;
++}
++#endif
+ 
+ bool ui_svc_air_target(uint32_t id)
+ {
+@@ -3209,6 +3229,7 @@
+ 	ui_svc_setting_set(UI_SET_NOISE_REDUCTION, 1);
+ 	ui_svc_setting_set(UI_SET_MIC_AGC, 0);
+ 	ui_svc_setting_set(UI_SET_UPDOWN_HOME, 0);
++	ui_svc_setting_set(UI_SET_HASH_HOLD, 0);
+ 	ui_svc_setting_set(UI_SET_VFO_STEP, 0);
+ 	ui_svc_setting_set(UI_SET_BCAST_STEP, 200);
+ 	sim_step = 0;
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1495,21 +1495,21 @@
+ 	{ "K side key 1 hold while it monitors (DMR)", "ok 7 8", "down down down down ok", "set43=1", 5, false },
+ 	{ "K side key 1 hold once it doesn't", "ok 7 8 down down down ok down", "ok", "set43=1", 1, false },
+ 	{ "K side key 2 hold", "ok 7 8", "down down down down down down ok", "set45=1", 7, false },
+-	{ "K top key hold: emergency after scan", "ok 7 8 up ok ok ok ok ok ok", "ok", "set47=8 shows=Emergency", 1,
+-	  false },
+-	{ "K top key hold: copy to VFO", "ok 7 8 up ok ok ok ok ok ok ok ok ok", "ok", "set47=14 shows=Copy_to_VFO", 1,
+-	  false },
+-	{ "K top key hold: VFO/Channel after copy to VFO", "ok 7 8 up ok ok ok ok ok ok ok ok ok ok", "ok",
++	{ "K top key hold: emergency after scan", "ok 7 8 up up ok ok ok ok ok ok", "ok", "set47=8 shows=Emergency", 1,
++	  false },
++	{ "K top key hold: copy to VFO", "ok 7 8 up up ok ok ok ok ok ok ok ok ok", "ok", "set47=14 shows=Copy_to_VFO", 1,
++	  false },
++	{ "K top key hold: VFO/Channel after copy to VFO", "ok 7 8 up up ok ok ok ok ok ok ok ok ok ok", "ok",
+ 	  "set47=17 shows=VFO/Channel", 1, false },
+-	{ "K top key hold: call back last", "ok 7 8 up ok ok ok ok ok ok ok ok ok ok ok", "ok", "set47=12 shows=Call_back",
++	{ "K top key hold: call back last", "ok 7 8 up up ok ok ok ok ok ok ok ok ok ok ok", "ok", "set47=12 shows=Call_back",
+ 	  1, false },
+-	{ "K top key hold wraps to default", "ok 7 8 up ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok"
++	{ "K top key hold wraps to default", "ok 7 8 up up ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok"
+ #if CONFIG_DMR_REPLAY
+ 	  " ok"
+ #endif
+ 	  , "ok", "set47=0", 1,
+ 	  false },
+-	{ "K top key hold: TG name / number after call back", "ok 7 8 up ok ok ok ok ok ok ok ok ok ok ok ok", "ok",
++	{ "K top key hold: TG name / number after call back", "ok 7 8 up up ok ok ok ok ok ok ok ok ok ok ok ok", "ok",
+ 	  "set47=19 shows=TG_name", 1, false },
+ 	{ "K a key set to power", "", "powerkey", "power=5", 1, false },
+ 	{ "K a key set to power, long", "", "long:powerkey", "power=5", 1, false },
+@@ -2297,6 +2297,42 @@
+ 		}
+ 	}
+ }
++
++#if CONFIG_KEY_ASSIGN && CONFIG_DMR
++static void hash_hold_shortcuts(void)
++{
++	static const char *const scripts[] = {
++		"long:ctx expect:screen=picker back ctx expect:toast=No_calls_heard_yet",
++		"ok 7 8 up expect:focus=#_hold ok expect:shows=Recent_calls long:back reboot "
++			"long:ctx expect:screen=recent back ctx expect:toast=No_calls_heard_yet",
++		"ok 7 8 up ok expect:shows=Enter_talkgroup long:back reboot "
++			"long:ctx expect:screen=group-dial ok expect:toast=Enter_a_valid_group_ID "
++			"0 ok expect:screen=group-dial back 1 6 7 7 7 2 1 5 ok expect:screen=group-dial "
++			"back back back back back back back back 3 1 0 0 ok expect:screen=home expect:talk=3100 expect:writes=0",
++		"back long:ctx 1 2 3 back 4 ok expect:talk=124",
++#if CONFIG_P25
++		"dlmode:p25 long:ctx 6 5 5 3 6 ok expect:screen=group-dial back 5 ok "
++			"expect:screen=home expect:airtalk=65535 expect:temporary=1",
++		"p25t:2 long:ctx expect:screen=home expect:toast=No_adjustable_talkgroup_in_this_mode",
++#endif
++#if CONFIG_NXDN
++		"dlmode:nxdn long:ctx 5 1 2 ok expect:screen=home expect:airtalk=512 expect:temporary=1",
++#endif
++		"dlmode:fm long:ctx expect:screen=home expect:toast=No_adjustable_talkgroup_in_this_mode",
++		"ok 7 8 up ok long:back dlmode:dmr long:ctx expect:screen=picker",
++	};
++	sim_reset(sim_geom_find("240x320i10x5"), SIM_MAP_K);
++	for (unsigned i = 0; i < sizeof scripts / sizeof scripts[0]; i++) {
++		char err[256] = "";
++		if (!sim_run(scripts[i], err, sizeof err)) {
++			printf("FAIL # hold shortcut step %u: %s\n", i, err);
++			fails++;
++			return;
++		}
++	}
++	puts("# PASS # hold choices, reboot, direct group entry and ranges");
++}
++#endif
+ 
+ static void no_battery_checks(void)
+ {
+@@ -3062,6 +3098,9 @@
+ 	factory_classic_checks();
+ 	battery_saver_choices();
+ 	focused_menu_scroll();
++#if CONFIG_KEY_ASSIGN && CONFIG_DMR
++	hash_hold_shortcuts();
++#endif
+ 	factory_menu_icon_checks();
+ 	factory_digital_checks();
+ 	factory_wiresx_checks();
+@@ -3161,6 +3200,9 @@
+ 	no_battery_checks();
+ 	battery_saver_choices();
+ 	focused_menu_scroll();
++#if CONFIG_KEY_ASSIGN && CONFIG_DMR
++	hash_hold_shortcuts();
++#endif
+ #if CONFIG_GPS_SKY
+ 	gps_format_checks();
+ #endif
+--- a/tests/host/inputTest.c
++++ b/tests/host/inputTest.c
+@@ -303,6 +303,7 @@
+ 		{ 1, ACT_NAV_UP, ACT_NAV_UP, false, true, 'B' },
+ 		{ 2, ACT_NAV_DOWN, ACT_NAV_DOWN, false, true, 'C' },
+ 		{ 3, ACT_BACK, ACT_BACK, false, false, 'D' },
++		{ 4, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' },
+ 	};
+ 	reset(0);
+ 	input_engine_init(&e, nav, sizeof nav / sizeof nav[0], now);
+@@ -328,7 +329,7 @@
+ 		run(30, 0);
+ 		CHECK(nev == (int)(i + 1) && evs[i].action == nav[i].short_action && evs[i].gesture == GESTURE_PRESS);
+ 	}
+-	CHECK(dtmf_n == 12);
++	CHECK(dtmf_n == 3 * (int)(sizeof nav / sizeof nav[0]));
+ }
+ 
+ // One input task pass over injected keys: the scan runs at now, late if it waited for a shared bus
+--- a/tests/host/keyassignTest.c
++++ b/tests/host/keyassignTest.c
+@@ -158,7 +158,8 @@
+ 	// Stored in the codeplug's slots: append only, so every value that shipped keeps its number
+ 	CHECK(KEYFN_DEFAULT == 0 && KEYFN_NONE == 1 && KEYFN_MONITOR == 2 && KEYFN_TALK_TARGET == 3 &&
+ 	      KEYFN_POWER == 4 && KEYFN_ZONE_UP == 5 && KEYFN_ZONE_DOWN == 6 && KEYFN_SCAN == 7 && KEYFN_EMERGENCY == 8);
+-	CHECK(KEYFN_HEAR_ALL == 9 && KEYFN_MONITOR_LATCH == 10 && KEYFN_DMR_REPLAY == 20 && KEYFN_COUNT == 23);
++	CHECK(KEYFN_HEAR_ALL == 9 && KEYFN_MONITOR_LATCH == 10 && KEYFN_DMR_REPLAY == 20);
++	CHECK(KEYFN_RECENT_CALLS == 23 && KEYFN_ENTER_TG == 24 && KEYFN_COUNT == 25);
+ 	for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+ 		uint16_t s[KEYASSIGN_SLOTS] = { 0 };
+ 		CHECK(t[i].fn == t[i].value);
+@@ -417,8 +418,29 @@
+ #undef HE
+ }
+ 
++static void test_hash_hold_slots(void)
++{
++	const keymap_entry_t hash[] = { { 0, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' } };
++	uint16_t slots[KEYASSIGN_SLOTS] = { KEYASSIGN_MARKER_V1, KEYFN_POWER, KEYFN_SCAN };
++	uint16_t reloaded[KEYASSIGN_SLOTS];
++	CHECK(keyassign_hash_available(hash, 1, 5));
++	CHECK(!keyassign_hash_available(hash, 1, KEYASSIGN_ROLES));
++	CHECK(keyassign_hash_allowed(KEYFN_RECENT_CALLS) && keyassign_hash_allowed(KEYFN_ENTER_TG));
++	CHECK(!keyassign_hash_allowed(KEYFN_POWER));
++	CHECK(keyassign_get(slots, KEYASSIGN_HASH_ROLE, true) == KEYFN_DEFAULT);
++	keyassign_set(slots, KEYASSIGN_HASH_ROLE, true, KEYFN_ENTER_TG);
++	memcpy(reloaded, slots, sizeof slots);
++	CHECK(reloaded[0] == KEYASSIGN_MARKER);
++	CHECK(keyassign_get(reloaded, 0, false) == KEYFN_POWER && keyassign_get(reloaded, 0, true) == KEYFN_SCAN);
++	CHECK(keyassign_get(reloaded, KEYASSIGN_HASH_ROLE, false) == KEYFN_DEFAULT);
++	CHECK(keyassign_get(reloaded, KEYASSIGN_HASH_ROLE, true) == KEYFN_ENTER_TG);
++	keyassign_set(reloaded, KEYASSIGN_HASH_ROLE, true, KEYFN_RECENT_CALLS);
++	CHECK(keyassign_get(reloaded, KEYASSIGN_HASH_ROLE, true) == KEYFN_RECENT_CALLS);
++}
++
+ int main(void)
+ {
++	test_hash_hold_slots();
+ 	test_marker();
+ 	test_layouts();
+ 	test_allowed();
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -1017,6 +1017,14 @@
+ 	radio_sm_request(&sm, &r, now);
+ }
+ 
++#if CONFIG_KEY_ASSIGN && (CONFIG_VFO_DMR || CONFIG_DMR_TRUNK_GW || CONFIG_P25 || CONFIG_NXDN)
++static void group_target_req(uint8_t mode, uint32_t hz, uint32_t id)
++{
++	const radio_req_t r = { RREQ_GROUP_TARGET, (int32_t)(((uint32_t)mode << 24) | id), hz };
++	radio_sm_request(&sm, &r, now);
++}
++#endif
++
+ static void poll_for(uint32_t ms)
+ {
+ 	for (uint32_t t = 0; t < ms; t += RADIO_POLL_MS) {
+@@ -2662,6 +2670,15 @@
+ 	CHECK(sm.view.state == RS_TX && d->call.dst == 9997777 && !d->call.group);
+ 	req(RREQ_PTT, 0);
+ 	run(1000);
++#if CONFIG_KEY_ASSIGN
++	group_target_req(RADIO_MODE_DMR, sm.view.ch.rx_hz + 1, 3101);
++	CHECK(!d->target_manual && d->target_id == 9997777);
++	group_target_req(RADIO_MODE_DMR, sm.view.ch.rx_hz, 3101);
++	run(20);
++	CHECK(d->target_manual && d->target_id == 3101 && !d->target_private);
++	CHECK(sm.vfo_talk_id == 9997777);
++	req(RREQ_DMR_TARGET_CLEAR, 0);
++#endif
+ 	// A call back is for now: the VFO's target is still there after it is cleared
+ 	req(RREQ_DMR_TARGET, 3100);
+ 	hear_call(false, 9996543, 9995555, 7, 1, true);
+@@ -7643,6 +7660,16 @@
+ 	CHECK(hw.rx_hz == sm.view.ch.rx_hz && radio_p25_running());
+ 	radio_p25_stats(&st);
+ 	CHECK(st.begins == begins + 1);
++#if CONFIG_KEY_ASSIGN
++	radio_p25_settings_t p25_base, p25_actual;
++	radio_p25_settings(&p25_base);
++	group_target_req(RADIO_MODE_P25, sm.view.ch.rx_hz, 65536);
++	CHECK(!sm.view.temporary);
++	group_target_req(RADIO_MODE_P25, sm.view.ch.rx_hz, 201);
++	CHECK(sm.view.temporary && radio_p25_in_force(&p25_actual) && p25_actual.tx_dst == 201 && !p25_actual.unit_call);
++	req(RREQ_CLEAR_TEMP, 0);
++	CHECK(!sm.view.temporary && radio_p25_in_force(&p25_actual) && p25_actual.tx_dst == p25_base.tx_dst);
++#endif
+ 	// PTT in the VFO keys on its TX frequency
+ 	req(RREQ_PTT, 1);
+ 	CHECK(sm.view.state == RS_TX && hw.tx_hz == sm.view.ch.tx_hz && hw.tx_bw == RADIO_BW_12K5);
+@@ -10210,6 +10237,12 @@
+ 	CHECK(sm.view.ch.rx_hz == 851000000 && sm.view.ch.tx_hz == 851000000);
+ 	CHECK(radio_nxdn_trunked() && !radio_nxdn_trunk_tx());
+ 	CHECK(sm.view.nxdn.tstate == RADIO_NXDN_TS_CONTROL);
++#if CONFIG_KEY_ASSIGN
++	group_target_req(RADIO_MODE_NXDN, sm.view.ch.rx_hz, 512);
++	CHECK(sm.view.temporary && sm.view.nxdn.talk == 512 && radio_nxdn_trunked() && !radio_nxdn_trunk_tx());
++	req(RREQ_CLEAR_TEMP, 0);
++	CHECK(!sm.view.temporary && sm.view.nxdn.talk == set.tx_dst && radio_nxdn_trunked());
++#endif
+ 	int before = hw.tx_calls;
+ 	req(RREQ_PTT, 1);
+ 	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_RX_ONLY);
+@@ -10913,6 +10946,27 @@
+ }
+ 
+ #if CONFIG_DMR_TRUNK_GW
++#if CONFIG_KEY_ASSIGN
++static void test_t3_group_shortcut(void)
++{
++	dmr_start(true);
++	sim.repeater = true;
++	t3_stage_start();
++	group_target_req(RADIO_MODE_DMR, sm.view.ch.rx_hz, 3101);
++	CHECK(sm.manual && sm.manual_id == 3101 && !sm.manual_private);
++	unsigned from = sim.air_count;
++	req(RREQ_PTT, 1);
++	t3_site_run(600);
++	t3_csbk_t q;
++	CHECK(t3_rand_since(from, T3_SK_TG_VOICE, &q) && q.u.rand.dst == 3101);
++	req(RREQ_PTT, 0);
++	req(RREQ_DMR_TARGET_CLEAR, 0);
++	req(RREQ_T3, RADIO_T3_STOP);
++	run(100);
++	sim.repeater = false;
++}
++#endif
++
+ // Digits from the UI (RREQ_T3_DIAL) go to the system in use: PTT to the PSTN gateway asks for the call, and the
+ // digits go up when the gateway asks; an empty string drops them, and the call is refused again
+ static void test_t3_dial(void)
+@@ -13760,6 +13814,9 @@
+ 	test_t3_radio_check();
+ 	test_t3_clear_slot();
+ #if CONFIG_DMR_TRUNK_GW
++#if CONFIG_KEY_ASSIGN
++	test_t3_group_shortcut();
++#endif
+ 	test_t3_dial();
+ #endif
+ 	test_t3_pdata();

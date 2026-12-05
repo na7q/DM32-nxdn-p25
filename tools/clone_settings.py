@@ -20,7 +20,7 @@ LIMITS = {
     "tot_s": 65535, "tot_warn_s": 255, "bcl": 2, "roger_beep": 1, "tx_inhibit": 1,
     "scan_resume": 2, "scan_hold_s": 255, "scan_delay_ms": 65535, "scan_dwell_ms": 65535,
     "scan_priority": 1, "beep_level": 100, "key_beep": 1, "dual_delay_ms": 10000,
-    "vox": 2, "vox_level": 10, "vox_tail_ms": 65535, "rx_save": 3,
+    "vox": 2, "vox_level": 10, "vox_tail_ms": 65535, "rx_save": 6,
     "rx_save_idle_s": 65535, "battery_off_s": 65535, "reply_s": 255,
 }
 ENUMS = {"bcl": ("off", "carrier", "wrong_tone"), "scan_resume": ("time", "carrier", "stop"),

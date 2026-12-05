@@ -1,4 +1,7 @@
+import argparse
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -23,6 +26,51 @@ class BuildTreeGuards(unittest.TestCase):
                 run.assert_not_called()
             self.assertEqual(existing.read_text(encoding='utf-8'), 'keep this file')
             self.assertFalse((tree / '.git').exists())
+
+
+
+class BuildSourceMetadata(unittest.TestCase):
+    def setUp(self):
+        self.parser = argparse.ArgumentParser()
+
+    def metadata(self, version=None, timestamp=None):
+        args = argparse.Namespace(source_version=version, source_date_epoch=timestamp)
+        return build_current.source_metadata(self.parser, args)
+
+    def test_archive_uses_explicit_commit_and_timestamp_without_git(self):
+        with patch.object(build_current, 'out') as out:
+            self.assertEqual(
+                self.metadata('1d4d279d092c0d54afd8b54e9d210e0397961713', 1796249347),
+                ('1d4d279d', '1796249347'),
+            )
+            out.assert_not_called()
+
+    def test_archive_without_metadata_never_uses_parent_git_checkout(self):
+        with TemporaryDirectory() as directory:
+            parent = Path(directory)
+            (parent / '.git').mkdir()
+            archive = parent / 'archive'
+            archive.mkdir()
+            with patch.object(build_current, 'ROOT', archive), patch.object(build_current, 'out') as out:
+                with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+                    self.metadata()
+                self.assertIn('source archives require', stderr.getvalue())
+                out.assert_not_called()
+
+    def test_incomplete_or_invalid_metadata_is_rejected(self):
+        for version, timestamp in [('1d4d279d', None), (None, 0), ('not-a-commit', 0), ('1d4d279d', 2**32)]:
+            with self.subTest(version=version, timestamp=timestamp):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self.metadata(version, timestamp)
+
+    def test_checkout_uses_git_metadata_by_default(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / '.git').mkdir()
+            with patch.object(build_current, 'ROOT', root), patch.object(
+                build_current, 'out', side_effect=['1d4d279d', '1796249347']
+            ):
+                self.assertEqual(self.metadata(), ('1d4d279d', '1796249347'))
 
 
 if __name__ == '__main__':

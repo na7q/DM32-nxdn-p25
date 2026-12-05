@@ -88,7 +88,7 @@ index 0000000..ba7cf8d
 +	tot_s: [1, 65535], tot_warn_s: [2, 255], bcl: [3, 2], roger_beep: [4, 2], tx_inhibit: [5, 1],
 +	scan_resume: [6, 2], scan_hold_s: [7, 255], scan_delay_ms: [8, 65535], scan_dwell_ms: [9, 65535],
 +	scan_priority: [10, 1], beep_level: [11, 100], key_beep: [12, 1], vox_level: [14, 10],
-+	vox_tail_ms: [15, 65535], rx_save: [16, 3], rx_save_idle_s: [17, 65535], battery_off_s: [18, 65535],
++	vox_tail_ms: [15, 65535], rx_save: [16, 6], rx_save_idle_s: [17, 65535], battery_off_s: [18, 65535],
 +	reply_s: [20, 255], dual_delay_ms: [30, 10000], vox: [13, 2],
 +};
 +const enums = { bcl: ["off", "carrier", "wrong_tone"], scan_resume: ["time", "carrier", "stop"], vox: ["off", "channel", "all"] };

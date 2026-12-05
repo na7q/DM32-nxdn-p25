@@ -1,0 +1,726 @@
+--- a/boards/dm32/board.c
++++ b/boards/dm32/board.c
+@@ -60,12 +60,12 @@
+ 
+ // docs/ux/information-architecture.md 7.1 (the DM-32 has no top key; SK1 / SK2 are the side keys below the PTT)
+ static const keymap_entry_t keymap[] = {
+-	{ KEY_GREEN, ACT_SELECT, ACT_SELECT, false, false, 'A' },
+-	{ KEY_RED, ACT_BACK, ACT_BACK, false, false, 'D' },
++	{ KEY_GREEN, ACT_SELECT, ACT_SELECT, false, false, 0 },
++	{ KEY_RED, ACT_BACK, ACT_BACK, false, false, 0 },
+ 	{ KEY_UP, ACT_NAV_UP, ACT_NAV_UP, false, true, 'B' },
+ 	{ KEY_DOWN, ACT_NAV_DOWN, ACT_NAV_DOWN, false, true, 'C' },
+-	{ KEY_LEFT, ACT_NAV_LEFT, ACT_USER_1, false, true, 0 },
+-	{ KEY_RIGHT, ACT_NAV_RIGHT, ACT_USER_4, false, true, 0 },
++	{ KEY_LEFT, ACT_NAV_LEFT, ACT_USER_1, false, true, 'A' },
++	{ KEY_RIGHT, ACT_NAV_RIGHT, ACT_USER_4, false, true, 'D' },
+ 	{ KEY_STAR, ACT_QUICK, ACT_QUICK, false, false, '*' },
+ 	{ KEY_HASH, ACT_CONTEXT, ACT_CONTEXT, false, false, '#' },
+ 	{ KEY_0, ACT_DIGIT_0, ACT_DIGIT_0, false, false, 0 },
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -759,18 +759,38 @@
+ }
+ 
+ #if CONFIG_DTMF
+-// DTMF (radio-features.md 3.7): the same sender with the digit's two tones at the tone deviation
++// DTMF uses prompt PCM when available, or the modem tone sender and its sidetone.
+ static bool tx_dtmf(char digit)
+ {
+ 	if (!transmitting || mode != RADIO_MODE_FM) {
+ 		return false;
+ 	}
++#if CONFIG_APRS_AFSK
++	if (digit == 0) {
++		amp(AMP_SIDE, false);
++		hrc_afsk_dtmf_stop();
++		return true;
++	}
++	uint16_t low_hz, high_hz;
++	if (!dtmf_pair(digit, &low_hz, &high_hz) || !hrc_afsk_dtmf_start(low_hz, high_hz, tx_wide)) {
++		return false;
++	}
++	speaker_source();
++	amp(AMP_SIDE, true);
++	return true;
++#else
+ 	uint16_t low = 0, high = 0;
+ 	if (digit != 0 && !dtmf_pair(digit, &low, &high))
+ 		return false;
+ 	if (digit != 0 && !dtmf_mic_muted) {
+ 		dtmf_mic_muted = true;
+ 		fm_signal_mic_route();
++	}
++	if (digit == 0) {
++		tx_tone_side(false);
++	} else {
++		speaker_source();
++		tx_tone_side(true);
+ 	}
+ 	hrc7000_tx_pair(&modem, low, high, hrc7000_dtmf_dev(tx_hz, tx_wide));
+ 	if (digit == 0 && dtmf_mic_muted) {
+@@ -778,6 +798,7 @@
+ 		fm_signal_mic_route();
+ 	}
+ 	return true;
++#endif
+ }
+ #endif
+ 
+@@ -917,7 +938,7 @@
+ }
+ 
+ #if CONFIG_APRS_AFSK
+-// APRS and MDC AFSK use the prompt FIFO during FM TX. Codec mute cannot reach the analog FM mic path, where
++// APRS, MDC and DTMF use the prompt FIFO during FM TX. Codec mute cannot reach the analog FM mic path, where
+ // voice would ride on the tones. Switch the mic to the muted codec path while the tones play.
+ static bool afsk_tx_route(bool on)
+ {
+--- a/core/aprs/afsk.c
++++ b/core/aprs/afsk.c
+@@ -29,6 +29,25 @@
+ 	return (uint32_t)(((uint64_t)hz << 32) / rate);
+ }
+ 
++void afsk_tone_pair_init(afsk_tone_pair_t *pair, uint16_t low_hz, uint16_t high_hz)
++{
++	*pair = (afsk_tone_pair_t){
++		.low_step = phase_inc(low_hz, 8000u),
++		.high_step = phase_inc(high_hz, 8000u),
++	};
++}
++
++void afsk_tone_pair_fill(afsk_tone_pair_t *pair, int16_t low_amp, int16_t high_amp, int16_t *out, size_t n)
++{
++	for (size_t i = 0; i < n; i++) {
++		int32_t low = (int32_t)low_amp * sine[pair->low_phase >> 24];
++		int32_t high = (int32_t)high_amp * sine[pair->high_phase >> 24];
++		out[i] = (int16_t)((low + high) / 32767);
++		pair->low_phase += pair->low_step;
++		pair->high_phase += pair->high_step;
++	}
++}
++
+ void afsk_mod_init(afsk_mod_t *m, uint32_t rate)
+ {
+ 	memset(m, 0, sizeof(*m));
+--- a/core/aprs/afsk.h
++++ b/core/aprs/afsk.h
+@@ -21,6 +21,15 @@
+ #define AFSK_BAUD		1200u
+ #define AFSK_MARK_HZ		1200u
+ #define AFSK_SPACE_HZ		2200u
++// A pair of continuous sine waves for the FM transmit PCM path (8 kHz).
++typedef struct {
++	uint32_t low_phase, high_phase;
++	uint32_t low_step, high_step;
++} afsk_tone_pair_t;
++
++void afsk_tone_pair_init(afsk_tone_pair_t *pair, uint16_t low_hz, uint16_t high_hz);
++void afsk_tone_pair_fill(afsk_tone_pair_t *pair, int16_t low_amp, int16_t high_amp, int16_t *out, size_t n);
++
+ #define AFSK_WIN_MAX		48u	// correlator length limit: one bit at up to 57.6 kHz
+ 
+ typedef struct {
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -515,6 +515,7 @@
+ 	uint8_t scan_skipped;	// nuisance-deleted stops
+ 	uint16_t scan_probes;	// this scan: stops probed (a carrier at the end of the dwell)
+ 	uint16_t scan_synced;	// ... stops where sync was heard (DMR: bursts with the channel's color code)
++	uint32_t scan_last_rx_ms;	// end of the last reception for the zone/VFO scan display
+ 	uint32_t scan_last_stop;	// recent signal in this scan: frequency or RADIO_SCAN_ZONE_STOP | zone position
+ 	bool rx2;		// dual watch hears both channels at once: the second receiver has the one not selected
+ 	uint8_t dual_busy;	// dual watch on one receiver: bit i, channel i had a signal when the receiver last looked
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -902,6 +902,11 @@
+ 	if (sm->view.state == RS_RX) {
+ 		sm->view.state = RS_IDLE;
+ 		sm->view.last_rx_ms = now_ms != 0 ? now_ms : 1;
++#if CONFIG_SCAN
++		if (sm->scan.kind == SCAN_ZONE || sm->scan.kind == SCAN_VFO) {
++			sm->view.scan_last_rx_ms = sm->view.last_rx_ms;
++		}
++#endif
+ #if RADIO_MDC_RX
+ 		if (sm->view.ch.mode == RADIO_MODE_FM) {
+ 			sm->view.mdc.source = 0;	// the MDC-1200 ID was this reception's; last_source keeps it
+@@ -5240,6 +5245,7 @@
+ 		set_hear_all_latch(sm, true);
+ 	}
+ #endif
++	sm->view.scan_last_rx_ms = 0;
+ 	scan_publish(sm);
+ }
+ 
+@@ -5423,6 +5429,7 @@
+ 			return;
+ 		}
+ 	}
++	sm->view.scan_last_rx_ms = sm->view.last_rx_ms;
+ 	activity(sm, now_ms);
+ 	if (range) {
+ 		vfo_set_hz(sm, lo_hz);
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -288,3 +288,4 @@
++#define SETTINGS_HOME_NO_CHANNEL_NUMBER	0x08u
+ #define SETTINGS_PAGE_BYTES	236u
+ #define SETTINGS_PAGES_MAX	16u
+ #define SETTINGS_PAGES		((sizeof(settings_t) + SETTINGS_PAGE_BYTES - 1u) / SETTINGS_PAGE_BYTES)
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -2596,6 +2596,7 @@
+ 					  UI_SET_UPDOWN_HOME, UI_SET_LABEL_FIRST, UI_SET_LOW_BATTERY, UI_SET_AUTO_OFF_MIN, UI_SET_THEME, UI_SET_ACCENT,
+ 					  UI_SET_STRIP, UI_SET_VIBRATE, UI_SET_VOLUME, UI_SET_LANGUAGE,
+ 					  UI_SET_KNOB_WHEN_LOCKED, UI_SET_HOME_ZONE,
++					  UI_SET_HOME_CHANNEL_NUMBER,
+ #if CONFIG_SCAN
+ 					  UI_SET_SCAN_CHANNEL_NUMBER,
+ #endif
+@@ -2717,6 +2718,7 @@
+ #if CONFIG_SCAN
+ 	case UI_SET_SCAN_CHANNEL_NUMBER: ui_st.home_no_scan_number = v == 0; break;
+ #endif
++	case UI_SET_HOME_CHANNEL_NUMBER: ui_st.home_no_channel_number = v == 0; break;
+ 	case UI_SET_HOME_TEXT_COLOR: ui_st.home_text_color = v >= 0 && v < UI_ACCENT_COUNT ? (uint8_t)v : 0; break;
+ 	case UI_SET_HOME_COMPACT_DUAL: ui_st.home_compact_dual = v != 0; break;
+ 	case UI_SET_AUTO_LOCK_S: ui_st.auto_lock_s = clamp_u16(v); break;
+@@ -2911,9 +2913,12 @@
+ 		return;
+ 	}
+ #endif
+-	// Long BACK = Home from anywhere; long CONTEXT = the talk target picker (P3; as the keycap and the AnyTone radios)
++	// Long Back toggles scan on Home, or returns to Home from a menu or frequency entry.
+ 	if (ev->action == ACT_BACK && ev->gesture == GESTURE_LONG) {
+-		ui_go_home();
++		if (CONFIG_SCAN && sp == 0 && !ui_st.entry && view->state != RS_TX)
++			ui_scan_toggle();
++		else
++			ui_go_home();
+ 		return;
+ 	}
+ 	if (ev->action == ACT_CONTEXT && ev->gesture == GESTURE_LONG) {
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -9079,6 +9079,8 @@
+ #if CONFIG_DUAL_WATCH
+ 	TOGGLE(TRN(SET_LABEL_HOME_COMPACT_DUAL, "Hide second watch pane"), "compact display dual watch", UI_SET_HOME_COMPACT_DUAL),
+ #endif
++	TOGGLE(TRN(SET_LABEL_HOME_CHANNEL_NUMBER, "Home channel number"), "hide prefix channel name",
++		UI_SET_HOME_CHANNEL_NUMBER),
+ #if CONFIG_SCAN
+ 	TOGGLE(TRN(SET_LABEL_SCAN_CHANNEL_NUMBER, "Scan channel number"), "hide prefix zone scan name",
+ 		UI_SET_SCAN_CHANNEL_NUMBER),
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -1506,10 +1506,15 @@
+ #endif
+ #endif
+ 
++static bool home_shows_channel_number(const radio_view_t *v, const ui_state_t *s)
++{
++	return CONFIG_SCAN && v->scan == SCAN_ZONE ? !s->home_no_scan_number : !s->home_no_channel_number;
++}
++
+ static void draw_place(const radio_view_t *v, const ui_state_t *s)
+ {
+ 	const ui_layout_t *L = &ui_layout;
+-	bool show_number = !(CONFIG_SCAN && s->home_no_scan_number && v->scan == SCAN_ZONE);
++	bool show_number = home_shows_channel_number(v, s);
+ 	int w = gfx_width();
+ 	char buf[40], fit[40];
+ 	sbuf_t b;
+@@ -2758,6 +2763,12 @@
+ 	sbuf_t b;
+ 	if (d->last_ms == 0) {
+ 		const char *empty = TR(EMPTY_NO_CALLS_HEARD, "No calls heard yet");
++		if (v->scan_last_rx_ms) {
++			sb_init(&b, where, sizeof where);
++			sb_str(&b, TR(ACTIVITY_BODY_LAST, "Last activity "));
++			sb_age(&b, s->now_ms - v->scan_last_rx_ms);
++			empty = where;
++		}
+ 		y += (ui_layout.activity_h - sm->h) / 2;
+ 		if (centered_home())
+ 			ui_draw_title(sm, 0, y, w, NULL, empty, ui_col.dim);
+@@ -3310,9 +3321,10 @@
+ 			break;
+ 		}
+ #endif
+-		if (v->last_rx_ms) {
++		uint32_t last_rx_ms = v->last_rx_ms ? v->last_rx_ms : v->scan_last_rx_ms;
++		if (last_rx_ms) {
+ 			sb_str(&b, TR(ACTIVITY_BODY_LAST, "Last activity "));
+-			sb_age(&b, s->now_ms - v->last_rx_ms);
++			sb_age(&b, s->now_ms - last_rx_ms);
+ 		} else {
+ 			sb_str(&b, TR(ACTIVITY_EMPTY, "No activity yet"));
+ 		}
+@@ -4106,7 +4118,12 @@
+     gfx_clear(ui_col.bg);
+     int y = ui_draw_top(v, s, v->vfo ? "VFO" : NULL, v->vfo || s->home_no_zone ? NULL : v->zone_name) + 2;
+     if (!v->vfo) {
+-        sb_init(&b, buf, sizeof buf); sb_u32(&b, v->channel_number, 1); sb_chr(&b, ' '); sb_str(&b, v->ch.name);
++        sb_init(&b, buf, sizeof buf);
++        if (home_shows_channel_number(v, s)) {
++            sb_u32(&b, v->channel_number, 1);
++            sb_chr(&b, ' ');
++        }
++        sb_str(&b, v->ch.name);
+         y = call_line(md, y, buf, ui_col.fg) + 2;
+     }
+     uint32_t hz = tx ? radio_tx_frequency(v) : v->ch.rx_hz;
+@@ -4151,9 +4168,17 @@
+     } else if (analog) {
+         sb_init(&b, buf, sizeof buf);
+         if (v->ch.rx_only || v->am || !v->ch.tx_hz) sb_str(&b, "RX only");
+-        else { sb_str(&b, "TX "); sb_freq(&b, radio_tx_frequency(v)); }
++        else if (tx) { sb_str(&b, "TX "); sb_freq(&b, radio_tx_frequency(v)); }
+         y = call_line(sm, y, buf, ui_col.dim) + 2;
+-        call_line(sm, y, tx ? "Transmitting" : receiving ? TR(STATE_RECEIVING, "Receiving") : "Idle", tx ? ui_col.tx : receiving ? ui_col.rx : ui_col.dim);
++        if (!tx && !receiving && v->scan_last_rx_ms) {
++            sb_init(&b, buf, sizeof buf);
++            sb_str(&b, TR(ACTIVITY_BODY_LAST, "Last activity "));
++            sb_age(&b, s->now_ms - v->scan_last_rx_ms);
++            call_line(sm, y, buf, ui_col.dim);
++        } else {
++            call_line(sm, y, tx ? "Transmitting" : receiving ? TR(STATE_RECEIVING, "Receiving") : "Idle",
++                      tx ? ui_col.tx : receiving ? ui_col.rx : ui_col.dim);
++        }
+     } else {
+         const char *last = NULL;
+         uint32_t age = 0;
+@@ -4174,7 +4199,11 @@
+         y = call_line(sm, y, rx ? TR(STATE_RECEIVING, "Receiving") : tx ? "Transmitting" : "Last heard", rx ? ui_col.rx : tx ? ui_col.tx : ui_col.dim);
+         if (rx) y = call_line(md, y, caller, ui_col.rx);
+         else if (last) y = call_line(md, y, last, ui_col.fg);
+-        else y = call_line(sm, y, receiving ? "Waiting for ID" : "No activity yet", ui_col.dim) + md->h - sm->h;
++        else if (!tx && !receiving && v->scan_last_rx_ms) {
++            sb_init(&b, buf, sizeof buf);
++            sb_age(&b, s->now_ms - v->scan_last_rx_ms);
++            y = call_line(sm, y, buf, ui_col.dim) + md->h - sm->h;
++        } else y = call_line(sm, y, receiving ? "Waiting for ID" : "No activity yet", ui_col.dim) + md->h - sm->h;
+         if (y + sm->h <= L->hint_y) {
+ #if CONFIG_DSTAR
+             if (rx && v->ch.mode == RADIO_MODE_DSTAR && v->dstar.message[0]) call_line(sm, y, v->dstar.message, ui_col.rx);
+@@ -4375,7 +4404,7 @@
+ 		if (f->h > nf->h)
+ 			continue;
+ 		const font_t *mf = dual_num_font(f);
+-		int need = gfx_text_width(f, buf) + (p->vfo ? 0 : gfx_text_width(mf, num) + mf->w / 2);
++		int need = gfx_text_width(f, buf) + (p->vfo || s->home_no_channel_number ? 0 : gfx_text_width(mf, num) + mf->w / 2);
+ 		if (p->tx_voice_lock)
+ 			need += voice_lock_width(f);
+ 		if (need <= room || f == L->small)
+@@ -4493,7 +4522,7 @@
+ 	if ((tx || sel) && ft->detail != NULL) {
+ 		dual_name(s, i, buf, sizeof buf);
+ 		int need = gfx_text_width(f, buf) + (tx_lock ? voice_lock_width(f) : 0);
+-		if (!p->vfo) {
++		if (!p->vfo && !s->home_no_channel_number) {
+ 			sb_init(&b, fit, sizeof fit);
+ 			sb_u32(&b, p->number, 1);
+ 			need += gfx_text_width(dual_num_font(f), fit) + dual_num_font(f)->w / 2;
+@@ -4514,7 +4543,7 @@
+ 	// frequency
+ 	int base = y1 + nf->ascent;
+ 	int x = x0;
+-	if (!p->vfo) {
++	if (!p->vfo && !s->home_no_channel_number) {
+ 		char num[8];
+ 		sbuf_t nb;
+ 		sb_init(&nb, num, sizeof num);
+@@ -4905,7 +4934,7 @@
+     gfx_text_fit(sm, p->vfo ? "VFO" : p->name, w - right - x - 3, fit, sizeof fit);
+     gfx_text(sm, x, y, fit, ui_col.fg); y += sm->h + 1;
+     sb_init(&b, buf, sizeof buf);
+-    if (!p->vfo) { sb_str(&b, "CH "); sb_u32(&b, p->number, 1); }
++    if (!p->vfo && !s->home_no_channel_number) { sb_str(&b, "CH "); sb_u32(&b, p->number, 1); }
+     right = gfx_text_width(sm, buf);
+     if (right) gfx_text(sm, w - right, y, buf, ui_col.chnum);
+     if (!s->home_no_zone || p->vfo) {
+--- a/core/ui/ui_screens.h
++++ b/core/ui/ui_screens.h
+@@ -136,6 +136,7 @@
+ 	bool large_text;	// Home shows only the channel and the talk target (Settings > Display)
+ 	bool home_no_zone, home_compact_dual;
+ 	bool home_no_scan_number;
++	bool home_no_channel_number;
+ 	uint8_t home_text_color;
+ 	uint8_t gps_status;	// UI_GPS_*
+ 	bool privacy;		// the next DMR transmission is encrypted
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -511,3 +511,4 @@
++	UI_SET_HOME_CHANNEL_NUMBER,
+ 	UI_SET_COUNT
+ } ui_setting_t;
+ 
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -322,6 +322,9 @@
+ 	case UI_SET_SCAN_CHANNEL_NUMBER:
+ 		settings_read(&st);
+ 		return !(st.home_flags & SETTINGS_HOME_NO_SCAN_NUMBER);
++	case UI_SET_HOME_CHANNEL_NUMBER:
++		settings_read(&st);
++		return !(st.home_flags & SETTINGS_HOME_NO_CHANNEL_NUMBER);
+ #if CONFIG_DMR_REPLAY
+ 	case UI_SET_DMR_REPLAY:
+ 		return ui_svc_view.dmr.replay_enabled;
+@@ -593,11 +596,13 @@
+ 		return true;
+ 	}
+ 	case UI_SET_SCAN_CHANNEL_NUMBER:
+-		st = settings_begin();
+-		st->home_flags = (uint8_t)(value != 0 ? st->home_flags & ~SETTINGS_HOME_NO_SCAN_NUMBER :
+-					   st->home_flags | SETTINGS_HOME_NO_SCAN_NUMBER);
+-		settings_end(hal_millis());
+-		return true;
++	case UI_SET_HOME_CHANNEL_NUMBER: {
++		uint8_t flag = id == UI_SET_SCAN_CHANNEL_NUMBER ? SETTINGS_HOME_NO_SCAN_NUMBER : SETTINGS_HOME_NO_CHANNEL_NUMBER;
++		st = settings_begin();
++		st->home_flags = (uint8_t)(value != 0 ? st->home_flags & ~flag : st->home_flags | flag);
++		settings_end(hal_millis());
++		return true;
++	}
+ #if CONFIG_DMR_REPLAY
+ 	case UI_SET_DMR_REPLAY:
+ 		return (value == 0 || ui_svc_view.dmr.codec) &&
+--- a/docs/spec/radio-features.md
++++ b/docs/spec/radio-features.md
+@@ -381,8 +381,9 @@
+ | A key pressed while a tone sounds or within the gap | waits (one digit); the sounding tone ends once it has had its shortest length, the next starts after the gap | rollover from a fast thumb |
+ | PTT released, time-out, any end of TX | the tone stops with the transmitter | no tone outlives the transmission |
+ 
+-The microphone is muted while a tone sounds and comes back between digits. The speaker plays no sidetone; the TX
+-screen's second line shows "DTMF" and the last digits sent in this transmission instead of the time left.
++The microphone is muted while a tone sounds and comes back between digits. Boards with DTMF sidetone also play the
++tone on the speaker. The TX screen's second line shows "DTMF" and the last digits sent in this transmission instead
++of the time left.
+ 
+ **View** (debug link `features` section): `dtmf_ready` and, only while they are not at rest (the view is near the reply's size cap), `dtmf` (the digit
+ sounding), `dtmf_sent` (digits sent since start-up) and `dtmf_digits` (the last 8 of this transmission). The RADIO op `DTMF` (`docs/spec/debuglink.md`
+--- a/docs/user/05-keys-and-navigation.md
++++ b/docs/user/05-keys-and-navigation.md
+@@ -31,7 +31,7 @@
+ | Key | Press | Hold |
+ |---|---|---|
+ | **OK** | Home: open the hub. Lists: open or choose | Save or make permanent |
+-| **Back** | Back one level. Home: undo one temporary change | Home |
++| **Back** | Back one level. Home: undo one temporary change | Return to Home. On Home, start or stop scanning |
+ | **Up**, **Down** | Move the focus. Home: next or previous channel (VFO: frequency step), or zone or talk target with **Settings > Keys > Up/Down on Home** (the channel knob stays on the channel). Editors: change the value | Repeats |
+ | **\*** | Quick settings. While you transmit on FM with **PTT**: its [touch tone](08-fm.md#touch-tones-dtmf) | Lock or unlock the keys |
+ | **#** | While you transmit on FM with **PTT**: its [touch tone](08-fm.md#touch-tones-dtmf). Otherwise: actions for the focused item. Home: actions for the last caller. VFO: tunes a frequency being typed, as **OK** | DMR channels: the talk target picker (pick a talkgroup, or type an ID). Recent is **OK**, **3** |
+--- a/docs/user/12-scan.md
++++ b/docs/user/12-scan.md
+@@ -9,6 +9,7 @@
+ | Start | Stop |
+ |---|---|
+ | **OK**, **6** (Tools), **1** (Scan), **1** (Start scan) | **Back** on Home |
++| Hold the red **Back** key on Home | Hold it again |
+ | A side key set to **Scan** (Settings > Keys) | The same key again |
+ 
+ On a channel the radio scans the current zone ("Scanning this zone"). In the VFO it sweeps the band the VFO frequency
+--- a/docs/user/17-settings.md
++++ b/docs/user/17-settings.md
+@@ -68,6 +68,7 @@
+ | Large text | On, Off | Off | Home shows only the status line, the channel and the talk target, large | Works |
+ | Large channel name | On, Off | Off | On Pink Home, emphasizes a stored channel’s name and keeps the frequency visible | Works |
+ | Zone name on Home | On, Off | On | Shows the active zone when there is room. The VFO still shows its frequency information. | Works |
++| Home channel number | On, Off | On | Shows the number beside the channel name on Home outside zone scan. | Works |
+ | Scan channel number | On, Off | On | Shows the number before the name on Home during a zone scan. Turn it off to give the name more space. | Scan builds |
+ | Home text color | Default, Red, Orange, Yellow, Teal, Light blue, Purple, Pink | Default | Changes the Home foreground without replacing transmit, receive or warning colors. The display adjusts the tint for the chosen background. | Color screens |
+ | Hide second watch pane | On, Off | Off | Home shows the selected channel and the DUAL or DW indicator. Both channels remain in the watch. | Dual watch builds |
+--- a/docs/user/23-radios.md
++++ b/docs/user/23-radios.md
+@@ -414,7 +414,7 @@
+ 
+ ### DM-32UV keys
+ 
+-To send [DTMF](08-fm.md#touch-tones-dtmf) A, B, C or D, hold **PTT** on FM and press **Green OK**, **Up**, **Down** or **Red Back**, respectively.
++To send [DTMF](08-fm.md#touch-tones-dtmf) A, B, C or D, hold **PTT** on FM and press **P1 (Left)**, **Up**, **Down** or **P2 (Right)**, respectively.
+ 
+ | Key | Role |
+ |---|---|
+--- a/platform/hrc7000/hrc_afsk.c
++++ b/platform/hrc7000/hrc_afsk.c
+@@ -35,6 +35,11 @@
+ static bool done;
+ static uint8_t drain;
+ static bool irq_set;
++#if CONFIG_DTMF
++static bool dtmf_active;
++static bool dtmf_wide;
++static afsk_tone_pair_t dtmf_tones;
++#endif
+ 
+ // Generate and push chunks while the FIFO has room (interrupt context, or task level before the timer starts). A chunk
+ // the full FIFO refused waits in chunk[] for the next tick: the modulator's phase has moved past it
+@@ -48,7 +53,19 @@
+ 			if (done) {
+ 				return;
+ 			}
+-			size_t n = afsk_mod_fsk(&mod, tones, nbits, amp, AFSK_MARK_HZ, space_hz, chunk, C7_PROMPT_CHUNK);
++			size_t n;
++#if CONFIG_DTMF
++			if (dtmf_active) {
++				// Start below the DM32's measured wide-FM AFSK amplitude (450 for 3.2 kHz).
++				// Give the high tone extra level to allow for receiver de-emphasis.
++				afsk_tone_pair_fill(&dtmf_tones, dtmf_wide ? 120 : 80, dtmf_wide ? 200 : 130,
++						   chunk, C7_PROMPT_CHUNK);
++				n = C7_PROMPT_CHUNK;
++			} else
++#endif
++			{
++				n = afsk_mod_fsk(&mod, tones, nbits, amp, AFSK_MARK_HZ, space_hz, chunk, C7_PROMPT_CHUNK);
++			}
+ 			if (n == 0) {
+ 				done = true;
+ 				return;
+@@ -101,22 +118,8 @@
+ 	return true;
+ }
+ 
+-static bool tx_start(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark, uint16_t space, uint8_t level)
+-{
+-	// 1200 baud with the mark at 1200 Hz: Bell 202 (space 2200 Hz), or MDC-1200 (space 1800 Hz, core/mdc)
+-	if (modem == NULL || busy || n == 0 || baud != AFSK_BAUD || mark != AFSK_MARK_HZ ||
+-	    (space != AFSK_SPACE_HZ && space != 1800u)) {
+-		return false;
+-	}
+-	if (!route(true)) {
+-		return false;
+-	}
+-	tones = t;
+-	nbits = n;
+-	space_hz = space;
+-	int32_t a = (int32_t)level * hooks->amp_per_level;
+-	amp = (int16_t)(a > 32000 ? 32000 : a);
+-	afsk_mod_init(&mod, 8000u);
++static void start_fifo(void)
++{
+ 	done = false;
+ 	pending = false;
+ 	drain = 0;
+@@ -128,6 +131,25 @@
+ 	fill();
+ 	busy = true;
+ 	hrc_timer_periodic(TIMER_AFSK, TICK_US);
++}
++
++static bool tx_start(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark, uint16_t space, uint8_t level)
++{
++	// 1200 baud with the mark at 1200 Hz: Bell 202 (space 2200 Hz), or MDC-1200 (space 1800 Hz, core/mdc)
++	if (modem == NULL || busy || n == 0 || baud != AFSK_BAUD || mark != AFSK_MARK_HZ ||
++	    (space != AFSK_SPACE_HZ && space != 1800u)) {
++		return false;
++	}
++	if (!route(true)) {
++		return false;
++	}
++	tones = t;
++	nbits = n;
++	space_hz = space;
++	int32_t a = (int32_t)level * hooks->amp_per_level;
++	amp = (int16_t)(a > 32000 ? 32000 : a);
++	afsk_mod_init(&mod, 8000u);
++	start_fifo();
+ 	return true;
+ }
+ 
+@@ -141,11 +163,35 @@
+ 	uint32_t s = hrc_irq_save();
+ 	hrc_timer_stop(TIMER_AFSK);
+ 	busy = false;
++#if CONFIG_DTMF
++	dtmf_active = false;
++#endif
+ 	hrc_irq_restore(s);
+ 	if (routed) {
+ 		route(false);
+ 	}
+ }
++
++#if CONFIG_DTMF
++bool hrc_afsk_dtmf_start(uint16_t low_hz, uint16_t high_hz, bool wide)
++{
++	if (modem == NULL || routed || !route(true)) {
++		return false;
++	}
++	dtmf_wide = wide;
++	afsk_tone_pair_init(&dtmf_tones, low_hz, high_hz);
++	dtmf_active = true;
++	start_fifo();
++	return true;
++}
++
++void hrc_afsk_dtmf_stop(void)
++{
++	if (dtmf_active) {
++		tx_stop();
++	}
++}
++#endif
+ 
+ #if CONFIG_APRS_RX && CONFIG_DMR
+ static bool rx_start(void)
+--- a/platform/hrc7000/hrc_afsk.h
++++ b/platform/hrc7000/hrc_afsk.h
+@@ -27,6 +27,11 @@
+ 
+ // Receive works only with CONFIG_APRS_RX and the DMR glue's system interrupt (CONFIG_DMR); otherwise rx_start is NULL
+ extern const hal_afsk_t hrc_afsk;
++#if CONFIG_DTMF
++// Stream a DTMF pair on the FM prompt path until stopped. Shares the FIFO and timer with APRS/MDC.
++bool hrc_afsk_dtmf_start(uint16_t low_hz, uint16_t high_hz, bool wide);
++void hrc_afsk_dtmf_stop(void);
++#endif
+ #endif
+ 
+ #endif
+--- a/tests/hil/test_fm_tx.py
++++ b/tests/hil/test_fm_tx.py
+@@ -27,7 +27,7 @@
+ - test_fm_tx_roger_beep: roger_beep 1, a 1.5 s over: the segment ends with 1200 Hz then 900 Hz (+-15 Hz), each 60-160
+   ms (nominally 100), the 900 Hz tone within 80 ms of the end of the carrier; the same over with roger_beep 0 ends with
+   no tone.
+-- test_fm_tx_dtmf: PTT held, DTMF 1 # 5 D sent by the debug link (150 ms each) and 0 as a 20 ms tap
++- test_fm_tx_dtmf: PTT held, DTMF 1 # 5 A B C D sent by the debug link (150 ms each) and 0 as a 20 ms tap
+   (radio-features.md 3.7), at 12.5 and 25 kHz: one keyed segment; the digits decode in order;
+   each at least 80 ms on air (the 20 ms tap too), at least 40 ms apart, deviation 300 Hz to 2.5 kHz (12.5 kHz) or
+   5 kHz (25 kHz) peak, twist (high tone over low, after a receiver's 750 us de-emphasis, worked out from the twist the
+@@ -330,7 +330,7 @@
+ 
+ HELD_BREAK_S = 0.035    # a held digit's longest break: a decoder takes 40 ms of silence as the end of a digit
+ HELD_SNR_DB = 20.0      # the carrier over the noise from which the bench board hears every break as it is
+-DTMF_SENT = "1#5D0"     # the last a 20 ms tap: the radio holds it to its shortest tone
++DTMF_SENT = "1#5ABCD0"     # the last a 20 ms tap: the radio holds it to its shortest tone
+ 
+ 
+ @pytest.mark.feature("dtmf")
+--- a/tests/host/radioFeaturesTest.c
++++ b/tests/host/radioFeaturesTest.c
+@@ -1283,10 +1283,13 @@
+ 	hw.sig[0].hz = 0;
+ 	run(1500);
+ 	CHECK(sm.view.zone_pos == 4 && sm.view.scan_phase == SCAN_PH_RESUME);
++	uint32_t heard = sm.view.last_rx_ms;
++	CHECK(heard != 0 && sm.view.scan_last_rx_ms == heard);
+ 	for (int i = 0; i < 28 && sm.view.zone_pos == 4; i++) {
+ 		run(RADIO_POLL_MS);
+ 	}
+ 	CHECK(sm.view.zone_pos != 4);
++	CHECK(sm.view.last_rx_ms == 0 && sm.view.scan_last_rx_ms == heard);
+ 
+ 	// Nuisance delete: back on Other, delete it, it is never visited again
+ 	hw.sig[0].hz = 145500000;
+@@ -1323,6 +1326,7 @@
+ 	// Cancel: back to where it started (Home); the nuisance list is gone with the scan
+ 	req(RREQ_SCAN, RSCAN_CANCEL);
+ 	CHECK(sm.view.scan == SCAN_OFF && sm.view.zone_pos == 0 && sm.view.scan_skipped == 0);
++	CHECK(sm.view.scan_last_rx_ms == 0);
+ 	// Stop: stays where it is
+ 	req(RREQ_SCAN, RSCAN_ZONE);
+ 	run(400);
+@@ -1760,8 +1764,16 @@
+ 	req(RREQ_VFO_SET, 146000000);
+ 	CHECK(sm.view.vfo && sm.view.ch.rx_hz == 146000000 && sm.view.vfo_step_hz == 12500);
+ 	req(RREQ_VFO_SET, 146025000);
++	signal_on(0, 146025000, 30, no_tone);
++	run(500);
++	CHECK(sm.view.state == RS_RX);
++	hw.sig[0].hz = 0;
++	run(500);
++	uint32_t heard = sm.view.last_rx_ms;
++	CHECK(heard != 0);
+ 	req2(RREQ_SCAN_VFO, 146000000, 146100000);
+ 	CHECK(sm.view.scan == SCAN_VFO && sm.view.ch.rx_hz == 146000000);
++	CHECK(sm.view.scan_last_rx_ms == heard);
+ 	signal_on(0, 146050000, 30, no_tone);
+ 	for (int i = 0; i < 200 && sm.view.scan_phase != SCAN_PH_HOLD; i++) {
+ 		run(25);
+@@ -1774,6 +1786,7 @@
+ 		run(25);
+ 	uint32_t now_tuned = sm.view.ch.rx_hz;
+ 	CHECK(now_tuned != caught && sm.view.scan_last_stop == caught);
++	CHECK(sm.view.scan_last_rx_ms > heard);
+ 	req2(RREQ_SCAN, RSCAN_NUISANCE_AT, caught);
+ 	CHECK(sm.view.ch.rx_hz == now_tuned && sm.view.scan_skipped == 1);
+ 	// Wraps at the top, never stops on the deleted frequency
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -3177,6 +3177,7 @@
+ #endif
+ 	ui_svc_setting_set(UI_SET_HOME_ZONE, 1);
+ 	ui_svc_setting_set(UI_SET_SCAN_CHANNEL_NUMBER, 1);
++	ui_svc_setting_set(UI_SET_HOME_CHANNEL_NUMBER, 1);
+ 	ui_svc_setting_set(UI_SET_HOME_TEXT_COLOR, 0);
+ 	ui_svc_setting_set(UI_SET_HOME_COMPACT_DUAL, 0);
+ 	ui_svc_setting_set(UI_SET_BRIGHTNESS, 100);
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -901,6 +901,10 @@
+ 	{ "18 VFO Talkaround off: restore the TX frequency", "ok 4 up ok quick 5 up ok 9",
+ 	  "9 back pttdown", "txfreq=147120000 shows=147.120", 3, false },
+ #endif
++	{ "18 split FM Home: idle shows RX", "down", "",
++	  "screen=home freq=147060000 txfreq=147660000 shows=147.060 hides=147.660", 0, false },
++	{ "18 split FM Home: releasing PTT restores RX", "down pttdown", "pttup wait:1000",
++	  "screen=home shows=147.060 hides=147.660", 1, false },
+ 	{ "18 a channel keeps Monitor", "down", "quick 5", "hides=TX_freq hides=TXFreq txfreq=147660000", 2, false },
+ 	{ "18 Copy to VFO from a DMR channel", "", "quick 4", "vfo=1 mode=dmr screen=home toast=Copied_to_VFO temporary=0",
+ 	  2, false },
+@@ -1511,6 +1515,12 @@
+ 	{ "K a key set to power, long", "", "long:powerkey", "power=5", 1, false },
+ 	{ "K a key set to the next zone", "", "zone+", "zone=1", 1, false },
+ 	{ "K a key set to the previous zone", "", "zone-", "zone=2", 1, false },
++#if CONFIG_SCAN
++	{ "K hold Back on Home starts zone scan", "", "long:back", "screen=home scanning=1", 1, false },
++	{ "K hold Back again stops zone scan", "long:back", "long:back", "screen=home scanning=0", 1, false },
++	{ "K hold Back on VFO starts a sweep", "vfokey", "long:back", "screen=home vfo=1 scanning=1", 1, false },
++	{ "K hold Back in a menu still returns Home", "ok 7", "long:back", "screen=home scanning=0", 1, false },
++#endif
+ 	{ "K a key set to scan, from a menu", "ok 7", "scankey", "scanning=1", 1, false },
+ 	{ "K scan skip without scan", "", "skipkey", "scanning=0 toast=Not_scanning", 1, false },
+ 	{ "K scan skip before any signal", "scankey", "skipkey", "scanning=1 toast=Nothing_to_skip_yet", 1, false },
+@@ -2496,6 +2506,18 @@
+ 		    !sim_run("back expect:scanning=0", error, sizeof error) || !sim_text_height(number)) {
+ 			printf("FAIL scan channel number [%s, style %u]: %s\n", cases[i].geom, cases[i].style, error);
+ 			fails++;
++			continue;
++		}
++		if (ui_svc_setting_get(UI_SET_HOME_CHANNEL_NUMBER) != 1 ||
++		    !sim_run("ok 7 2 up up up expect:focus=Home_channel_number ok long:back wait:2000",
++			     error, sizeof error) || ui_svc_setting_get(UI_SET_HOME_CHANNEL_NUMBER) != 0 ||
++		    !sim_run("reboot expect:scanning=0", error, sizeof error) ||
++		    sim_text_height(number) || !sim_text_height(name) ||
++		    !sim_run("ok 7 2 up up expect:focus=Scan_channel_number ok long:back wait:2000 "
++			     "scankey expect:scanning=1", error, sizeof error) || !sim_text_height(number) ||
++		    !sim_run("back expect:scanning=0", error, sizeof error) || sim_text_height(number)) {
++			printf("FAIL Home channel number [%s, style %u]: %s\n", cases[i].geom, cases[i].style, error);
++			fails++;
+ 		}
+ 	}
+ }
+@@ -2598,6 +2620,18 @@
+         {"dstar", "dstarmessage:HELLO expect:shows=N0CALL expect:shows=HELLO"},
+ #endif
+     };
++    for (unsigned g = 0; g < sizeof sizes / sizeof sizes[0]; ++g) {
++        char err[240] = "";
++        sim_reset(sim_geom_find(sizes[g]), SIM_MAP_K);
++        if (!sim_run("ok 7 2 down down down down down down down down ok ok ok long:back wait:2000 down "
++                     "expect:shows=147.060 expect:hides=147.660 "
++                     "pttdown expect:shows=147.660 expect:hides=147.060 "
++                     "pttup wait:1000 expect:shows=147.060 expect:hides=147.660", err, sizeof err) ||
++            !classic_freq_check(false)) {
++            printf("FAIL Classic split FM Home %s: %s\n", sizes[g], err);
++            fails++;
++        }
++    }
+     for (unsigned g = 0; g < sizeof sizes / sizeof sizes[0]; ++g)
+         for (unsigned m = 0; m < sizeof modes / sizeof modes[0]; ++m) {
+             char err[240] = "", cmd[120], issues[1][160];
