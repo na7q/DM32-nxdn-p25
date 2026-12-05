@@ -1,0 +1,65 @@
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -1409,25 +1409,16 @@
+ 		return;
+ 	}
+ 	uint16_t zi = (uint16_t)(raw - CH_VFO);
+-	if (!codeplug_zone(zi, &zone_scratch))
+-		return;
+-	str_copy(it->label, sizeof it->label, zone_scratch.name);
+-	// The zone's name whole; beside it "Here" for the zone in use and the channel count, as much as fits:
+-	// "Here, 16 channels", "Here, 16 ch", "Here" (or "16 channels", "16 ch", nothing)
+-	bool here = !v->vfo && zi == v->zone_index;
+-	sb_str(&vb, TEXT_ALT_OPEN);
+-	for (int form = 0; form < 3; form++) {
+-		if (form)
+-			sb_str(&vb, TEXT_ALT_NEXT);
+-		if (here)
+-			sb_str(&vb, form < 2 ? TR(ZONE_VALUE_HERE_AND, "Here, ") : TR(ZONE_VALUE_HERE, "Here"));
+-		if (form < 2) {
+-			sb_u32(&vb, zone_scratch.count, 1);
+-			sb_str(&vb, form == 0 ? (zone_scratch.count == 1 ? TR(UNIT_CHANNEL, " channel") :
+-				TR(UNIT_CHANNELS, " channels")) : TR(UNIT_CH, " ch"));
+-		}
+-	}
+-	sb_str(&vb, TEXT_ALT_CLOSE);
++	char name[CODEPLUG_NAME_LEN + 1];
++	if (!codeplug_zone_name(zi, name))
++		return;
++	sbuf_t label;
++	sb_init(&label, it->label, sizeof it->label);
++	sb_u32(&label, zi + 1u, 1);
++	sb_str(&label, ". ");
++	sb_str(&label, name);
++	if (!v->vfo && zi == v->zone_index)
++		sb_str(&vb, TR(ZONE_VALUE_HERE, "Here"));
+ }
+ 
+ static void chans_context(uint16_t i);
+--- a/core/hostlink/build_info.c
++++ b/core/hostlink/build_info.c
+@@ -222,6 +222,9 @@
+ #if CONFIG_BATTERY_SAVE
+ 	"BATTERY_SAVE,"
+ #endif
++#if defined(CODEPLUG_DM32_EXPANDED) && CODEPLUG_DM32_EXPANDED
++	"DM32_EXPANDED,"
++#endif
+ #if CONFIG_CPS_FAST
+ 	"CPS_FAST,"
+ #endif
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1374,9 +1374,11 @@
+ 	{ "26 channel editor: back on the Zones row", "ok 5 ok up up up up ok down ok", "back", "screen=channel focus=Zones",
+ 	  1, false },
+ 	// Zones > Create New Zone (the last row): named, written empty, then focused on Zones; OK opens it
++	{ "Zones show their numbers and names without channel counts", "", "ok 4",
++	  "screen=zones focus=1._Local_repeaters shows=2._Simplex hides=16_channels", 2, false },
+ 	{ "26 new zone: the last row of Zones", "ok 4", "down down down", "screen=zones focus=Create_New_Zone", 3, false },
+ 	{ "26 new zone: named, then focused on Zones", "", "ok 4 down down down ok 2 ok",
+-	  "screen=zones writes=1 toast=Added_A focus=A count=6", 8, true },
++	  "screen=zones writes=1 toast=Added_A focus=4._A count=6", 8, true },
+ 	{ "26 new zone: an empty name makes none", "ok 4 down down down ok", "back", "screen=zones writes=0", 1, false },
+ 	{ "26 new zone: its list adds channels", "ok 4 down down down ok 2 ok", "ctx", "screen=zone shows=A count=2 focus=Add_channel", 1, false },
+ 	// Another task's zone delete (an import, through the same storage job) with a zone's screens open

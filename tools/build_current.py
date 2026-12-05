@@ -366,6 +366,12 @@ def prepare(tree, dstar=False):
 	run('git', 'apply', '--binary', PATCH_DIR / 'quick-settings-menu8.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'tx-frequency-zero-simplex.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'home-star-assignment-hint.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-codeplug-capacity.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'numbered-zone-list.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'active-zone-checkmark.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'zone-number-lookup.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'zone-number-prefix.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'zone-channel-list-format.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 

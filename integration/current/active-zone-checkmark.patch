@@ -1,0 +1,52 @@
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -1418,7 +1418,7 @@
+ 	sb_str(&label, ". ");
+ 	sb_str(&label, name);
+ 	if (!v->vfo && zi == v->zone_index)
+-		sb_str(&vb, TR(ZONE_VALUE_HERE, "Here"));
++		it->flags |= UI_ITEM_CHECK;
+ }
+ 
+ static void chans_context(uint16_t i);
+--- a/core/ui/ui_screens.h
++++ b/core/ui/ui_screens.h
+@@ -258,6 +258,8 @@
+ #define UI_ITEM_FACTORY_HUB 0x40u // presentation only, hub rows
+ #define UI_ITEM_PREVIEW	0x20u	// the label is the start of a longer text (a message): shortened at its end, not the middle
+ 
++#define UI_ITEM_CHECK	0x80u	// draw a check mark at the right edge of the row
++
+ typedef struct {
+ 	char label[36];
+ 	char value[44];		// may hold text alternates (font.h); an empty last alternate leaves the value out
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -5698,6 +5698,16 @@
+ 			rf = L->tiny;
+ #endif
+ 		int text_y = ry + (row_h - rf->h) / 2, right = w - (kawaii() ? 8 : 0);
++		if (it.flags & UI_ITEM_CHECK) {
++			// Seven pixels wide, with space for the list's right-edge scroll marks.
++			right -= 12;
++			int mark_x = right + 2;
++			int mark_y = ry + (row_h - 6) / 2;
++			for (int j = 0; j < 2; j++)
++				gfx_fill(mark_x + j, mark_y + j + 2, 1, 2, vfg);
++			for (int j = 0; j < 5; j++)
++				gfx_fill(mark_x + 2 + j, mark_y + 4 - j, 1, 2, vfg);
++		}
+ 		bool preview = (it.flags & UI_ITEM_PREVIEW) != 0;
+ 		if (focus && l->scroll_focus && !preview && scroll_menu_row(rf, x, text_y, right, &it, val, i, s->now_ms, fg, vfg)) {
+ 			scrolling = true;
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1375,7 +1375,7 @@
+ 	  1, false },
+ 	// Zones > Create New Zone (the last row): named, written empty, then focused on Zones; OK opens it
+ 	{ "Zones show their numbers and names without channel counts", "", "ok 4",
+-	  "screen=zones focus=1._Local_repeaters shows=2._Simplex hides=16_channels", 2, false },
++	  "screen=zones focus=1._Local_repeaters shows=2._Simplex hides=16_channels hides=Here", 2, false },
+ 	{ "26 new zone: the last row of Zones", "ok 4", "down down down", "screen=zones focus=Create_New_Zone", 3, false },
+ 	{ "26 new zone: named, then focused on Zones", "", "ok 4 down down down ok 2 ok",
+ 	  "screen=zones writes=1 toast=Added_A focus=4._A count=6", 8, true },

@@ -1,0 +1,80 @@
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -130,6 +130,8 @@
+ 	// Optional: whether a raw row exists, without its label. Past the first UI_FILTER_MAX rows of an unfiltered list
+ 	// the cursor steps row by row, so a list of 1024 channels read a name a row
+ 	bool (*raw_used)(uint16_t raw);
++	// Optional: resolve typed digits to a single raw row instead of matching names.
++	bool (*resolve_number)(const char *digits, uint16_t *raw);
+ } ui_filter_def_t;
+ 
+ typedef struct {
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -352,6 +352,10 @@
+ 	filter_n = 0;
+ 	if (f == NULL)
+ 		return;
++	if (filter_keys[0] && f->resolve_number != NULL) {
++		filter_n = f->resolve_number(filter_keys, &filter_idx[0]) ? 1 : 0;
++		return;
++	}
+ 	if (f->raw_each != NULL)
+ 		f->raw_each(filter_row, NULL, filter_keys[0] != 0);
+ 	else
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -1382,6 +1382,21 @@
+ 	return true;
+ }
+ 
++static bool chans_resolve_number(const char *digits, uint16_t *raw)
++{
++	uint16_t count = codeplug_zone_count();
++	uint32_t number = 0;
++	for (; *digits; digits++) {
++		number = number * 10u + (unsigned)(*digits - '0');
++		if (number > count)
++			return false;
++	}
++	if (!number)
++		return false;
++	*raw = (uint16_t)(CH_VFO + number - 1u);
++	return true;
++}
++
+ static void chans_enter(void)
+ {
+ 	// Focus the current zone (task-flows.md 2)
+@@ -1478,12 +1493,13 @@
+ 
+ static const ui_scr_def_t channels_screen = {
+ 	.name = "zones", .flags = SF_LIST | SF_FILTER | SF_FIELD, .prefix = TRN(TITLE_ZONES, "Zones"),
+-	.hint = TRN(ZONE_HINT_LIST, TEXT_ALT_OPEN "OK go  # channels  0-9 find"
+-		TEXT_ALT_NEXT "OK go  # channels" TEXT_ALT_CLOSE),
++	.hint = TRN(ZONE_HINT_BY_NUMBER, TEXT_ALT_OPEN "0-9 zone  OK go  # channels"
++		TEXT_ALT_NEXT "0-9 zone  OK go" TEXT_ALT_CLOSE),
+ 	.empty = TRN(ZONE_EMPTY_NO_ZONES, "No zones"),
+ 	.count = ui_filter_count, .item = chans_item, .select = chans_select, .context = chans_context,
+ 	.enter = chans_enter,
+-	.filter = &(const ui_filter_def_t){ .raw_count = chans_raw_count, .raw_label = chans_raw_label },
++	.filter = &(const ui_filter_def_t){ .raw_count = chans_raw_count, .raw_label = chans_raw_label,
++		.resolve_number = chans_resolve_number },
+ };
+ 
+ // Whether ch runs P25: a stored P25 channel, or a plain one in P25 for now (the VFO)
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1376,6 +1376,12 @@
+ 	// Zones > Create New Zone (the last row): named, written empty, then focused on Zones; OK opens it
+ 	{ "Zones show their numbers and names without channel counts", "", "ok 4",
+ 	  "screen=zones focus=1._Local_repeaters shows=2._Simplex hides=16_channels hides=Here", 2, false },
++	{ "Zone number finds exactly that row", "ok 4", "2",
++	  "screen=zones count=1 focus=2._Simplex", 1, false },
++	{ "Zone number and OK switch zones", "ok 4", "3 ok",
++	  "screen=home zone=2", 2, false },
++	{ "An out-of-range zone number finds no row", "ok 4", "2 0",
++	  "screen=zones count=0", 2, false },
+ 	{ "26 new zone: the last row of Zones", "ok 4", "down down down", "screen=zones focus=Create_New_Zone", 3, false },
+ 	{ "26 new zone: named, then focused on Zones", "", "ok 4 down down down ok 2 ok",
+ 	  "screen=zones writes=1 toast=Added_A focus=4._A count=6", 8, true },

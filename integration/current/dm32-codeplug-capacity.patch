@@ -1,0 +1,495 @@
+--- a/boards/dm32/board.mk
++++ b/boards/dm32/board.mk
+@@ -6,7 +6,7 @@
+ APP_BASE   := 0x0300C000
+ # The CPS-compatible codeplug image sits at +0x700000 in the 16 MB data flash, below it is all stock data
+ # (docs/spec/open-firmware-cps.md 7.4, hardware-dm32.md 10.1)
+-MCU_DEFS   := -DCODEPLUG_OPENFW_EEPROM_BASE=0x700000u -DCODEPLUG_OPENFW_FLASH_BASE=0x720000u
++MCU_DEFS   := -DCODEPLUG_DM32_EXPANDED=1 -DCODEPLUG_OPENFW_EEPROM_BASE=0x700000u -DCODEPLUG_OPENFW_FLASH_BASE=0x720000u
+ BOARD_DIRS := boards/dm32 drivers/rf/rfbus drivers/rf/fd6818 drivers/rf/subaudio drivers/modem/hrc7000 drivers/display/st7789 drivers/flash/spi_nor \
+ 	drivers/input/keymatrix drivers/input/quadrature drivers/input/sharedptt drivers/cal/baofeng \
+ 	drivers/bcast/rda5807m drivers/bus/i2c_gpio
+--- a/core/codeplug/codeplug.h
++++ b/core/codeplug/codeplug.h
+@@ -183,8 +183,18 @@
+ 
+ // --- Editing. Each returns false if nothing is stored and can't be (no flash), the argument is invalid, or the
+ // flash failed. A change bumps codeplug_serial(), so the radio core knows to re-read its channel ---
+-#define CODEPLUG_CHANNELS_MAX	1024
+-#define CODEPLUG_ZONES_MAX	68
++#define CODEPLUG_LEGACY_CHANNELS 1024u
++#define CODEPLUG_LEGACY_ZONES 68u
++#ifndef CODEPLUG_DM32_EXPANDED
++#define CODEPLUG_DM32_EXPANDED 0
++#endif
++#if CODEPLUG_DM32_EXPANDED
++#define CODEPLUG_CHANNELS_MAX 2048
++#define CODEPLUG_ZONES_MAX 160
++#else
++#define CODEPLUG_CHANNELS_MAX 1024
++#define CODEPLUG_ZONES_MAX 68
++#endif
+ 
+ // Bumped on every change (edits, and codeplug_reload after the CPS wrote the image)
+ uint32_t codeplug_serial(void);
+--- a/core/codeplug/codeplug.c
++++ b/core/codeplug/codeplug.c
+@@ -41,6 +41,11 @@
+ #define BANK0_BITMAP	EE(0x3780u)
+ #define BANK1_BITMAP	FL(0x7B1B0u)
+ #define BANK_STRIDE	(16u + CH_PER_BANK * CH_SIZE)
++#define LEGACY_BANKS	(CODEPLUG_LEGACY_CHANNELS / CH_PER_BANK)
++// DM32 extension. Its bitmaps are inverted so an erased extension is empty.
++#define EXTRA_BANKS_OFFSET 0x12000u
++#define EXTRA_ZONE_BITMAP_OFFSET 0x21000u
++#define EXTRA_ZONE_DATA_OFFSET (EXTRA_ZONE_BITMAP_OFFSET + 16u)
+ 
+ // Channel record offsets
+ #define CH_NAME		0x00u
+@@ -133,8 +138,10 @@
+ static uint8_t used[CH_MAX / 8];	// bit set = channel record passed the checks
+ // Bit per bank where a read failed at the index (its in-use bitmap, or a record it marks): which of its channels exist
+ // isn't known, so until an index reads it nothing writes that bitmap (it would clear their bits) or a free slot there
+-static uint8_t banks_unread;
+-_Static_assert(CH_BANKS <= 8u, "banks_unread");
++static uint16_t banks_unread;
++_Static_assert(CH_BANKS <= 16u, "banks_unread");
++_Static_assert(EXTRA_BANKS_OFFSET + (CH_BANKS - LEGACY_BANKS) * BANK_STRIDE <= EXTRA_ZONE_BITMAP_OFFSET, "extended channel banks overlap zones");
++_Static_assert(EXTRA_ZONE_DATA_OFFSET + (ZONE_SLOTS - CODEPLUG_LEGACY_ZONES) * ZONE_RECORD_80 <= 0x30000u, "extended zones overlap ID database");
+ static uint16_t channel_max;		// highest used channel number
+ static uint8_t zone_slot[ZONE_SLOTS];
+ static uint8_t zone_count;
+@@ -326,6 +333,8 @@
+ 
+ static uint32_t bank_bitmap(unsigned bank)
+ {
++	if (bank >= LEGACY_BANKS)
++		return FL(EXTRA_BANKS_OFFSET) + (bank - LEGACY_BANKS) * BANK_STRIDE;
+ 	return bank == 0 ? BANK0_BITMAP : BANK1_BITMAP + (bank - 1u) * BANK_STRIDE;
+ }
+ 
+@@ -461,9 +470,12 @@
+ 		uint8_t *bits = &used[bank * (CH_PER_BANK / 8u)];
+ 		if (!flash_read(bank_bitmap(bank), bits, CH_PER_BANK / 8u)) {
+ 			memset(bits, 0, CH_PER_BANK / 8u);
+-			banks_unread |= (uint8_t)(1u << bank);
++			banks_unread |= (uint16_t)(1u << bank);
+ 			continue;
+ 		}
++		if (bank >= LEGACY_BANKS)
++			for (unsigned i = 0; i < CH_PER_BANK / 8u; i++)
++				bits[i] = (uint8_t)~bits[i];
+ 		for (unsigned k = 0; k < CH_PER_BANK; k++) {
+ 			uint16_t number = (uint16_t)(bank * CH_PER_BANK + k + 1u);
+ 			if (!is_used(number)) {
+@@ -472,7 +484,7 @@
+ 			uint32_t rx, tx;
+ 			if (!flash_read(channel_addr(number), r, sizeof(r))) {
+ 				set_used(number, false);
+-				banks_unread |= (uint8_t)(1u << bank);
++				banks_unread |= (uint16_t)(1u << bank);
+ 				continue;
+ 			}
+ 			if (!freq(&r[CH_RX], &rx) || !freq(&r[CH_TX], &tx)) {
+@@ -488,14 +500,47 @@
+ 
+ static uint16_t zone_priority[ZONE_SLOTS];
+ 
++static uint32_t zone_addr(unsigned slot, unsigned record)
++{
++	if (slot >= CODEPLUG_LEGACY_ZONES)
++		return FL(EXTRA_ZONE_DATA_OFFSET) + (slot - CODEPLUG_LEGACY_ZONES) * ZONE_RECORD_80;
++	return ZONE_DATA + slot * record;
++}
++
++#define LEGACY_ZONE_BYTES ((CODEPLUG_LEGACY_ZONES + 7u) / 8u)
++#define EXTRA_ZONE_BYTES ((ZONE_SLOTS - CODEPLUG_LEGACY_ZONES + 7u) / 8u)
++#define ZONE_BITMAP_BYTES (LEGACY_ZONE_BYTES + EXTRA_ZONE_BYTES)
++
++static bool zone_bitmap_read(uint8_t bits[ZONE_BITMAP_BYTES])
++{
++	if (!flash_read(ZONE_BITMAP, bits, LEGACY_ZONE_BYTES))
++		return false;
++	if (EXTRA_ZONE_BYTES != 0 &&
++	    !flash_read(FL(EXTRA_ZONE_BITMAP_OFFSET), bits + LEGACY_ZONE_BYTES, EXTRA_ZONE_BYTES))
++		memset(bits + LEGACY_ZONE_BYTES, 0xFF, EXTRA_ZONE_BYTES);
++	return true;
++}
++
++static unsigned zone_bitmap_bit(unsigned slot)
++{
++	return slot < CODEPLUG_LEGACY_ZONES ? slot : slot - CODEPLUG_LEGACY_ZONES + 8u * LEGACY_ZONE_BYTES;
++}
++
++static bool zone_bitmap_used(const uint8_t bits[ZONE_BITMAP_BYTES], unsigned slot)
++{
++	unsigned bit = zone_bitmap_bit(slot);
++	bool set = (bits[bit / 8u] & (1u << (bit % 8u))) != 0;
++	return set != (slot >= CODEPLUG_LEGACY_ZONES);
++}
++
+ static void index_zones(void)
+ {
+-	uint8_t layout, bits[(ZONE_SLOTS + 7u) / 8u];
++	uint8_t layout, bits[ZONE_BITMAP_BYTES];
+ 	zone_count = 0;
+ 	memset(zone_priority, 0, sizeof zone_priority);
+ 	zone_channels = 80;
+ 	zone_record = ZONE_RECORD_80;
+-	if (!flash_read(ZONE_LAYOUT, &layout, 1) || !flash_read(ZONE_BITMAP, bits, sizeof(bits))) {
++	if (!flash_read(ZONE_LAYOUT, &layout, 1) || !zone_bitmap_read(bits)) {
+ 		return;
+ 	}
+ 	codeplug_kv_cursor_t cursor;
+@@ -510,11 +555,11 @@
+ 	zone_channels = layout <= 0x04 ? 80 : 16;
+ 	zone_record = (uint16_t)(ZONE_NAME_LEN + 2u * zone_channels);
+ 	for (unsigned slot = 0; slot < ZONE_SLOTS; slot++) {
+-		if ((bits[slot / 8u] & (1u << (slot % 8u))) == 0) {
++		if (!zone_bitmap_used(bits, slot)) {
+ 			continue;
+ 		}
+ 		uint8_t first;
+-		if (flash_read(ZONE_DATA + slot * zone_record, &first, 1) && first != 0x00 && first != 0xFF) {
++		if (flash_read(zone_addr(slot, zone_record), &first, 1) && first != 0x00 && first != 0xFF) {
+ 			zone_slot[zone_count++] = (uint8_t)slot;
+ 		}
+ 	}
+@@ -529,12 +574,12 @@
+ 	uint8_t r[CH_SIZE];
+ 
+ 	// Zones whose in-use bit is set and whose record isn't erased
+-	uint8_t layout, bits[(ZONE_SLOTS + 7u) / 8u];
+-	if (flash_read(ZONE_LAYOUT, &layout, 1) && flash_read(ZONE_BITMAP, bits, sizeof(bits))) {
++	uint8_t layout, bits[ZONE_BITMAP_BYTES];
++	if (flash_read(ZONE_LAYOUT, &layout, 1) && zone_bitmap_read(bits)) {
+ 		uint32_t rec = ZONE_NAME_LEN + 2u * (layout <= 0x04 ? 80u : 16u);
+ 		for (unsigned slot = 0; slot < ZONE_SLOTS; slot++) {
+-			uint32_t a = ZONE_DATA + slot * rec;
+-			if ((bits[slot / 8u] & (1u << (slot % 8u))) != 0 && !erased(a, rec, r, sizeof(r)) &&
++			uint32_t a = zone_addr(slot, rec);
++			if (zone_bitmap_used(bits, slot) && !erased(a, rec, r, sizeof(r)) &&
+ 			    flash_read(a, r, ZONE_NAME_LEN)) {
+ 				named(r);
+ 			}
+@@ -1052,7 +1097,7 @@
+ 		all_channels(out);
+ 	} else {
+ 		uint8_t r[ZONE_RECORD_80];
+-		ok = flash_read(ZONE_DATA + zone_slot[index] * zone_record, r, zone_record);
++		ok = flash_read(zone_addr(zone_slot[index], zone_record), r, zone_record);
+ 		if (ok) {
+ 			copy_name(out->name, r, ZONE_NAME_LEN);
+ 			for (unsigned i = 0; i < zone_channels && out->count < CODEPLUG_ZONE_MAX; i++) {
+@@ -1083,7 +1128,7 @@
+ 		strncpy(out, ALL_CHANNELS, CODEPLUG_NAME_LEN + 1);
+ 		ok = true;
+ 	} else {
+-		ok = flash_read(ZONE_DATA + zone_slot[index] * zone_record, r, sizeof(r));
++		ok = flash_read(zone_addr(zone_slot[index], zone_record), r, sizeof(r));
+ 		if (ok) {
+ 			copy_name(out, r, ZONE_NAME_LEN);
+ 		}
+@@ -1099,6 +1144,16 @@
+ // A codeplug to edit: the built-in set first becomes a stored one (its channels written, the bitmaps, zones and
+ // lists that may hold junk from other firmware cleared). Never over another firmware's codeplug (foreign): only
+ // codeplug_start_new clears that
++static bool write_bank_bitmap(unsigned bank, const uint8_t *bits)
++{
++	if (bank < LEGACY_BANKS)
++		return flash_write(bank_bitmap(bank), bits, CH_PER_BANK / 8u);
++	uint8_t inverted[CH_PER_BANK / 8u];
++	for (unsigned i = 0; i < sizeof inverted; i++)
++		inverted[i] = (uint8_t)~bits[i];
++	return flash_write(bank_bitmap(bank), inverted, sizeof inverted);
++}
++
+ static bool materialize(void)
+ {
+ 	if (source == CODEPLUG_OPENFW) {
+@@ -1110,9 +1165,14 @@
+ 	}
+ 	bool ok = true;
+ 	for (unsigned bank = 0; bank < CH_BANKS && ok; bank++) {
+-		ok = flash_write(bank_bitmap(bank), zero, CH_PER_BANK / 8u);
++		ok = write_bank_bitmap(bank, zero);
+ 	}
+ 	ok = ok && flash_write(ZONE_BITMAP, zero, sizeof(zero)) && flash_write(LIST_COUNTS, NULL, LIST_COUNT);
++	if (ok && EXTRA_ZONE_BYTES != 0) {
++		uint8_t empty[16];
++		memset(empty, 0xFF, sizeof empty);
++		ok = flash_write(FL(EXTRA_ZONE_BITMAP_OFFSET), empty, EXTRA_ZONE_BYTES);
++	}
+ 	memset(used, 0, sizeof(used));
+ 	channel_max = 0;
+ 	zone_count = 0;
+@@ -1158,7 +1218,7 @@
+ static bool write_bitmap(uint16_t number)
+ {
+ 	unsigned bank = (number - 1u) / CH_PER_BANK;
+-	return flash_write(bank_bitmap(bank), &used[bank * (CH_PER_BANK / 8u)], CH_PER_BANK / 8u);
++	return write_bank_bitmap(bank, &used[bank * (CH_PER_BANK / 8u)]);
+ }
+ 
+ uint16_t codeplug_free_channel(void)
+@@ -1292,11 +1352,14 @@
+ static bool write_zone_bitmap(uint8_t slot, bool on)
+ {
+ 	uint8_t byte;
+-	uint32_t a = ZONE_BITMAP + slot / 8u;
++	bool extended = slot >= CODEPLUG_LEGACY_ZONES;
++	unsigned bit = extended ? slot - CODEPLUG_LEGACY_ZONES : slot;
++	uint32_t a = (extended ? FL(EXTRA_ZONE_BITMAP_OFFSET) : ZONE_BITMAP) + bit / 8u;
++	on = on != extended;
+ 	if (!flash_read(a, &byte, 1)) {
+ 		return false;
+ 	}
+-	byte = on ? (uint8_t)(byte | (1u << (slot % 8u))) : (uint8_t)(byte & ~(1u << (slot % 8u)));
++	byte = on ? (uint8_t)(byte | (1u << (bit % 8u))) : (uint8_t)(byte & ~(1u << (bit % 8u)));
+ 	return flash_write(a, &byte, 1);
+ }
+ 
+@@ -1317,7 +1380,7 @@
+ 	if (ok && banks_unread != 0) {
+ 		ok = zone_count > 0;
+ 		if (ok && index < zone_count) {
+-			ok = flash_read(ZONE_DATA + zone_slot[index] * zone_record, r, zone_record);
++			ok = flash_read(zone_addr(zone_slot[index], zone_record), r, zone_record);
+ 			for (unsigned i = 0; ok && i < zone_channels; i++) {
+ 				uint16_t n = le16(&r[ZONE_NAME_LEN + 2u * i]);
+ 				if (n == 0) {
+@@ -1348,6 +1411,12 @@
+ 		for (slot = 0; slot < ZONE_SLOTS && taken[slot]; slot++) {
+ 		}
+ 		ok = ok && slot < ZONE_SLOTS;
++		if (ok && slot >= CODEPLUG_LEGACY_ZONES) {
++			unsigned bit = slot - CODEPLUG_LEGACY_ZONES;
++			uint8_t byte;
++			ok = flash_read(FL(EXTRA_ZONE_BITMAP_OFFSET) + bit / 8u, &byte, 1) &&
++			     (byte & (1u << (bit % 8u))) != 0;
++		}
+ 	} else if (ok) {
+ 		slot = zone_slot[index];
+ 	}
+@@ -1371,7 +1440,7 @@
+ 		for (uint16_t i = 0; i < z->count && i < zone_channels; i++) {
+ 			put16(&r[ZONE_NAME_LEN + 2u * i], z->channels[i]);
+ 		}
+-		ok = flash_write(ZONE_DATA + slot * zone_record, r, zone_record) && write_zone_bitmap(slot, true);
++		ok = flash_write(zone_addr(slot, zone_record), r, zone_record) && write_zone_bitmap(slot, true);
+ 	}
+ 	if (ok) {
+ 		index_zones();
+--- a/core/codeplug/codeplug_kv.h
++++ b/core/codeplug/codeplug_kv.h
+@@ -41,6 +41,9 @@
+ #define CODEPLUG_KEY_TRAFFIC	0x1900u		// traffic keys, each a system's (0x1900-0x1CFF)
+ #define CODEPLUG_KEY_ZONE_PRIORITY 0x1E00u	// little-endian channel number, keyed by physical zone slot
+ #define CODEPLUG_KEY_ZONE_TAG	0x1D00u		// reserved: per-zone mode records, 0x1D00 + zone (0x1D00-0x1DFF)
++
++#define CODEPLUG_KEY_CH_TAG_EXT 0x2000u	// channels 1025-2048, 0x2000-0x23FF
++#define CODEPLUG_KEY_NXDN_CHMAP_EXT 0x2400u	// channels 1025-2048, 0x2400-0x27FF
+ 
+ #define CODEPLUG_KEY_P25_LIST 0x1F00u	// optional P25 members 33 through 64, one record per RX list
+ 
+--- a/core/codeplug/codeplug_tag.c
++++ b/core/codeplug/codeplug_tag.c
+@@ -11,7 +11,11 @@
+ 
+ static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+ static void wr16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+-static uint16_t tag_key(uint16_t number) { return (uint16_t)(CODEPLUG_KEY_CH_TAG + number - 1u); }
++static uint16_t tag_key(uint16_t number)
++{
++	return number <= CODEPLUG_LEGACY_CHANNELS ? CODEPLUG_KEY_CH_TAG + number - 1u :
++		CODEPLUG_KEY_CH_TAG_EXT + number - CODEPLUG_LEGACY_CHANNELS - 1u;
++}
+ static bool number_ok(uint16_t number) { return number >= 1u && number <= CODEPLUG_CHANNELS_MAX; }
+ 
+ uint16_t codeplug_name_check(const char *name)
+@@ -161,8 +165,13 @@
+ 		codeplug_kv_cursor_t c;
+ 		uint16_t key;
+ 		uint8_t b;
+-		codeplug_kv_begin(&c, CODEPLUG_KEY_CH_TAG, (uint16_t)(CODEPLUG_KEY_CH_TAG + CODEPLUG_CHANNELS_MAX - 1u));
+-		any_state = codeplug_kv_next(&c, &key, &b, 1) >= 0 ? 2u : 1u;
++		codeplug_kv_begin(&c, CODEPLUG_KEY_CH_TAG, tag_key(CODEPLUG_LEGACY_CHANNELS));
++		bool found = codeplug_kv_next(&c, &key, &b, 1) >= 0;
++		if (CODEPLUG_DM32_EXPANDED && !found) {
++			codeplug_kv_begin(&c, CODEPLUG_KEY_CH_TAG_EXT, tag_key(CODEPLUG_CHANNELS_MAX));
++			found = codeplug_kv_next(&c, &key, &b, 1) >= 0;
++		}
++		any_state = found ? 2u : 1u;
+ 		seen_serial = s;
+ 	}
+ 	return any_state == 2u;
+--- a/core/nxdn/nxdn_codeplug.h
++++ b/core/nxdn/nxdn_codeplug.h
+@@ -90,6 +90,8 @@
+ 
+ static inline uint16_t nxdn_chmap_key(uint16_t channel)
+ {
++	if (channel > CODEPLUG_LEGACY_CHANNELS)
++		return CODEPLUG_KEY_NXDN_CHMAP_EXT + channel - CODEPLUG_LEGACY_CHANNELS - 1u;
+ 	return channel == 0 ? (uint16_t)(CODEPLUG_KEY_NXDN_CHMAP + 0x400u) : (uint16_t)(CODEPLUG_KEY_NXDN_CHMAP + channel - 1u);
+ }
+ 
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -268,7 +268,7 @@
+ #if CONFIG_DUAL_WATCH
+ 	case UI_SET_DUAL_B: {
+ 		settings_read(&st);
+-		if (st.dual_b > UI_DUAL_B_VFO2)
++		if (st.dual_b > UI_DUAL_B_MAX)
+ 			return 0;
+ 		return st.dual_b | ((st.dual_state & SETTINGS_DUAL_ON) ? UI_DUAL_ON : 0) |
+ 		       ((st.dual_state & SETTINGS_DUAL_B_SEL) ? UI_DUAL_B_SEL : 0);
+@@ -895,7 +895,7 @@
+ #if CONFIG_DUAL_WATCH
+ 	case UI_SET_DUAL_B:
+ 		st = settings_begin();
+-		st->dual_b = (uint16_t)clamp16(value & UI_DUAL_CODE, 0, UI_DUAL_B_VFO2);
++		st->dual_b = (uint16_t)clamp16(value & UI_DUAL_CODE, 0, UI_DUAL_B_MAX);
+ 		st->dual_state = (uint8_t)(((value & UI_DUAL_ON) ? SETTINGS_DUAL_ON : 0) |
+ 					   ((value & UI_DUAL_B_SEL) ? SETTINGS_DUAL_B_SEL : 0));
+ 		settings_end(hal_millis());
+@@ -1123,7 +1123,7 @@
+ 
+ bool ui_svc_nxdn_chmap_put(uint16_t channel, const nxdn_chmap_t *e, int n)
+ {
+-	if (n < 0 || n > (int)NXDN_CHMAP_MAX || channel > 1024u || job_busy())
++	if (n < 0 || n > (int)NXDN_CHMAP_MAX || channel > CODEPLUG_CHANNELS_MAX || job_busy())
+ 		return false;
+ 	pending_chmap_channel = channel;
+ 	pending_chmap_len = nxdn_chmap_encode(e, n, pending_chmap);
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -405,8 +405,9 @@
+ // UI_SET_DUAL_B: 0 none, a codeplug channel number 1..CODEPLUG_CHANNELS_MAX, or a VFO (UI_DUAL_B_VFO + 0 or 1); with
+ // UI_DUAL_ON when the watch runs (it comes back at power on), and UI_DUAL_B_SEL when B is selected: the code is then
+ // A's, the channel the radio isn't on at power on (settings_t.dual_b, dual_state)
+-#define UI_DUAL_B_VFO	(CODEPLUG_CHANNELS_MAX + 1)
++#define UI_DUAL_B_VFO	(CODEPLUG_LEGACY_CHANNELS + 1)
+ #define UI_DUAL_B_VFO2	(UI_DUAL_B_VFO + 1)
++#define UI_DUAL_B_MAX (CODEPLUG_CHANNELS_MAX + 2)
+ #define UI_DUAL_CODE	0xFFFF
+ #define UI_DUAL_ON	0x10000
+ #define UI_DUAL_B_SEL	0x20000
+--- a/core/ui/ui_dual.c
++++ b/core/ui/ui_dual.c
+@@ -108,6 +108,8 @@
+ 		*r = (ui_dual_ref_t){ true, 0, (uint16_t)(code - UI_DUAL_B_VFO) };
+ 		return true;
+ 	}
++	if (code > UI_DUAL_B_VFO2)
++		code -= 2;
+ 	if (code <= 0 || code > CODEPLUG_CHANNELS_MAX)
+ 		return false;
+ 	zone_t *z = &watch_zone;
+@@ -144,7 +146,9 @@
+ 
+ static int32_t pane_code(uint8_t i)
+ {
+-	return ref[i].vfo ? UI_DUAL_B_VFO + ref[i].pos : dual()->pane[i].number;
++	uint16_t number = dual()->pane[i].number;
++	return ref[i].vfo ? UI_DUAL_B_VFO + ref[i].pos :
++		number + (number > CODEPLUG_LEGACY_CHANNELS ? 2 : 0);
+ }
+ 
+ // Kept across power off: B, or while the watch runs, that it runs, which pane is selected (the radio powers up on
+--- a/tests/host/codeplugEditTest.c
++++ b/tests/host/codeplugEditTest.c
+@@ -924,8 +924,51 @@
+ }
+ #endif
+ 
++#if CODEPLUG_DM32_EXPANDED
++static void test_dm32_capacity(void)
++{
++	fresh();
++	channel_t legacy = make("Legacy", 146520000, 146520000);
++	channel_t extended = make("Extended", 446000000, 446000000);
++	channel_t back;
++	zone_t zone = { .name = "Legacy zone", .count = 1, .channels = {1024} };
++	CHECK(codeplug_set_channel(1024, &legacy));
++	CHECK(codeplug_set_zone(0, &zone));
++	CHECK(codeplug_init() == CODEPLUG_OPENFW);
++	CHECK(codeplug_zone_count() == 1);
++	CHECK(codeplug_channel_count() == 1024);
++
++	CHECK(codeplug_set_channel(1025, &extended));
++	CHECK(codeplug_set_channel(2048, &extended));
++	CHECK(!codeplug_set_channel(2049, &extended));
++	zone.channels[0] = 2048;
++	for (uint16_t i = 1; i < 160; i++) {
++		snprintf(zone.name, sizeof zone.name, "Zone %u", i + 1u);
++		CHECK(codeplug_set_zone(i, &zone));
++	}
++	CHECK(!codeplug_set_zone(160, &zone));
++	CHECK(codeplug_init() == CODEPLUG_OPENFW);
++	CHECK(codeplug_channel_count() == 2048);
++	CHECK(codeplug_zone_count() == 160);
++	CHECK(codeplug_channel(1024, &back) && same_channel(&legacy, &back));
++	CHECK(codeplug_channel(1025, &back) && same_channel(&extended, &back));
++	CHECK(codeplug_channel(2048, &back) && same_channel(&extended, &back));
++	CHECK(codeplug_zone(0, &zone) && zone.channels[0] == 1024);
++	CHECK(codeplug_zone(68, &zone) && strcmp(zone.name, "Zone 69") == 0 && zone.channels[0] == 2048);
++	CHECK(codeplug_zone(159, &zone) && strcmp(zone.name, "Zone 160") == 0 && zone.channels[0] == 2048);
++	CHECK(codeplug_delete_zone(68));
++	CHECK(codeplug_delete_channel(2048));
++	CHECK(codeplug_init() == CODEPLUG_OPENFW);
++	CHECK(codeplug_zone_count() == 159 && !codeplug_channel(2048, &back));
++	CHECK(sim_flash_violations() == 0);
++}
++#endif
++
+ int main(void)
+ {
++#if CODEPLUG_DM32_EXPANDED
++	test_dm32_capacity();
++#endif
+ #if CONFIG_DSTAR
+ 	test_dstar_memory();
+ #endif
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -1709,10 +1709,17 @@
+ # Codeplug editing: the open-firmware record encoder, the built-in set made a stored codeplug, zones / contacts / lists,
+ # the round trip read -> write -> read, power cuts during an edit
+ CPEDIT  := $(CORE)/codeplug/codeplug.c $(CORE)/codeplug/codeplug_kv.c $(CORE)/codeplug/codeplug_tag.c $(CORE)/storage/storage.c sim/sim_flash.c
+-TESTS   += codeplugEditTest
++TESTS   += codeplugEditTest codeplugEditTestDm32
+ 
+ codeplugEditTest: codeplugEditTest.c $(CPEDIT) $(wildcard $(CORE)/codeplug/*.h $(CORE)/storage/*.h sim/sim_flash.h)
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -o $@ codeplugEditTest.c $(CPEDIT)
++
++codeplugEditTestDm32: codeplugEditTest.c $(CPEDIT) $(wildcard $(CORE)/codeplug/*.h $(CORE)/storage/*.h sim/sim_flash.h)
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCODEPLUG_DM32_EXPANDED=1 -o $@ codeplugEditTest.c $(CPEDIT)
++
++run: run-cpedit-dm32
++run-cpedit-dm32: codeplugEditTestDm32
++	./codeplugEditTestDm32
+ 
+ ifneq ($(wildcard $(CORE)/dstar/dstar_codeplug.c),)
+ TESTS += codeplugEditTestDstar
+--- a/tools/cps_client.py
++++ b/tools/cps_client.py
+@@ -25,6 +25,7 @@
+   radio     qdmr's regions and the codeplug settings area 0xE000-0xF000 (default): the TFTP codeplug.bin's regions
+   qdmr      what qdmr transfers: EEPROM image 0x80-0x6060 and 0x7500-0xB000, custom data 0x20000-0x211A0,
+             codeplug 0x9B000-0xAEE60
++  dm32-expanded  radio regions plus the DM32 expanded channel and zone records
+   codeplug  the EEPROM image 0x0-0x10000 and the flash image's codeplug 0x9B000-0xAEE60
+   all       the EEPROM image and the whole open-firmware flash image 0x20000-0x120000 (DMR ID database and voice prompts
+             included; slow)
+@@ -560,6 +561,9 @@
+     """True when a write leaves the radio's settings area as it is (codeplug-settings.md 4): the area being written
+     (mine) isn't valid, or the radio's is of a newer version. verify then leaves the area out, as write does"""
+     return area_state(mine) != "valid" or area_state(radio) == "newer"
++
++
++REGIONS["dm32-expanded"] = sorted([*REGIONS["radio"], (0x32000, 0x40080), (0x41000, 0x44F50)])
+ 
+ 
+ def compare(a, b, regions, skip=()):

@@ -1,0 +1,69 @@
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -1489,8 +1489,8 @@
+ 
+ static const ui_scr_def_t channels_screen = {
+ 	.name = "zones", .flags = SF_LIST | SF_FILTER | SF_FIELD, .prefix = TRN(TITLE_ZONES, "Zones"),
+-	.hint = TRN(ZONE_HINT_BY_NUMBER, TEXT_ALT_OPEN "0-9 zone  OK go  # channels"
+-		TEXT_ALT_NEXT "0-9 zone  OK go" TEXT_ALT_CLOSE),
++	.hint = TRN(ZONE_HINT_BY_NUMBER, TEXT_ALT_OPEN "# channels  0-9 zone  OK go"
++		TEXT_ALT_NEXT "# channels  0-9 zone" TEXT_ALT_NEXT "# ch  0-9 zone" TEXT_ALT_NEXT "# ch" TEXT_ALT_CLOSE),
+ 	.empty = TRN(ZONE_EMPTY_NO_ZONES, "No zones"),
+ 	.count = ui_filter_count, .item = chans_item, .select = chans_select, .context = chans_context,
+ 	.enter = chans_enter,
+@@ -1784,8 +1784,8 @@
+ 		return;
+ 	sbuf_t b;
+ 	sb_init(&b, it->label, sizeof it->label);
+-	sb_u32(&b, raw + 1u, 2);
+-	sb_chr(&b, ' ');
++	sb_u32(&b, raw + 1u, 1);
++	sb_str(&b, ". ");
+ 	sb_str(&b, ch.name);
+ 	sb_init(&b, it->value, sizeof it->value);
+ 	if (!sb_channel_row(&b, z->channels[raw], &ch))
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1170,7 +1170,7 @@
+ 	// Trunked channels (dmr-trunking.md 12.4): "t3" makes channel 3 a channel of "County" and 5 one of "Metro", not set up
+ 	{ "T a trunked channel names its system in the zone", "t3", "ok 4 ctx", "screen=zone shows=County", 3, false },
+ 	{ "T a channel without its system is locked out", "t3 ok 4 ctx", "down down ok",
+-	  "screen=zone focus=05_Metro_DMR toast=System_not_set_up", 3, false },
++	  "screen=zone focus=5._Metro_DMR toast=System_not_set_up", 3, false },
+ 	{ "T Home on a trunked channel: the system and Ready", "t3 dlpos:3", "", "screen=home shows=County shows=Ready hides=CC",
+ 	  0, false },
+ 	{ "T Home while hunting", "t3 dlpos:3 t3state:hunt", "", "screen=home shows=Searching", 0, false },
+@@ -1341,19 +1341,19 @@
+ 	  5, true },
+ 	{ "23 the menu stays: the digit again moves it on", "ok 4 ctx ctx 2", "2 2", "pos=6 writes=3 toast=Position_6_of_16",
+ 	  2, true },
+-	{ "23 back on the list, on the moved channel", "ok 4 ctx ctx 2", "back", "screen=zone focus=04_COUNTY_DMR", 1,
++	{ "23 back on the list, on the moved channel", "ok 4 ctx ctx 2", "back", "screen=zone focus=4._COUNTY_DMR", 1,
+ 	  true },
+ 	{ "23 move up", "ok 4 ctx", "ctx 1", "pos=2 writes=1 toast=Position_2_of_16", 2, true },
+ 	{ "23 the first can't move up", "ok 4 ctx up up", "ctx 1", "writes=0 toast=Already_first", 2, false },
+ 	{ "24 copy here, saved unchanged", "", "ok 4 ctx ctx 3 long:ok", "writes=2 toast=Saved_as_channel_41", 6, true },
+-	{ "24 the copy follows its source", "ok 4 ctx ctx 3 long:ok", "back", "screen=zone focus=04_COUNTY_DMR_2", 1,
++	{ "24 the copy follows its source", "ok 4 ctx ctx 3 long:ok", "back", "screen=zone focus=4._COUNTY_DMR_2", 1,
+ 	  true },
+ 	{ "24 copy here opens an unsaved copy", "ok 4 ctx ctx 3", "", "screen=channel shows=COUNTY_DMR_2 writes=0", 0,
+ 	  false },
+ 	{ "24 copy here asks before discarding", "ok 4 ctx ctx 3", "back", "screen=discard writes=0", 1, false },
+ 	{ "24 edit channel opens the editor", "ok 4 ctx ctx", "4", "screen=channel shows=COUNTY_DMR depth=4", 1, false },
+ 	{ "25 add channel 20 after the channel in use", "", "ok 4 ctx 2 ok 2 0 ok",
+-	  "screen=zone writes=1 toast=Added_to focus=04_", 8, true },
++	  "screen=zone writes=1 toast=Added_to focus=4._", 8, true },
+ 	{ "25 add channel offers only what the zone doesn't hold", "ok 4 ctx 2", "ok", "screen=zpick count=24", 1, false },
+ 	{ "25 remove from zone", "ok 4 ctx ctx", ZC_REMOVE_KEY, "screen=zone writes=1 toast=Removed_from_Local", 1, true },
+ 	{ "26 copy the zone in use", "", "ok 4 ctx up up up up ok 2",
+@@ -1375,7 +1375,9 @@
+ 	  1, false },
+ 	// Zones > Create New Zone (the last row): named, written empty, then focused on Zones; OK opens it
+ 	{ "Zones show their numbers and names without channel counts", "", "ok 4",
+-	  "screen=zones focus=1._Local_repeaters shows=2._Simplex hides=16_channels hides=Here", 2, false },
++	  "screen=zones focus=1._Local_repeaters shows=2._Simplex shows=#_ch hides=16_channels hides=Here", 2, false },
++	{ "Zone channel list uses unpadded numbers with periods", "ok 4", "ctx",
++	  "screen=zone shows=1._ shows=2._ hides=01_", 1, false },
+ 	{ "Zone number finds the matching row", "ok 4", "2",
+ 	  "screen=zones count=1 focus=2._Simplex", 1, false },
+ 	{ "Zone prefix finds 12 and 120-129", "zones:full ok 4", "1 2",

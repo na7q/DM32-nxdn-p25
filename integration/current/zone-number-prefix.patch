@@ -1,0 +1,138 @@
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -130,8 +130,8 @@
+ 	// Optional: whether a raw row exists, without its label. Past the first UI_FILTER_MAX rows of an unfiltered list
+ 	// the cursor steps row by row, so a list of 1024 channels read a name a row
+ 	bool (*raw_used)(uint16_t raw);
+-	// Optional: resolve typed digits to a single raw row instead of matching names.
+-	bool (*resolve_number)(const char *digits, uint16_t *raw);
++	// Optional: match typed digits against a raw row number instead of its name.
++	bool (*match_number)(uint16_t raw, const char *digits);
+ } ui_filter_def_t;
+ 
+ typedef struct {
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -352,8 +352,11 @@
+ 	filter_n = 0;
+ 	if (f == NULL)
+ 		return;
+-	if (filter_keys[0] && f->resolve_number != NULL) {
+-		filter_n = f->resolve_number(filter_keys, &filter_idx[0]) ? 1 : 0;
++	if (filter_keys[0] && f->match_number != NULL) {
++		uint16_t count = f->raw_count();
++		for (uint16_t raw = 0; raw < count && filter_n < UI_FILTER_MAX; raw++)
++			if (f->match_number(raw, filter_keys))
++				filter_idx[filter_n++] = raw;
+ 		return;
+ 	}
+ 	if (f->raw_each != NULL)
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -1382,19 +1382,15 @@
+ 	return true;
+ }
+ 
+-static bool chans_resolve_number(const char *digits, uint16_t *raw)
+-{
+-	uint16_t count = codeplug_zone_count();
+-	uint32_t number = 0;
+-	for (; *digits; digits++) {
+-		number = number * 10u + (unsigned)(*digits - '0');
+-		if (number > count)
+-			return false;
+-	}
+-	if (!number)
++static bool chans_match_number(uint16_t raw, const char *digits)
++{
++	if (chans_is_vfo(raw) || chans_is_new(raw))
+ 		return false;
+-	*raw = (uint16_t)(CH_VFO + number - 1u);
+-	return true;
++	char number[6];	// decimal uint16_t and terminator
++	sbuf_t b;
++	sb_init(&b, number, sizeof number);
++	sb_u32(&b, raw - CH_VFO + 1u, 1);
++	return strncmp(number, digits, strlen(digits)) == 0;
+ }
+ 
+ static void chans_enter(void)
+@@ -1499,7 +1495,7 @@
+ 	.count = ui_filter_count, .item = chans_item, .select = chans_select, .context = chans_context,
+ 	.enter = chans_enter,
+ 	.filter = &(const ui_filter_def_t){ .raw_count = chans_raw_count, .raw_label = chans_raw_label,
+-		.resolve_number = chans_resolve_number },
++		.match_number = chans_match_number },
+ };
+ 
+ // Whether ch runs P25: a stored P25 channel, or a plain one in P25 for now (the VFO)
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -1150,10 +1150,11 @@
+ static zone_t sim_z[SIM_ZONES];
+ static uint16_t sim_zn;
+ static bool sim_zones_edited;
++static bool sim_full_zones;
+ static uint16_t sim_zone_written;
+ static bool sim_zone_builtin(uint16_t index, zone_t *out);
+ 
+-uint16_t codeplug_zone_count(void) { return sim_zones_edited ? sim_zn : 3; }
++uint16_t codeplug_zone_count(void) { return sim_zones_edited ? sim_zn : sim_full_zones ? 160 : 3; }
+ 
+ // A codeplug written while the radio runs (cpwrite, cpdel:N, zonesize:Z,N): codeplug_serial() moves on
+ static uint32_t sim_cp_serial;
+@@ -1175,8 +1176,15 @@
+ 
+ static bool sim_zone_builtin(uint16_t index, zone_t *out)
+ {
+-	if (index >= 3)
+-		return false;
++	if (index >= 3) {
++		if (!sim_full_zones || index >= 160)
++			return false;
++		memset(out, 0, sizeof *out);
++		snprintf(out->name, sizeof out->name, "Test zone %u", index + 1u);
++		out->count = 1;
++		out->channels[0] = 1;
++		return true;
++	}
+ 	memset(out, 0, sizeof *out);
+ 	if (worst) {
+ 		strncpy(out->name, worst_zone[index], CODEPLUG_NAME_LEN);
+@@ -3149,6 +3157,7 @@
+ 	sim_cp_deleted = 0;
+ 	memset(sim_zone_size, 0, sizeof sim_zone_size);
+ 	sim_zones_edited = false;
++	sim_full_zones = false;
+ 	sim_zn = 0;
+ 	focus_id = 0;
+ 	check_due = 0;
+@@ -4539,6 +4548,12 @@
+ 		advance(200);
+ 		return true;
+ 	}
++	if (strcmp(t, "zones") == 0 && arg != NULL && strcmp(arg, "full") == 0) {
++		sim_full_zones = true;
++		sim_cp_serial++;
++		advance(100);
++		return true;
++	}
+ 	if (strcmp(t, "channels") == 0 && arg != NULL && strcmp(arg, "full") == 0) {
+ 		full_channels = true;
+ 		changed();
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1376,8 +1376,12 @@
+ 	// Zones > Create New Zone (the last row): named, written empty, then focused on Zones; OK opens it
+ 	{ "Zones show their numbers and names without channel counts", "", "ok 4",
+ 	  "screen=zones focus=1._Local_repeaters shows=2._Simplex hides=16_channels hides=Here", 2, false },
+-	{ "Zone number finds exactly that row", "ok 4", "2",
++	{ "Zone number finds the matching row", "ok 4", "2",
+ 	  "screen=zones count=1 focus=2._Simplex", 1, false },
++	{ "Zone prefix finds 12 and 120-129", "zones:full ok 4", "1 2",
++	  "screen=zones count=11 focus=12._Test_zone_12 shows=122._Test_zone_122", 2, false },
++	{ "Zone prefix allows switching to another match", "zones:full ok 4 1 2", "down down down ok",
++	  "screen=home zone=121", 4, false },
+ 	{ "Zone number and OK switch zones", "ok 4", "3 ok",
+ 	  "screen=home zone=2", 2, false },
+ 	{ "An out-of-range zone number finds no row", "ok 4", "2 0",
