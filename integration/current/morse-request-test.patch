@@ -1,0 +1,137 @@
+--- /dev/null
++++ b/tests/host/cwRequestTest.py
+@@ -0,0 +1,134 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++# Copyright (c) 2026 lyra XE1POC
++"""Compile the actual CW request adapter against a queue fake.
++
++The UI simulator implements its own radio_req_cw, so its flows cannot catch a
++new command being filtered out by the RTOS adapter. Compile the unchanged
++production send/post/packing/adapter functions and the production request
++types; only the RTOS queue and clock conversion are supplied by this test.
++"""
++import argparse
++from pathlib import Path
++import re
++import shlex
++import subprocess
++import tempfile
++
++
++def function(source, name):
++    # Functions in radio_task.c have their opening/closing braces at column zero.
++    # Fail closed if that layout changes, rather than silently using a stale copy.
++    pattern = rf"^(?:static )?[^\n;{{}}]*\b{re.escape(name)}\([^;{{}}]*\)\n\{{\n.*?^\}}"
++    matches = re.findall(pattern, source, re.MULTILINE | re.DOTALL)
++    if len(matches) != 1:
++        raise RuntimeError(f"Expected one production function {name}, got {len(matches)}")
++    return matches[0] + "\n"
++
++
++PREFIX = r'''
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include "radio/radio_sm.h"
++
++typedef uint32_t TickType_t;
++typedef void *QueueHandle_t;
++#define pdTRUE 1
++#define pdMS_TO_TICKS(ms) (((ms) + 9u) / 10u)
++static QueueHandle_t requests;
++static volatile uint32_t req_dropped;
++static radio_req_t queued;
++static TickType_t queued_wait;
++static unsigned sends;
++static bool queue_full;
++
++static int xQueueSend(QueueHandle_t queue, const radio_req_t *req, TickType_t wait)
++{
++    if (queue != requests || queue == NULL)
++        return 0;
++    sends++;
++    queued = *req;
++    queued_wait = wait;
++    return queue_full ? 0 : pdTRUE;
++}
++'''
++
++MAIN = r'''
++static int failures, checks;
++#define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
++
++int main(void)
++{
++    // The public non-text commands must survive the real adapter unchanged.
++    static const uint8_t commands[] = {
++        CW_CONFIG, CW_RX_START, CW_RX_RF_START, CW_RX_STOP, CW_CANCEL,
++        CW_KEY_ARM, CW_KEY_DOWN, CW_KEY_UP,
++        CW_PREVIEW_CQ, CW_PREVIEW_CALL, CW_PREVIEW_73,
++        CW_SEND_CQ, CW_SEND_CALL, CW_SEND_73,
++    };
++    static unsigned queue_token;
++    requests = &queue_token;
++    for (unsigned i = 0; i < sizeof(commands); i++) {
++        unsigned before = sends;
++        memset(&queued, 0xAA, sizeof(queued));
++        radio_req_cw(commands[i], 37, 975);
++        CHECK(sends == before + 1u);
++        CHECK(queued.type == RREQ_CW_TOOL);
++        CHECK((uint8_t)queued.arg == commands[i]);
++        CHECK((uint8_t)((uint32_t)queued.arg >> 8) == 37);
++        CHECK((uint16_t)((uint32_t)queued.arg >> 16) == 975);
++        CHECK(queued.arg2 == 0);
++        CHECK(queued_wait == pdMS_TO_TICKS(50));
++    }
++    // Text must pass through the text-copy API, never this bare-command API.
++    unsigned before = sends;
++    radio_req_cw(CW_PREVIEW_TEXT, 20, 700);
++    radio_req_cw(CW_SEND_TEXT, 20, 700);
++    radio_req_cw(UINT8_MAX, 20, 700);
++    CHECK(sends == before);
++
++    requests = NULL;
++    radio_req_cw(CW_RX_RF_START, 20, 700);
++    CHECK(sends == before);
++
++    requests = &queue_token;
++    queue_full = true;
++    radio_req_cw(CW_RX_RF_START, 20, 700);
++    CHECK(sends == before + 1u);
++    CHECK(req_dropped == 1u);
++    printf("cwRequestTest: %d checks, %d failures\n", checks, failures);
++    return failures != 0;
++}
++'''
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--tree", type=Path, default=Path(__file__).resolve().parents[2])
++    parser.add_argument("--task-source", type=Path,
++                        help="Use another production adapter revision with this tree's request types")
++    parser.add_argument("--cc", default="cc")
++    parser.add_argument("--sanitize", action="store_true")
++    args = parser.parse_args()
++    tree = args.tree.resolve()
++    source = (args.task_source or tree / "core/radio/radio_task.c").read_text()
++    adapter = "\n".join(function(source, name) for name in ("send", "post", "cw_control", "radio_req_cw"))
++    with tempfile.TemporaryDirectory(prefix="cw-request-test-") as directory:
++        path = Path(directory)
++        unit = path / "cwRequestTest.c"
++        executable = path / "cwRequestTest"
++        unit.write_text(PREFIX + adapter + MAIN)
++        command = [*shlex.split(args.cc), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++                   "-DCONFIG_CW=1", "-DCONFIG_MONITOR_SCAN=0", "-I", str(tree / "core"),
++                   "-I", str(tree / "hal"), "-I", str(tree / "drivers"),
++                   "-I", str(tree / "tests/host/out/gen"), str(unit), "-o", str(executable)]
++        if args.sanitize:
++            command[1:1] = ["-fsanitize=undefined", "-fno-sanitize-recover=all"]
++        subprocess.run(command, check=True)
++        subprocess.run([str(executable)], check=True)
++
++
++if __name__ == "__main__":
++    main()

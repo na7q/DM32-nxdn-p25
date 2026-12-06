@@ -24,9 +24,11 @@ UPSTREAM = 'https://github.com/RadioFoundry/RadioFoundry.git'
 PATCH_DIR = ROOT / 'integration/current'
 VARIANT_DIR = ROOT / 'integration/variants'
 RELEASE_VARIANTS = ('full', 'multimode', 'dmr-fm')
+SIGNAL_MODULES = {'monitor-scan': 'MONITOR_SCAN', 'cw': 'CW'}
 OPTIONAL_MODULES = {
 	'aprs': 'APRS', 'dstar': 'DSTAR', 'm17': 'M17', 'mdc1200': 'MDC1200',
 	'nxdn': 'NXDN', 'p25': 'P25', 'rssi-graph': 'RSSI_GRAPH', 'ysf': 'YSF',
+	**SIGNAL_MODULES,
 }
 EXPERIMENTAL_MODULES = {'monitor-scan': 'MONITOR_SCAN', 'cw': 'CW', 'satellite': 'SATELLITE_TLE'}
 PATCHES = (
@@ -395,6 +397,18 @@ def prepare(tree, dstar=False):
 	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-dtmf-original-generator.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-dtmf-fd6818-ctcss.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-channel-number-period.patch', cwd=tree)
+	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
+	# Scan every enabled receive band, including analog-only ranges, while keeping the selected VFO mode.
+	run('git', 'apply', '--binary', PATCH_DIR / 'scanner-all-rx-bands.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-scan-full-range.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'frequency-scan-morse-ui.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'signal-tools-defaults.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'signal-tools-docs.patch', cwd=tree)
+	# Morse listens to received FM audio independently of APRS, with explicit RF-envelope fallback.
+	for patch in ('morse-fm-rx-platform.patch', 'morse-audio-dsp.patch',
+	              'morse-audio-receive.patch', 'morse-rx-source-ui.patch', 'morse-request-test.patch'):
+		run('git', 'apply', '--binary', PATCH_DIR / patch, cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'ysf-station-info.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-falling-blocks.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
@@ -446,7 +460,7 @@ def main():
 	                help='omit a module (repeatable): ' + ', '.join(OPTIONAL_MODULES))
 	ap.add_argument('--with', dest='with_modules', action='append', choices=EXPERIMENTAL_MODULES, default=[],
 	                metavar='EXPERIMENTAL_MODULE',
-	                help='enable an experimental module (repeatable): ' + ', '.join(EXPERIMENTAL_MODULES))
+	                help='enable a module (repeatable; Frequency Scan and Morse are already on): ' + ', '.join(EXPERIMENTAL_MODULES))
 	ap.add_argument('--dstar', action=argparse.BooleanOptionalAction, default=True,
 	                help='build experimental D-STAR DV for the VFO and stored channels (RF unverified)')
 	ap.add_argument('--no-m17', action='store_true', help='build with CONFIG_M17=n (M17 voice; Codec 2 real time on the MCU unverified)')
@@ -456,6 +470,8 @@ def main():
 	ap.add_argument('--monitor-cw-tests-only', action='store_true',
 	                help='run native Monitor Scan/CW regression tests without fetching or building firmware')
 	args = ap.parse_args()
+	if set(args.without) & set(args.with_modules):
+		ap.error('the same module cannot be both enabled and disabled')
 	if args.monitor_cw_tests_only:
 		check_monitor_cw()
 		return
@@ -491,7 +507,8 @@ def main():
 	options['M17'] = 'n' if 'm17' in disabled else 'y'
 	options['MDC1200'] = 'n' if 'mdc1200' in disabled else 'y'
 	options['DSTAR'] = 'y' if dstar else 'n'
-	options.update({name: 'y' if key in args.with_modules else 'n' for key, name in EXPERIMENTAL_MODULES.items()})
+	options.update({name: 'y' if key in args.with_modules or (key in SIGNAL_MODULES and key not in disabled)
+	                else 'n' for key, name in EXPERIMENTAL_MODULES.items()})
 	run('make', '-j%d' % args.jobs, 'BOARD=dm32', 'CROSS=' + args.cross, 'GITVERSION=' + version,
 	    'GITDIRTY=', 'RFOUNDRY_GIT_TIME=' + git_time, 'RFOUNDRY_PRESET=' + preset, *variant, *bench_options,
 	    *(f'CONFIG_{name}={value}' for name, value in options.items()), *dstar_options, 'all', 'stack-check', cwd=tree)

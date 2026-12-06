@@ -1,0 +1,72 @@
+diff --git a/boards/dm32/board.c b/boards/dm32/board.c
+--- a/boards/dm32/board.c
++++ b/boards/dm32/board.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // Baofeng DM-32UV: board descriptor, IO mux and reset-time pin levels, key map
+ #include "board.h"
+ #include "config.h"
+@@ -35,7 +36,7 @@
+ 	{ 136000000, 174000000, true },
+ 	{ 400000000, 480000000, true },
+ #if CONFIG_FM
+-	[LOW_NFM_BAND] = { 66000000, LOW_NFM_HI_HZ, false },
++	[LOW_NFM_BAND] = { 65000000, LOW_NFM_HI_HZ, false },
+ #endif
+ #if CONFIG_BCAST_FM
+ 	[BCAST_BAND] = { CONFIG_FM ? LOW_NFM_HI_HZ + 1u : 65000000u, 108000000, false },
+diff --git a/boards/dm32/config.mk b/boards/dm32/config.mk
+--- a/boards/dm32/config.mk
++++ b/boards/dm32/config.mk
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
++# Copyright (c) 2026 lyra XE1POC (changes)
+ CONFIG_DIAG ?= n
+ # DM-32UV feature defaults (config/features.mk lists them all). 880 KB of code space before the codec slot, so RAM is
+ # the limit: 211,456 B below the codec's RAM window (boards/dm32/memory.ld, docs/spec/hardware-dm32.md 17.1), the
+@@ -29,8 +30,8 @@
+ CONFIG_VOX ?= $(if $(filter y,$(CONFIG_FM)),$(CONFIG_DMR),n)
+ # The speaker amplifier has an analog knob; decoded digital voice can be quieter before the amplifier.
+ CONFIG_DIGITAL_RX_TRIM ?= $(CONFIG_DMR)
+-# Extended reception is an explicit owner choice in Tools > RX past bands, never the default on a first start or reset
+-CONFIG_RX_EXT_ON ?= n
++# Include the full receive table in VFO scans by default; an explicit Tools > RX past bands choice is preserved.
++CONFIG_RX_EXT_ON ?= y
+ CONFIG_RSSI_GRAPH ?= y
+ # Conventional P25 DES-OFB is available when both of its dependencies are enabled.
+ CONFIG_P25_DES ?= $(if $(and $(filter y,$(CONFIG_P25)),$(filter y,$(CONFIG_AIR_AES))),y,n)
+diff --git a/docs/spec/hardware-dm32.md b/docs/spec/hardware-dm32.md
+--- a/docs/spec/hardware-dm32.md
++++ b/docs/spec/hardware-dm32.md
+@@ -1,5 +1,6 @@
+ <!-- SPDX-License-Identifier: MIT -->
+ <!-- Copyright (c) 2026 Open25-DM32 Authors -->
++<!-- Copyright (c) 2026 lyra XE1POC (changes) -->
+ # Baofeng DM-32UV hardware
+ 
+ This page covers what is needed to bring up the DM-32UV: SoC, memory, peripherals, pins, RF chip, audio, flash,
+@@ -1617,11 +1618,19 @@
+ written by the CPS at 255.550 MHz can be recalled from its zone with extended RX off. This range has no TX band entry.
+ 
+ 16-65, 174-400 and 480-1120 MHz are receive-only ranges while **Tools > RX past bands** is On
+-([radio-features.md](radio-features.md) 6.2). The option is Off on first start and after a factory reset. The saved
+-choice survives a restart. The 222-225 MHz band falls inside 174-400 MHz. Enter `222500` in the VFO for 222.500 MHz.
++([radio-features.md](radio-features.md) 6.2). The option is On on first start and after a factory reset. An explicit
++saved choice, including Off, survives an update and restart. Settings records without an explicit choice adopt
++the default. The low NFM range begins at 65 MHz, closing the former 65-66 MHz gap; with the normal analog
++features enabled, the active receive table covers 16-1120 MHz continuously. The 222-225 MHz band falls inside
++174-400 MHz. Enter `222500` in the VFO for 222.500 MHz.
+ Receiver sensitivity in this band has yet to be measured. Through 740 MHz the ranges follow the FD6818 band table
+ (8.3). The 740-1120 MHz extension is experimental and reuses the top band-select words, whose row also ends at
+ 1120 MHz in the related FD6818SH driver. Sensitivity, synthesizer lock and reception above 740 MHz have yet to be
+ measured on a DM-32UV.
+ 
++VFO scan uses the full active receive table unless narrower scan limits are saved. Clear either bound to restore
++the full sweep. Optional Monitor Scan offers **All RX bands** and uses the AM or broadcast receiver in its band.
++Both scans preserve the normal transmit-band restrictions. The selectable software range does not establish
++uniform sensitivity or synthesizer lock across the extension; the hardware checks above remain outstanding.
++
+ The VFO accepts nine digits above 1 GHz (`112000000` = 1120.00000 MHz); existing entries of up to eight digits keep their 3+5 MHz/decimal meaning. Channel records hold a GHz frequency too, the top nibble of the frequency word a 0xA/0xB marker over seven BCD digits rather than eight (`open-firmware-cps.md` 7.3.3): a build without it reads the record as malformed and skips the channel instead of tuning another frequency. Every mode receives there; PTT remains denied throughout every receive-only extension.

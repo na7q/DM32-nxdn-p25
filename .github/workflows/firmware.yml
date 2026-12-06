@@ -62,6 +62,9 @@ jobs:
           sh tools/bootstrap_newlib.sh
 
       # RadioFoundry at its pinned commit plus integration/current/base.patch (tools/build_current.py)
+      - name: Check signal tools in release profiles
+        run: python3 tools/test_signal_tools_defaults.py
+
       - name: Build firmware
         run: python3 tools/build_current.py --jobs 4
 
@@ -75,7 +78,7 @@ jobs:
         run: |
           set -eu
           T=build/current/tests/host
-          tests="sigToneTest ambeVoiceTest radioFeaturesTest roamTest radioCoreTestNxdn radioListenBandsTest aprsTest aprsRadioTest aprsRadioMdcTest rda5807mTest voiceCipherTest dmrAesTest dmrPrivacyTest dmrCallTest dmrCallTestAes hrc7000DmrTest hrc7000AirTest p25Test p25TrunkTest p25EngineTest p25EngineTestAes p25VoiceTest
+          tests="sigToneTest ambeVoiceTest radioFeaturesTest radioFeaturesTestNoDual roamTest radioCoreTestNxdn radioListenBandsTest aprsTest aprsRadioTest aprsRadioMdcTest rda5807mTest voiceCipherTest dmrAesTest dmrPrivacyTest dmrCallTest dmrCallTestAes hrc7000DmrTest hrc7000AirTest p25Test p25TrunkTest p25EngineTest p25EngineTestAes p25VoiceTest
             dmrFecTest dmrRxChainTest dmrDataTest dmrDataServiceTest dmrDataServiceTestNoTms
             radioCoreTest t3CodeplugTest t3PduTest t3MsTest t3AccessTest t3ViewTest
             nxdnTest nxdnCodeplugTest nxdnEngineTest nxdnEngineTestAes radioCoreTestNxdnScrambler ambeVoiceReplayTest radioFeaturesReplayTest
@@ -103,11 +106,12 @@ jobs:
         working-directory: build/current/tests/host
         run: python3 satelliteTleTest.py
 
-      - name: Check Monitor Scan and Morse with the optional modules enabled
+      - name: Check Frequency Scan and Morse
         run: |
           set -eu
           T=build/current/tests/host
-          tests="radioCoreTestMonitor radioCoreTestCw radioCoreTestMonitorCw uiSignalToolsTest"
+          tests="radioCoreTestMonitor radioCoreTestCw radioCoreTestMonitorCw radioCoreTestCwAprs cwAudioTest hrc7000FmRxTest radioListenBandsTestMonitor uiSignalToolsTest"
+          python3 "$T/cwRequestTest.py" --sanitize
           make -C "$T" -j4 $tests
           for t in $tests; do
             (cd "$T" && ./"$t")
@@ -187,15 +191,14 @@ jobs:
               manifest = json.load(f)
           enabled = set(manifest["features"].split(","))
           disabled = set(manifest["off"].split(","))
-          required = {"DMR", "P25", "NXDN", "YSF", "M17", "DSTAR", "MDC1200"}
+          required = {"DMR", "P25", "NXDN", "YSF", "M17", "DSTAR", "MDC1200", "MONITOR_SCAN", "CW"}
           missing = (required - enabled) | (required & disabled)
           if missing:
               raise SystemExit(f"full release manifest missing features: {', '.join(sorted(missing))}")
           if "AIR_RAW" in enabled or "AIR_RAW" not in disabled:
               raise SystemExit("release manifest unexpectedly enables AIR_RAW")
-          experimental = {"MONITOR_SCAN", "CW", "SATELLITE_TLE"}
-          if experimental & enabled or not experimental <= disabled:
-              raise SystemExit("full release must leave Monitor Scan and CW off by default")
+          if "SATELLITE_TLE" in enabled or "SATELLITE_TLE" not in disabled:
+              raise SystemExit("full release must leave satellite tracking off by default")
           if "BCAST_FM" not in enabled or "BCAST_FM" in disabled:
               raise SystemExit("release manifest is missing broadcast FM")
           print("Full release manifest includes all tested digital voice modes")

@@ -1,0 +1,61 @@
+--- a/docs/spec/radio-features.md
++++ b/docs/spec/radio-features.md
+@@ -130,19 +130,25 @@
+ the current channel (VFO: frequency, up to 32) until the scan ends, and moves on (not in dual watch). A scan starts
+ only when there is another channel to go to; it does not run in hotspot mode or while transmitting.
+ 
+-### Monitor Scan (CONFIG_MONITOR_SCAN)
+-
+-This optional receive session has independent bounds, step, RSSI threshold and mode filters. The band selector
++### Frequency Scan (CONFIG_MONITOR_SCAN)
++
++The Frequency Scan tool, formerly labeled Monitor Scan, has independent bounds, step, RSSI threshold and mode filters. The band selector
+ defaults to **All RX bands**, including active receive-only entries. Individual board bands and custom bounds
+ remain available. The UI recomputes the bounds if the active receive table changes and accepts frequencies above
+ 1 GHz. Unsupported gaps are skipped. The feature matrix and build configuration determine where the tool is
+ available; ordinary VFO scan does not depend on it.
+ 
+-Monitor Scan owns the receiver and inhibits transmit until the original channel is restored. On board-provided
++Frequency Scan owns the receiver and inhibits transmit until the original channel is restored. On board-provided
+ AM or broadcast FM bands it tries only analog profiles; it does not start a digital decoder there. The analog
+ candidate is labeled AM, WFM or FM according to the receiver. Broadcast status and audio come from the broadcast
+ receiver, with a bounded tune wait; unavailable or failed status cannot create a hit. Pausing a held signal mutes
+ the active receiver. Stop and cancel restore the saved channel, mode and audio route.
++
++The displayed frequency is the receiver's tuned raster point. RSSI gating is a stepped search, not a broadband
++frequency counter, and does not measure distance. A narrow range and an appropriate step reduce the time between
++visits to each channel. The tool is reachable from Tools, the quick-menu Signals page and the home screen's T9
++search by Frequency Scan, monitor, nearby or sweep. Morse has its own Tools, Signals and T9 entries when enabled.
++Both modules remain independently removable at build time; board defaults determine their normal inclusion.
+ 
+ ### 2.1 Dual watch
+ 
+--- a/docs/user/12-scan.md
++++ b/docs/user/12-scan.md
+@@ -77,9 +77,9 @@
+ and the saved scan list are unchanged. Before any signal has stopped the scan, the skip action reports
+ "Nothing to skip yet". Dual watch is not a zone or VFO scan and does not use this skip list.
+ 
+-## Monitor Scan
+-
+-Builds with this optional tool include **Tools > Monitor Scan**. Select **Band > All RX bands** to cover the
++## Frequency Scan
++
++Open **Tools > Frequency Scan** (formerly **Monitor Scan**) on builds with this tool. Select **Band > All RX bands** to cover the
+ active receive range, or choose a band and edit **Scan low** and **Scan high**. Frequencies above 1 GHz are accepted
+ on radios that support them. Choose the step, signal threshold and mode filter, then start the scan.
+ 
+@@ -252,3 +252,13 @@
+ marked with an arrow.
+ 
+ [Design and layouts for every display](../ux/dual-watch.md)
++
++The displayed frequency is the tuned channel in a stepped RSSI search. This is not an instantaneous broadband
++frequency counter or a distance meter. For nearby transmissions, choose a smaller band or custom range and raise
++the RSSI threshold if weak signals cause unwanted stops. A higher threshold can also miss a nearby weak transmitter.
++Use **Continue** to resume, **Skip frequency** to ignore a result, and **Save RX Only** to retain a useful channel.
++
++Frequency Scan and **Tools > Morse** are also in **Quick > Signals**. The home screen's T9 search recognizes
++Frequency Scan, monitor, nearby, sweep, Morse, CW and practice when those tools are built in. Morse provides local
++speaker practice, decoding of keyed RF envelopes and explicit FM tone transmission where the radio supports it.
++A steady FM carrier carrying Morse audio needs an audio decoder; the envelope decoder does not decode that tone.

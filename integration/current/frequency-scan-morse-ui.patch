@@ -1,0 +1,268 @@
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8008,7 +8008,7 @@
+ 		TRN(TOOLS_ROW_SCAN_LOW, "Scan low"), TRN(TOOLS_ROW_SCAN_HIGH, "Scan high"),
+ 		TRN(TONE_SCAN_TITLE, "Tone search"), TRN(RSSI_GRAPH_TITLE, "RSSI graph"),
+ #if CONFIG_MONITOR_SCAN
+-		[T_MONITOR_SCAN] = TRN(MSCAN_TITLE, "Monitor Scan"),
++		[T_MONITOR_SCAN] = TRN(MSCAN_TITLE, "Frequency Scan"),
+ #endif
+ #if CONFIG_CW
+ 		[T_CW] = TRN(MORSE_TOOL_TITLE, "Morse"),
+@@ -8664,7 +8664,7 @@
+ }
+ 
+ static const ui_scr_def_t monitor_scan_screen = {
+-	.name = "monitor-scan", .flags = SF_LIST | SF_FIELD, .prefix = TRN(MSCAN_TITLE, "Monitor Scan"),
++	.name = "monitor-scan", .flags = SF_LIST | SF_FIELD, .prefix = TRN(MSCAN_TITLE, "Frequency Scan"),
+ 	.hint = TRN(HINT_BACK, "Back"), .enter = monitor_enter, .leave = monitor_leave, .count = monitor_count,
+ 	.item = monitor_item, .title = monitor_title, .body = monitor_body, .select = monitor_select, .key = monitor_key,
+ };
+@@ -8865,7 +8865,7 @@
+ {
+ #if CONFIG_MONITOR_SCAN
+ 	if (i == 0) {
+-		str_copy(it->label, sizeof it->label, TR(MSCAN_TITLE, "Monitor Scan"));
++		str_copy(it->label, sizeof it->label, TR(MSCAN_TITLE, "Frequency Scan"));
+ 		return;
+ 	}
+ #endif
+--- a/core/ui/ui_find.c
++++ b/core/ui/ui_find.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // Find (information-architecture.md 6, task-flows.md 1, 3, 5): digits typed on Home search everything at once.
+ // The keys are read both as a number and as T9 letters (2 = abc ... 9 = wxyz), matched against the start of each
+ // word. Order of the results:
+@@ -39,6 +40,12 @@
+ 	{ TRN(TITLE_RECENT, "Recent"), NULL, SCR_RECENT }, { TRN(TITLE_CHANNELS, "Channels"), NULL, SCR_ZONES },
+ 		{ TRN(TITLE_TOOLS, "Tools"), NULL, SCR_TOOLS },
+ 	{ TRN(TITLE_SETTINGS, "Settings"), NULL, SCR_SETTINGS },
++#if CONFIG_MONITOR_SCAN
++	{ TRN(MSCAN_TITLE, "Frequency Scan"), "monitor nearby signal sweep scan", SCR_MONITOR_SCAN },
++#endif
++#if CONFIG_CW
++	{ TRN(MORSE_TOOL_TITLE, "Morse"), "cw telegraph practice", SCR_MORSE },
++#endif
+ 	{ TRX(WORD_VFO, "VFO"), NULL, SCR_ZONES },
+ #if CONFIG_DMR_ROAMING
+ 	{ TRN(TITLE_ROAMING, "Roaming"), "roam site survey beacon interval length wake probe lock", SCR_ROAM },
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -1,6 +1,5 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
+-# Copyright (c) 2026 lyra XE1POC (changes)
+ #
+ # The radio's strings in Español (es; docs/dev/translating.md). Kept in step with the source by
+ # tools/i18n.py --sync: translate the empty msgstr lines; an empty one shows the English.
+@@ -1524,6 +1523,16 @@
+ msgstr "Ajustes"
+ 
+ #: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MSCAN_TITLE"
++msgid "Frequency Scan"
++msgstr "Escaneo cercano"
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_TITLE"
++msgid "Morse"
++msgstr "Morse"
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
+ msgctxt "TITLE_ROAMING"
+ msgid "Roaming"
+ msgstr "Roaming"
+@@ -4054,16 +4063,6 @@
+ msgstr "Gráfica RSSI"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "MSCAN_TITLE"
+-msgid "Monitor Scan"
+-msgstr "Escaneo cercano"
+-
+-#: core/ui/ui_menus.c
+-msgctxt "MORSE_TOOL_TITLE"
+-msgid "Morse"
+-msgstr "Morse"
+-
+-#: core/ui/ui_menus.c
+ msgctxt "WORD_DUAL_WATCH"
+ msgid "Dual watch"
+ msgstr "Doble escucha"
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -1,6 +1,5 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
+-# Copyright (c) 2026 lyra XE1POC (changes)
+ #
+ # The radio's strings in Français (fr; docs/dev/translating.md). Kept in step with the source by
+ # tools/i18n.py --sync: translate the empty msgstr lines; an empty one shows the English.
+@@ -1524,6 +1523,16 @@
+ msgstr "Paramètres"
+ 
+ #: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MSCAN_TITLE"
++msgid "Frequency Scan"
++msgstr "Recherche fréq."
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_TITLE"
++msgid "Morse"
++msgstr "Morse"
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
+ msgctxt "TITLE_ROAMING"
+ msgid "Roaming"
+ msgstr "Roaming"
+@@ -4054,16 +4063,6 @@
+ msgstr "Courbe RSSI"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "MSCAN_TITLE"
+-msgid "Monitor Scan"
+-msgstr "Balayage de proximité"
+-
+-#: core/ui/ui_menus.c
+-msgctxt "MORSE_TOOL_TITLE"
+-msgid "Morse"
+-msgstr "Morse"
+-
+-#: core/ui/ui_menus.c
+ msgctxt "WORD_DUAL_WATCH"
+ msgid "Dual watch"
+ msgstr "Double écoute"
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -1,6 +1,5 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
+-# Copyright (c) 2026 lyra XE1POC (changes)
+ #
+ # The radio's strings in Italiano (it; docs/dev/translating.md). Kept in step with the source by
+ # tools/i18n.py --sync: translate the empty msgstr lines; an empty one shows the English.
+@@ -1524,6 +1523,16 @@
+ msgstr "Impostazioni"
+ 
+ #: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MSCAN_TITLE"
++msgid "Frequency Scan"
++msgstr "Scansione freq."
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_TITLE"
++msgid "Morse"
++msgstr "Morse"
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
+ msgctxt "TITLE_ROAMING"
+ msgid "Roaming"
+ msgstr "Roaming"
+@@ -4054,16 +4063,6 @@
+ msgstr "Grafico RSSI"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "MSCAN_TITLE"
+-msgid "Monitor Scan"
+-msgstr "Scansione vicina"
+-
+-#: core/ui/ui_menus.c
+-msgctxt "MORSE_TOOL_TITLE"
+-msgid "Morse"
+-msgstr "Morse"
+-
+-#: core/ui/ui_menus.c
+ msgctxt "WORD_DUAL_WATCH"
+ msgid "Dual watch"
+ msgstr "Doppio ascolto"
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -1,6 +1,5 @@
+ # SPDX-License-Identifier: MIT
+ # Copyright (c) 2026 The RadioFoundry Authors
+-# Copyright (c) 2026 lyra XE1POC (changes)
+ #
+ # The radio's strings in 中文 (zh; docs/dev/translating.md). Kept in step with the source by
+ # tools/i18n.py --sync: translate the empty msgstr lines; an empty one shows the English.
+@@ -1526,6 +1525,16 @@
+ msgstr "设置"
+ 
+ #: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MSCAN_TITLE"
++msgid "Frequency Scan"
++msgstr "频率扫描"
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_TITLE"
++msgid "Morse"
++msgstr "Morse"
++
++#: core/ui/ui_find.c core/ui/ui_menus.c
+ msgctxt "TITLE_ROAMING"
+ msgid "Roaming"
+ msgstr "漫游"
+@@ -4056,16 +4065,6 @@
+ msgstr "RSSI 信号"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "MSCAN_TITLE"
+-msgid "Monitor Scan"
+-msgstr "近距离扫描"
+-
+-#: core/ui/ui_menus.c
+-msgctxt "MORSE_TOOL_TITLE"
+-msgid "Morse"
+-msgstr "Morse"
+-
+-#: core/ui/ui_menus.c
+ msgctxt "WORD_DUAL_WATCH"
+ msgid "Dual watch"
+ msgstr "双守候"
+--- a/tests/host/uiSignalToolsTest.c
++++ b/tests/host/uiSignalToolsTest.c
+@@ -181,17 +181,41 @@
+ 	CHECK(!sim_view()->cw.active && !sim_view()->cw.preview && !sim_view()->cw.key_armed);
+ }
+ 
++static void signal_tools_access_test(const sim_geom_t *screen)
++{
++	sim_reset(screen, SIM_MAP_K);
++	CHECK(run("3 7 3 7 8 3 6 2 9 ok expect:screen=monitor-scan"));
++	CHECK(sim_rec.tx_count == 0);
++	sim_reset(screen, SIM_MAP_K);
++	CHECK(run("6 6 7 7 3 ok expect:screen=morse"));
++	CHECK(sim_rec.tx_count == 0);
++
++	// The named tools remain available directly, without a custom firmware profile.
++	sim_reset(screen, SIM_MAP_K);
++	ui_push(SCR_TOOLS, 0);
++	const ui_scr_def_t *tools = ui_scr[SCR_TOOLS];
++	bool have_scan = false, have_morse = false;
++	for (uint16_t i = 0; i < tools->count(); i++) {
++		ui_item_t item = {0};
++		tools->item(i, &item);
++		have_scan |= strcmp(item.label, "Frequency Scan") == 0;
++		have_morse |= strcmp(item.label, "Morse") == 0;
++	}
++	CHECK(have_scan && have_morse);
++}
++
+ int main(void)
+ {
+ 	const sim_geom_t *screen = sim_geom_find("160x128");
+ 	if (screen == NULL)
+ 		return 1;
++	signal_tools_access_test(screen);
+ 	monitor_rx_bands_test(screen);
+ 	monitor_analog_test(screen);
+ 	monitor_test(screen);
+ 	morse_test(screen);
+ 	if (failures)
+ 		return 1;
+-	puts("Monitor Scan and Morse UI flows passed");
++	puts("Frequency Scan and Morse UI flows passed");
+ 	return 0;
+ }

@@ -1,0 +1,447 @@
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index 1c42b38..e54010f 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -4242,6 +4242,11 @@ msgctxt "MORSE_TOOL_ENVELOPE"
+ msgid "RSSI envelope RX"
+ msgstr "RX por envolvente RSSI"
+ 
++#: core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_AUDIO"
++msgid "FM audio RX"
++msgstr "RX de audio FM"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MORSE_TOOL_RX"
+ msgid "Decode Morse"
+@@ -4252,6 +4257,11 @@ msgctxt "MORSE_TOOL_TEXT"
+ msgid "Decoded text"
+ msgstr "Texto recibido"
+ 
++#: core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_SOURCE"
++msgid "RX source"
++msgstr "Entrada RX"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MORSE_TOOL_SPEED"
+ msgid "Speed"
+@@ -4307,6 +4317,16 @@ msgctxt "MORSE_TOOL_SEND_MSG"
+ msgid "Send message (FM)"
+ msgstr "Enviar mensaje"
+ 
++#: core/ui/ui_menus.c
++msgctxt "MORSE_SOURCE_ENVELOPE"
++msgid "RF envelope"
++msgstr "Envolvente RF"
++
++#: core/ui/ui_menus.c
++msgctxt "MORSE_SOURCE_AUDIO"
++msgid "FM audio"
++msgstr "Audio FM"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MORSE_TOOL_PLAY_FAILED"
+ msgid "Couldn't play Morse message"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index 5b8c97b..8db05c2 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -4242,6 +4242,11 @@ msgctxt "MORSE_TOOL_ENVELOPE"
+ msgid "RSSI envelope RX"
+ msgstr "RX par enveloppe RSSI"
+ 
++#: core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_AUDIO"
++msgid "FM audio RX"
++msgstr "Audio FM en réception"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MORSE_TOOL_RX"
+ msgid "Decode Morse"
+@@ -4252,6 +4257,11 @@ msgctxt "MORSE_TOOL_TEXT"
+ msgid "Decoded text"
+ msgstr "Texte reçu"
+ 
++#: core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_SOURCE"
++msgid "RX source"
++msgstr "Source RX"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MORSE_TOOL_SPEED"
+ msgid "Speed"
+@@ -4307,6 +4317,16 @@ msgctxt "MORSE_TOOL_SEND_MSG"
+ msgid "Send message (FM)"
+ msgstr "Émettre message"
+ 
++#: core/ui/ui_menus.c
++msgctxt "MORSE_SOURCE_ENVELOPE"
++msgid "RF envelope"
++msgstr "Enveloppe RF"
++
++#: core/ui/ui_menus.c
++msgctxt "MORSE_SOURCE_AUDIO"
++msgid "FM audio"
++msgstr "Audio FM"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MORSE_TOOL_PLAY_FAILED"
+ msgid "Couldn't play Morse message"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index ad2d4d5..2d15b04 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -4242,6 +4242,11 @@ msgctxt "MORSE_TOOL_ENVELOPE"
+ msgid "RSSI envelope RX"
+ msgstr "RX con inviluppo RSSI"
+ 
++#: core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_AUDIO"
++msgid "FM audio RX"
++msgstr "RX audio FM"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MORSE_TOOL_RX"
+ msgid "Decode Morse"
+@@ -4252,6 +4257,11 @@ msgctxt "MORSE_TOOL_TEXT"
+ msgid "Decoded text"
+ msgstr "Testo ricevuto"
+ 
++#: core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_SOURCE"
++msgid "RX source"
++msgstr "Sorgente RX"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MORSE_TOOL_SPEED"
+ msgid "Speed"
+@@ -4307,6 +4317,16 @@ msgctxt "MORSE_TOOL_SEND_MSG"
+ msgid "Send message (FM)"
+ msgstr "Invia messaggio"
+ 
++#: core/ui/ui_menus.c
++msgctxt "MORSE_SOURCE_ENVELOPE"
++msgid "RF envelope"
++msgstr "Inviluppo RF"
++
++#: core/ui/ui_menus.c
++msgctxt "MORSE_SOURCE_AUDIO"
++msgid "FM audio"
++msgstr "Audio FM"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MORSE_TOOL_PLAY_FAILED"
+ msgid "Couldn't play Morse message"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index 69aceb7..3a2bc48 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -4244,6 +4244,11 @@ msgctxt "MORSE_TOOL_ENVELOPE"
+ msgid "RSSI envelope RX"
+ msgstr "RSSI 信号检测"
+ 
++#: core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_AUDIO"
++msgid "FM audio RX"
++msgstr "FM 音频接收"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MORSE_TOOL_RX"
+ msgid "Decode Morse"
+@@ -4254,6 +4259,11 @@ msgctxt "MORSE_TOOL_TEXT"
+ msgid "Decoded text"
+ msgstr "接收文本"
+ 
++#: core/ui/ui_menus.c
++msgctxt "MORSE_TOOL_SOURCE"
++msgid "RX source"
++msgstr "接收源"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MORSE_TOOL_SPEED"
+ msgid "Speed"
+@@ -4309,6 +4319,16 @@ msgctxt "MORSE_TOOL_SEND_MSG"
+ msgid "Send message (FM)"
+ msgstr "发送消息"
+ 
++#: core/ui/ui_menus.c
++msgctxt "MORSE_SOURCE_ENVELOPE"
++msgid "RF envelope"
++msgstr "RF 包络"
++
++#: core/ui/ui_menus.c
++msgctxt "MORSE_SOURCE_AUDIO"
++msgid "FM audio"
++msgstr "FM 音频"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MORSE_TOOL_PLAY_FAILED"
+ msgid "Couldn't play Morse message"
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index 57828d9..f5e6179 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8671,7 +8671,7 @@ static const ui_scr_def_t monitor_scan_screen = {
+ #endif
+ 
+ #if CONFIG_CW
+-enum { MORSE_RX, MORSE_TEXT, MORSE_SPEED, MORSE_PITCH, MORSE_KEY, MORSE_CQ, MORSE_CALL, MORSE_73,
++enum { MORSE_RX, MORSE_TEXT, MORSE_SOURCE, MORSE_SPEED, MORSE_PITCH, MORSE_KEY, MORSE_CQ, MORSE_CALL, MORSE_73,
+ #if CONFIG_CHANNEL_EDIT
+        MORSE_CUSTOM,
+ #endif
+@@ -8683,6 +8683,8 @@ enum { MORSE_RX, MORSE_TEXT, MORSE_SPEED, MORSE_PITCH, MORSE_KEY, MORSE_CQ, MORS
+ static uint8_t morse_speed = 15;
+ static uint16_t morse_pitch = 650;
+ static uint8_t morse_edit = 0;
++static bool morse_rf_envelope;
++static bool morse_source_saved;
+ 
+ static uint16_t morse_count(void) { return MORSE_COUNT; }
+ 
+@@ -8694,6 +8696,7 @@ static void morse_enter(void)
+ 		morse_speed = v->cw.wpm;
+ 	if (v->cw.pitch_hz >= 400 && v->cw.pitch_hz <= 1000)
+ 		morse_pitch = v->cw.pitch_hz;
++	morse_rf_envelope = v->cw.rf_envelope;
+ }
+ 
+ static const char *morse_body(void)
+@@ -8714,7 +8717,8 @@ static const char *morse_body(void)
+ 		return TR(MORSE_TOOL_KEY_HINT, "Hold Monitor for local tone");
+ 	if (ui_view()->cw.preview)
+ 		return TR(MORSE_TOOL_LOCAL, "Local playback only");
+-	return TR(MORSE_TOOL_ENVELOPE, "RSSI envelope RX");
++	return (v->cw.active ? v->cw.rf_envelope : morse_rf_envelope) ?
++		TR(MORSE_TOOL_ENVELOPE, "RSSI envelope RX") : TR(MORSE_TOOL_AUDIO, "FM audio RX");
+ }
+ 
+ static void morse_item(uint16_t i, ui_item_t *it)
+@@ -8722,6 +8726,7 @@ static void morse_item(uint16_t i, ui_item_t *it)
+ 	static const tr_id_t labels[] = {
+ 		TRN(MORSE_TOOL_RX, "Decode Morse"),
+ 		TRN(MORSE_TOOL_TEXT, "Decoded text"),
++		TRN(MORSE_TOOL_SOURCE, "RX source"),
+ 		TRN(MORSE_TOOL_SPEED, "Speed"),
+ 		TRN(MORSE_TOOL_PITCH, "Sidetone"),
+ 		TRN(MORSE_TOOL_KEY, "Practice key"),
+@@ -8749,6 +8754,9 @@ static void morse_item(uint16_t i, ui_item_t *it)
+ 		sb_str(&b, ui_view()->cw.text);
+ 		it->flags |= UI_ITEM_DIM;
+ 		break;
++	case MORSE_SOURCE:
++		sb_str(&b, morse_rf_envelope ? TR(MORSE_SOURCE_ENVELOPE, "RF envelope") : TR(MORSE_SOURCE_AUDIO, "FM audio"));
++		break;
+ 	case MORSE_SPEED:
+ 		sb_u32(&b, morse_speed, 1);
+ 		sb_str(&b, " WPM");
+@@ -8764,7 +8772,7 @@ static void morse_item(uint16_t i, ui_item_t *it)
+ 		break;
+ 	default: break;
+ 	}
+-	if (morse_edit == i && (i == MORSE_SPEED || i == MORSE_PITCH))
++	if (morse_edit == i && (i == MORSE_SOURCE || i == MORSE_SPEED || i == MORSE_PITCH))
+ 		it->flags |= UI_ITEM_EDIT;
+ }
+ 
+@@ -8791,7 +8799,12 @@ static void morse_select(uint16_t i, bool hold)
+ 	(void)hold;
+ 	switch (i) {
+ 	case MORSE_RX:
+-		radio_req_cw(ui_view()->cw.active ? CW_RX_STOP : CW_RX_START, morse_speed, morse_pitch);
++		radio_req_cw(ui_view()->cw.active ? CW_RX_STOP :
++			(morse_rf_envelope ? CW_RX_RF_START : CW_RX_START), morse_speed, morse_pitch);
++		break;
++	case MORSE_SOURCE:
++		morse_source_saved = morse_rf_envelope;
++		morse_edit = (uint8_t)i;
+ 		break;
+ 	case MORSE_SPEED:
+ 	case MORSE_PITCH: morse_edit = (uint8_t)i; break;
+@@ -8818,11 +8831,17 @@ static bool morse_key(const input_event_t *ev)
+ 	if (morse_edit == 0)
+ 		return false;
+ 	if (ev->gesture == GESTURE_PRESS && ev->action == ACT_BACK) {
++		bool source = morse_edit == MORSE_SOURCE ? morse_source_saved : morse_rf_envelope;
+ 		morse_enter();
++		morse_rf_envelope = source;
+ 		return true;
+ 	}
+ 	if (ev->gesture == GESTURE_PRESS && ev->action == ACT_SELECT) {
+-		radio_req_cw(CW_CONFIG, morse_speed, morse_pitch);
++		if (morse_edit == MORSE_SOURCE) {
++			if (ui_view()->cw.active && morse_rf_envelope != ui_view()->cw.rf_envelope)
++				radio_req_cw(morse_rf_envelope ? CW_RX_RF_START : CW_RX_START, morse_speed, morse_pitch);
++		} else
++			radio_req_cw(CW_CONFIG, morse_speed, morse_pitch);
+ 		morse_edit = 0;
+ 		return true;
+ 	}
+@@ -8832,7 +8851,10 @@ static bool morse_key(const input_event_t *ev)
+ 		ev->action == ACT_ENC_STEP ? ev->value : 0;
+ 	if (dir == 0)
+ 		return false;
+-	if (morse_edit == MORSE_SPEED) {
++	if (morse_edit == MORSE_SOURCE) {
++		if (dir % 2 != 0)
++			morse_rf_envelope = !morse_rf_envelope;
++	} else if (morse_edit == MORSE_SPEED) {
+ 		int speed = morse_speed + dir;
+ 		morse_speed = (uint8_t)(speed < 5 ? 5 : speed > 40 ? 40 : speed);
+ 	} else {
+diff --git a/docs/spec/radio-features.md b/docs/spec/radio-features.md
+index 91194f6..111ba0b 100644
+--- a/docs/spec/radio-features.md
++++ b/docs/spec/radio-features.md
+@@ -150,6 +150,25 @@ visits to each channel. The tool is reachable from Tools, the quick-menu Signals
+ search by Frequency Scan, monitor, nearby or sweep. Morse has its own Tools, Signals and T9 entries when enabled.
+ Both modules remain independently removable at build time; board defaults determine their normal inclusion.
+ 
++### Morse receive (CONFIG_CW)
++
++**Tools > Morse** has two explicit receive sources. **FM audio** is the default and decodes keyed tones on a
++continuous FM carrier. It uses the board's demodulated receive-audio input; it does not listen to the microphone.
++**RF envelope** retains the keyed-carrier reader: fresh RSSI samples pass through a threshold and hysteresis before
++the same Morse timing decoder. The receiver must be on an ordinary narrow or wide FM channel for either source.
++Neither path provides an SSB demodulator or BFO.
++
++The audio path uses bounded integer processing and derives mark and space durations from the sample stream, so a
++batch read does not give all its samples the task's timestamp. Its receive buffer is exclusively owned while
++decoding; other consumers of that input are suspended until it is released. A board without the required receive
++audio path refuses **FM audio** instead of silently switching to an RF-envelope interpretation.
++
++**Speed** is a fixed value from 5 to 40 WPM and must match the sender; the decoder does not estimate it. Changing
++**RX source** while decoding restarts reception and clears the old text. Canceling a source edit keeps the running
++source and text. Stop preserves the received text, releases audio capture and allows the normal receive services
++and battery saving to resume. Leaving the tool or pressing PTT cancels reception; the first PTT press does not
++transmit. Local practice and explicit FM Morse transmission use their existing speaker and transmitter paths.
++
+ ### 2.1 Dual watch
+ 
+ On a radio with one receiver, dual watch alternates it between two channels with the scan's timing (a pseudo dual
+diff --git a/docs/user/12-scan.md b/docs/user/12-scan.md
+index fa0c3c8..0e846d6 100644
+--- a/docs/user/12-scan.md
++++ b/docs/user/12-scan.md
+@@ -259,6 +259,23 @@ the RSSI threshold if weak signals cause unwanted stops. A higher threshold can
+ Use **Continue** to resume, **Skip frequency** to ignore a result, and **Save RX Only** to retain a useful channel.
+ 
+ Frequency Scan and **Tools > Morse** are also in **Quick > Signals**. The home screen's T9 search recognizes
+-Frequency Scan, monitor, nearby, sweep, Morse, CW and practice when those tools are built in. Morse provides local
+-speaker practice, decoding of keyed RF envelopes and explicit FM tone transmission where the radio supports it.
+-A steady FM carrier carrying Morse audio needs an audio decoder; the envelope decoder does not decode that tone.
++Frequency Scan, monitor, nearby, sweep, Morse, CW and practice when those tools are built in.
++
++### Receive Morse
++
++1. Select the receiving frequency on an FM channel or VFO, with narrow or wide FM bandwidth.
++2. Open **Tools > Morse** and leave **RX source** at **FM audio** to decode Morse tones from another FM radio or
++   a repeater identification. Use **RF envelope** only when the transmitter keys the carrier itself on and off.
++3. Set **Speed** to the sender's speed in words per minute (WPM), between 5 and 40. The speed is fixed; it is not
++   detected automatically. For example, set 20 WPM when the other station sends at 20 WPM.
++4. Turn **Decode Morse** on before the message begins and read **Decoded text**. Changing **RX source** while
++   decoding starts a new reading and clears the previous text. Back cancels an unconfirmed source change.
++
++**FM audio** uses received audio and does not depend on the carrier disappearing between dots and dashes.
++It requires the radio's receive-audio capture path. **RF envelope** detects changes in RF strength; a continuous
++FM carrier carrying Morse tones cannot be decoded with that source. Neither source adds SSB or a CW beat-frequency
++oscillator. See the [feature matrix](../feature-matrix.md) for board capabilities.
++
++Turning decoding off preserves the received text. Leaving the page stops decoding, and the first PTT press stops
++it without transmitting. **Play** and **Practice key** use the local speaker. The explicit **Send ... (FM)** actions
++transmit Morse tones only where the channel and radio permit transmission.
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index 49041d4..272dd53 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -1846,6 +1846,9 @@ void radio_req_cw(uint8_t command, uint8_t wpm, uint16_t pitch)
+ 	view.cw.pitch_hz = pitch;
+ 	switch (command) {
+ 	case CW_RX_START:
++	case CW_RX_RF_START:
++		view.cw.rf_envelope = command == CW_RX_RF_START;
++		view.cw.text[0] = '\0';
+ 		view.cw.refused = view.ch.mode != RADIO_MODE_FM || (view.ch.bw != RADIO_BW_12K5 && view.ch.bw != RADIO_BW_25K);
+ 		view.cw.active = !view.cw.refused;
+ 		break;
+diff --git a/tests/host/uiSignalToolsTest.c b/tests/host/uiSignalToolsTest.c
+index ccc60be..0dcef43 100644
+--- a/tests/host/uiSignalToolsTest.c
++++ b/tests/host/uiSignalToolsTest.c
+@@ -164,6 +164,58 @@ static void monitor_test(const sim_geom_t *screen)
+ 	CHECK(sim_view()->ch.rx_hz != saved.rx_hz && previous != saved.rx_hz);
+ }
+ 
++static void morse_value(uint16_t row, const char *expected)
++{
++	ui_item_t item = {0};
++	ui_scr[SCR_MORSE]->item(row, &item);
++	if (strcmp(item.value, expected) != 0) {
++		fprintf(stderr, "Morse row %u: expected '%s', got '%s'\n", row, expected, item.value);
++		++failures;
++	}
++}
++
++static void morse_source_test(const sim_geom_t *screen)
++{
++	const ui_scr_def_t *morse = ui_scr[SCR_MORSE];
++	sim_reset(screen, SIM_MAP_K);
++	if (!run("vfokey dlmode:fm quick 8 ctx down ok expect:screen=morse"))
++		return;
++	ui_item_t item = {0};
++	morse->item(2, &item);
++	CHECK(strcmp(item.label, "RX source") == 0);
++	morse_value(2, "FM audio");
++	CHECK(strcmp(morse->body(), "FM audio RX") == 0);
++	CHECK(run("ok cwdecoded:CQ"));
++	CHECK(sim_view()->cw.active && !sim_view()->cw.rf_envelope);
++
++	// Editing is local until accepted; Back preserves the running decoder and its text.
++	morse->select(2, false);
++	CHECK(run("up"));
++	morse_value(2, "RF envelope");
++	CHECK(!sim_view()->cw.rf_envelope && strcmp(sim_view()->cw.text, "CQ") == 0);
++	CHECK(run("back"));
++	morse_value(2, "FM audio");
++	CHECK(sim_view()->cw.active && !sim_view()->cw.rf_envelope);
++
++	// An accepted change restarts on the selected source and clears the previous decode.
++	morse->select(2, false);
++	CHECK(run("down ok"));
++	morse_value(2, "RF envelope");
++	CHECK(sim_view()->cw.active && sim_view()->cw.rf_envelope && !sim_view()->cw.text[0]);
++	CHECK(strcmp(morse->body(), "RSSI envelope RX") == 0);
++	CHECK(run("cwdecoded:73"));
++	morse->select(0, false);
++	CHECK(!sim_view()->cw.active && sim_view()->cw.rf_envelope);
++	morse->select(2, false);
++	CHECK(run("up ok"));
++	morse_value(2, "FM audio");
++	CHECK(!sim_view()->cw.active && strcmp(sim_view()->cw.text, "73") == 0);
++	morse->select(0, false);
++	CHECK(sim_view()->cw.active && !sim_view()->cw.rf_envelope && !sim_view()->cw.text[0]);
++	CHECK(run("long:back expect:screen=home"));
++	CHECK(!sim_view()->cw.active && sim_rec.tx_count == 0);
++}
++
+ static void morse_test(const sim_geom_t *screen)
+ {
+ 	sim_reset(screen, SIM_MAP_K);
+@@ -171,7 +223,7 @@ static void morse_test(const sim_geom_t *screen)
+ 		return;
+ 	CHECK(run("ok cwdecoded:CQ wait:200"));
+ 	CHECK(sim_view()->cw.active);
+-	CHECK(run("down down ok up ok down ok up ok"));
++	CHECK(run("down down down ok up ok down ok up ok"));
+ 	CHECK(sim_view()->cw.wpm == 16 && sim_view()->cw.pitch_hz == 675);
+ 	CHECK(run("down ok mon"));
+ 	CHECK(sim_view()->cw.key_armed && !sim_view()->cw.preview && sim_rec.tx_count == 0);
+@@ -213,6 +265,7 @@ int main(void)
+ 	monitor_rx_bands_test(screen);
+ 	monitor_analog_test(screen);
+ 	monitor_test(screen);
++	morse_source_test(screen);
+ 	morse_test(screen);
+ 	if (failures)
+ 		return 1;

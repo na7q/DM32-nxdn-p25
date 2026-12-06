@@ -9,7 +9,7 @@ Unete a mi grupo de telegram <https://t.me/+fGNVb8mR-eliYmMx>
 Firmware abierto para el **Baofeng DM-32UV** con **DMR, P25, NXDN48, NXDN96, M17, YSF y D-STAR**.
 El VFO recibe **FM comercial** por encima de 88 MHz y por debajo de 108 MHz. Para escuchar **105.7 MHz**,
 teclea **1 0 5 7** y pulsa **OK**. Funciona con **RX past bands** desactivado. A 108 MHz comienza la recepción AM.
-De **66 a 88 MHz** inclusive se puede recibir FM analógica con ancho de 12.5 o 25 kHz en VFO y canales guardados. Su sensibilidad requiere pruebas en el DM-32UV. Desde el 17 de noviembre de 2026 se compila sobre
+De **65 a 88 MHz** inclusive se puede recibir FM analógica con ancho de 12.5 o 25 kHz en VFO y canales guardados. Su sensibilidad requiere pruebas en el DM-32UV. Desde el 17 de noviembre de 2026 se compila sobre
 [RadioFoundry](https://github.com/RadioFoundry/RadioFoundry) actual (commit `e89121e9`), que ya trae P25 y NXDN, más
 los cambios de esta rama en [`integration/current/base.patch`](integration/current/base.patch). Deriva de
 [Open25-DM32](https://github.com/tylerwatt12/Open25-DM32) (tylerwatt12). La mantiene **lyra XE1POC**.
@@ -138,21 +138,48 @@ incluso con el squelch cerrado. **Arriba/Abajo** cambia la ventana entre 2, 5, 1
 **OK** alterna entre escala fija (−150 a −30 dBm) y automática. La escala fija conserva la referencia
 al girar una antena direccional. Los huecos indican que faltó una lectura del receptor.
 
-## Monitor Scan y Morse experimental
+## Frequency Scan y Morse incluidos
 
-Monitor Scan recorre una cuadrícula VHF/UHF, usa el RSSI para decidir
+El escaneo VFO recorre todas las bandas RX activas. Con **RX past bands**
+en **On** y sin límites guardados, la tabla del DM-32UV cubre **16–1120 MHz**.
+El ajuste viene activado por defecto; se conserva una elección explícita de
+**Off** al actualizar. Mantén **OK** sobre **Scan low** o **Scan high** para
+borrar un límite anterior. El barrido conserva el modo seleccionado al salir
+de AM o FM comercial. La sensibilidad y el enganche por encima de 740 MHz
+siguen pendientes de medición física; el rango ampliado es experimental.
+
+**Frequency Scan / Escaneo cercano** ofrece **Band → All RX bands**, usa el RSSI para decidir
 cuándo probar los decodificadores y mantiene la radio en solo recepción.
 Puedes detenerte en un resultado, escucharlo y guardar la frecuencia
 como canal RX Only. Desde el VFO, abre el menú rápido y pulsa **#** para
 abrir **Señales → Escaneo cercano**. Selecciona **Digital** para buscar DMR,
 NXDN, YSF y los demás modos digitales habilitados en la compilación.
 
-La herramienta Morse decodifica pulsos de la envolvente RF y permite
-practicar en el altavoz con texto, CQ, el indicativo y 73. En **Custom
-Modes** del flasher puedes habilitar Monitor Scan, Morse o ambos con los
-modos digitales de Full, Multimode o DMR + FM. Los tres perfiles estándar
-arrancan con ambas opciones apagadas. Las pruebas en placa siguen pendientes.
-Consulta [configuración, validación y límites de RF](docs/monitor-scan-cw.md).
+La herramienta Morse decodifica tonos sobre una portadora FM continua con
+**RX source → FM audio** (**Entrada RX → Audio FM**), la fuente predeterminada.
+Acepta tonos de **400 a 1000 Hz**; ajusta **Speed** (**Velocidad**) al transmisor,
+entre **5 y 40 WPM**. La velocidad no se detecta automáticamente. Elige
+**RF envelope** (**Envolvente RF**) para una portadora que se encienda y apague
+con los puntos y rayas. También permite practicar en el altavoz con texto,
+CQ, el indicativo y 73, además del envío explícito de tonos Morse por FM.
+**Full, Multimode y DMR + FM incluyen ambas
+herramientas**, accesibles desde **Herramientas** y **Rápido → Señales**.
+También aparecen al buscarlas por nombre en la pantalla de inicio.
+Los perfiles de combinación de modos digitales incluyen ambas; Custom Modes
+conserva los controles para omitir cada una. Las pruebas en placa siguen pendientes.
+
+Frequency Scan busca por pasos y por intensidad RSSI, mantiene una señal
+para escucharla y permite guardarla. La frecuencia mostrada es la sintonía
+del receptor: no es un contador instantáneo de banda ancha ni un medidor de
+distancia. Una banda estrecha reduce el tiempo para volver a cada frecuencia.
+La fuente de audio y la de envolvente se seleccionan de forma explícita.
+La corrección no se ha probado en un DM-32UV físico. Consulta el
+[procedimiento para recibir Morse](docs/cw-envelope.md) y la
+[configuración, validación y límites de RF](docs/monitor-scan-cw.md).
+
+Menús generados por el simulador del firmware:
+
+![Frequency Scan](docs/ui/frequency-scan.png) ![Morse](docs/ui/morse.png)
 
 ## Estado (24 de noviembre de 2026)
 

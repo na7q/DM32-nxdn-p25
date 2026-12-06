@@ -1,0 +1,489 @@
+--- a/hal/hal_afsk.h
++++ b/hal/hal_afsk.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // Audio frequency shift keying for APRS (docs/spec/aprs.md 5): the board sends a prepared tone sequence through its
+ // FM transmitter, and, where it can sample received FM audio, hands that audio to the core's demodulator.
+ //
+@@ -36,6 +37,9 @@
+ 	// Up to max samples received since the last call; 0 when none
+ 	uint16_t (*rx_read)(int16_t *buf, uint16_t max);
+ 	void (*rx_stop)(void);
++	// Optional loss notification. True discards queued PCM and acknowledges a discontinuity; the consumer must
++	// reset partial symbols before reading again. Check before and after each read to catch an interrupt overrun.
++	bool (*rx_discontinuity)(void);
+ } hal_afsk_t;
+ 
+ #endif
+--- a/platform/hrc7000/hrc_afsk.c
++++ b/platform/hrc7000/hrc_afsk.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // HR_C7000 APRS AFSK (hrc_afsk.h, hal_afsk.h, docs/spec/aprs.md 5).
+ //
+ // Transmit: the tones as 8 kHz PCM (afsk_mod, phase continuous) through the prompt FIFO, which feeds the FM modulator
+@@ -12,19 +13,29 @@
+ // Receive: the HR_C7000 copies its demodulated FM audio to the CPU (fm_rx_audio.c); the board's listen hook keeps the
+ // receiver's audio on the HR_C7000's input. Needs the DMR glue's system interrupt (CONFIG_DMR).
+ #include "config.h"
+-#if CONFIG_APRS_AFSK
++#if CONFIG_APRS_AFSK || CONFIG_CW
+ #include "hrc_afsk.h"
+ #include "platform.h"
+ #include "audio_pcm.h"
+ #include "prompt_fifo.h"
+ #include "fm_rx_audio.h"
++#if CONFIG_APRS_AFSK
+ #include "aprs/afsk.h"
+-
++#endif
++
++static hrc7000_t *modem;
++static const hrc_afsk_board_t *hooks;
++
++void hrc_afsk_attach(hrc7000_t *m, const hrc_afsk_board_t *b)
++{
++	modem = m;
++	hooks = b;
++}
++
++#if CONFIG_APRS_AFSK
+ #define TICK_US		2000u	// FIFO top-up period: 16 samples' time, half a chunk
+ #define DRAIN_TICKS	8u	// after the last chunk: 16 ms for what the FIFO still holds
+ 
+-static hrc7000_t *modem;
+-static const hrc_afsk_board_t *hooks;
+ static afsk_mod_t mod;
+ static const uint8_t *tones;
+ static uint16_t nbits;
+@@ -95,12 +106,6 @@
+ 	}
+ }
+ 
+-void hrc_afsk_attach(hrc7000_t *m, const hrc_afsk_board_t *b)
+-{
+-	modem = m;
+-	hooks = b;
+-}
+-
+ // The FIFO to the modulator: speaker PCM held off it first, so no beep chunk lands between the tones
+ static bool route(bool on)
+ {
+@@ -193,9 +198,16 @@
+ }
+ #endif
+ 
+-#if CONFIG_APRS_RX && CONFIG_DMR
++#endif
++
++#if (CONFIG_APRS_RX || CONFIG_CW) && CONFIG_DMR
++static bool receiving;
++
+ static bool rx_start(void)
+ {
++	if (modem == NULL || hooks == NULL || receiving) {
++		return false;
++	}
+ 	if (hooks->listen != NULL) {
+ 		hooks->listen(true);
+ 	}
+@@ -205,12 +217,16 @@
+ 		}
+ 		return false;
+ 	}
++	receiving = true;
+ 	return true;
+ }
+ 
+ static void rx_stop(void)
+ {
++	if (!receiving)
++		return;
+ 	hrc_fm_rx_stop();
++	receiving = false;
+ 	if (hooks->listen != NULL) {
+ 		hooks->listen(false);
+ 	}
+@@ -218,14 +234,17 @@
+ #endif
+ 
+ const hal_afsk_t hrc_afsk = {
++#if CONFIG_APRS_AFSK
+ 	.tx_start = tx_start,
+ 	.tx_busy = tx_busy,
+ 	.tx_stop = tx_stop,
+-#if CONFIG_APRS_RX && CONFIG_DMR
++#endif
++#if (CONFIG_APRS_RX || CONFIG_CW) && CONFIG_DMR
+ 	.rx_rate_hz = HRC7000_FM_RX_RATE,
+ 	.rx_start = rx_start,
+ 	.rx_read = hrc_fm_rx_read,
+ 	.rx_stop = rx_stop,
++	.rx_discontinuity = hrc_fm_rx_discontinuity,
+ #endif
+ };
+ #endif
+--- a/platform/hrc7000/hrc_afsk.h
++++ b/platform/hrc7000/hrc_afsk.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // HR_C7000 APRS AFSK for the boards (hrc_afsk.c, hal_afsk.h, docs/spec/aprs.md 5): transmit through the modem's prompt
+ // FIFO, receive from its FM receive audio (fm_rx_audio.h). The board supplies the audio routing.
+ #ifndef HRC_AFSK_H
+@@ -21,13 +22,14 @@
+ 	int16_t amp_per_level;
+ } hrc_afsk_board_t;
+ 
+-#if CONFIG_APRS_AFSK
++#if CONFIG_APRS_AFSK || CONFIG_CW
+ // Once, from the radio init, after the modem is attached
+ void hrc_afsk_attach(hrc7000_t *modem, const hrc_afsk_board_t *board);
+ 
+-// Receive works only with CONFIG_APRS_RX and the DMR glue's system interrupt (CONFIG_DMR); otherwise rx_start is NULL
++// Receive works with CONFIG_APRS_RX or CONFIG_CW and the DMR glue's system interrupt (CONFIG_DMR).
++// Without AFSK transmit, the receive-only HAL leaves all tx_* methods NULL.
+ extern const hal_afsk_t hrc_afsk;
+-#if CONFIG_DTMF
++#if CONFIG_APRS_AFSK && CONFIG_DTMF
+ // Stream a DTMF pair on the FM prompt path until stopped. Shares the FIFO and timer with APRS/MDC.
+ bool hrc_afsk_dtmf_start(uint16_t low_hz, uint16_t high_hz, bool wide);
+ void hrc_afsk_dtmf_stop(void);
+--- a/platform/hrc7000/fm_rx_audio.c
++++ b/platform/hrc7000/fm_rx_audio.c
+@@ -1,12 +1,13 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // HR_C7000 FM receive audio (fm_rx_audio.h, modem-hrc7000.md 8.5). In FM the modem writes its demodulated audio into
+ // two 256-sample halves of its RX RAM in turn and raises system interrupt bit 14 as each fills (every 32 ms). The DMR
+ // glue owns that interrupt and calls half_ready for the bit; it copies the half into the ring. The radio task polls
+ // every 25 ms, so the ring holds four halves (128 ms) for a late poll. The ring comes from the RTOS heap only while
+-// APRS listens: static RAM is short on these radios.
++// a receive-audio consumer listens: static RAM is short on these radios.
+ #include "config.h"
+-#if CONFIG_APRS_RX
++#if CONFIG_APRS_RX || CONFIG_CW
+ #include "fm_rx_audio.h"
+ #include "dmr_glue.h"
+ #include "platform.h"
+@@ -19,6 +20,7 @@
+ static int16_t *ring;
+ static volatile uint16_t head, tail;	// free running, in samples: the interrupt moves head, the task tail
+ static volatile uint32_t halves, dropped;
++static uint32_t acknowledged_drops;
+ 
+ static HRC_RAMFUNC void half_ready(void)
+ {
+@@ -29,6 +31,8 @@
+ 	if (hrc7000_fm_rx_audio(modem, &ring[head & (RING - 1u)]) != 0) {
+ 		head = (uint16_t)(head + HRC7000_FM_RX_SAMPLES);
+ 		halves++;
++	} else {
++		dropped++;	// an invalid hardware half is a gap too; do not join the samples across it
+ 	}
+ }
+ 
+@@ -47,6 +51,7 @@
+ 		return false;
+ 	}
+ 	head = tail = 0;
++	acknowledged_drops = dropped;
+ 	if (!hrc_dmr_fm_rx_hook(half_ready)) {
+ 		vPortFree(ring);
+ 		ring = NULL;
+@@ -84,6 +89,20 @@
+ 	return n;
+ }
+ 
++bool hrc_fm_rx_discontinuity(void)
++{
++	uint32_t s = hrc_irq_save();
++	bool lost = ring != NULL && dropped != acknowledged_drops;
++	if (lost) {
++		// A lost half can sit between queued audio and the next IRQ. Flush all queued samples so the caller
++		// starts on one contiguous stream, even when it noticed the overrun after draining an earlier chunk.
++		tail = head;
++		acknowledged_drops = dropped;
++	}
++	hrc_irq_restore(s);
++	return lost;
++}
++
+ void hrc_fm_rx_stats(uint32_t *h, uint32_t *d)
+ {
+ 	*h = halves;
+--- a/platform/hrc7000/fm_rx_audio.h
++++ b/platform/hrc7000/fm_rx_audio.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // HR_C7000 FM receive audio for the APRS demodulator (fm_rx_audio.c): the modem's own copy of its demodulated FM
+ // audio, 8 kHz, into a ring the radio task drains (hal_afsk.h receive side, modem-hrc7000.md 8.5)
+ #ifndef HRC_FM_RX_AUDIO_H
+@@ -10,7 +11,7 @@
+ #include "config.h"
+ #include "modem/hrc7000/hrc7000.h"
+ 
+-#if CONFIG_APRS_RX
++#if CONFIG_APRS_RX || CONFIG_CW
+ // Once, from the radio init, after the modem is attached
+ void hrc_fm_rx_attach(hrc7000_t *modem);
+ // Start and stop (task level). Start takes the ring from the RTOS heap and fails without it, or without the DMR
+@@ -19,6 +20,8 @@
+ void hrc_fm_rx_stop(void);
+ // Up to max samples since the last call (hal_afsk_t rx_read)
+ uint16_t hrc_fm_rx_read(int16_t *buf, uint16_t max);
++// Report and acknowledge PCM loss, flushing the queue before a timing decoder resumes.
++bool hrc_fm_rx_discontinuity(void);
+ // Halves taken and halves dropped because the ring was full
+ void hrc_fm_rx_stats(uint32_t *halves, uint32_t *dropped);
+ #else
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // DM-32UV radio: FD6818 RF transceiver (bit-banged), the HR_C7000 baseband for FM and DMR, LNA / PA selects and the
+ // PA drive on DAC channel B (docs/spec/hardware-dm32.md 3.8, 8, 9, 11.3; modem-hrc7000.md 4, 5.1, 8).
+ //
+@@ -366,12 +367,17 @@
+ 
+ #if CONFIG_APRS_AFSK
+ static bool afsk_tx_route(bool on);
++#endif
++#if CONFIG_APRS_AFSK || CONFIG_CW
+ static void aprs_listen_route(bool on);
+ 
+ // PCM amplitude with the microphone off the analog FM path (RadioFoundry #875). A level of 50 gives
+ // PCM amplitude 450, about 3.2 kHz peak with Bell 202 tones at 25 kHz channel width.
+ static const hrc_afsk_board_t afsk_board = {
+-	.tx_route = afsk_tx_route, .listen = aprs_listen_route, .amp_per_level = 9,
++	.listen = aprs_listen_route,
++#if CONFIG_APRS_AFSK
++	.tx_route = afsk_tx_route, .amp_per_level = 9,
++#endif
+ };
+ #endif
+ 
+@@ -420,7 +426,7 @@
+ 	hrc_dmr_board_init(&modem, &dmr_board);
+ 	hrc_audio_pcm_attach(&modem, dm32_speaker_pcm);
+ 	hrc_fm_rx_attach(&modem);
+-#if CONFIG_APRS_AFSK
++#if CONFIG_APRS_AFSK || CONFIG_CW
+ 	hrc_afsk_attach(&modem, &afsk_board);
+ #endif
+ }
+@@ -840,8 +846,8 @@
+ 	}
+ }
+ 
+-#if CONFIG_APRS_AFSK
+-// APRS listens (hrc_afsk.c): the FD6818's audio stays on the HR_C7000's input, which also plays it to the speaker
++#if CONFIG_APRS_AFSK || CONFIG_CW
++// A receive-audio consumer listens: the FD6818's audio stays on the HR_C7000's input, also heard by the speaker.
+ static void aprs_listen_route(bool on)
+ {
+ 	aprs_listen = on;
+--- a/boards/dm32/board.c
++++ b/boards/dm32/board.c
+@@ -143,7 +143,7 @@
+ 	.baseband = &hrc_baseband,
+ #endif
+ #endif
+-#if CONFIG_APRS_AFSK
++#if CONFIG_APRS_AFSK || CONFIG_CW
+ 	.afsk = &hrc_afsk,
+ #endif
+ #if CONFIG_HOSTLINK
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -2156,3 +2156,14 @@
+ run-hrc-pcm: hrc7000PcmTest
+ 	./hrc7000PcmTest
+ .PHONY: run-hrc-pcm
++
++TESTS += hrc7000FmRxTest
++hrc7000FmRxTest: hrc7000FmRxTest.c $(ROOT)/platform/hrc7000/fm_rx_audio.c \
++	$(ROOT)/platform/hrc7000/fm_rx_audio.h $(ROOT)/platform/hrc7000/hrc_afsk.c \
++	$(ROOT)/platform/hrc7000/hrc_afsk.h $(ROOT)/hal/hal_afsk.h
++	$(CC) $(CFLAGS) -Werror -I$(ROOT)/hal -Iwatchdog_stub -DCONFIG_APRS=0 -DCONFIG_APRS_AFSK=0 \
++		-DCONFIG_APRS_RX=0 -DCONFIG_CW=1 -DCONFIG_DMR=1 -o $@ $<
++run: run-hrc-fm-rx
++run-hrc-fm-rx: hrc7000FmRxTest
++	./hrc7000FmRxTest
++.PHONY: run-hrc-fm-rx
+--- /dev/null
++++ b/tests/host/hrc7000FmRxTest.c
+@@ -0,0 +1,143 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 lyra XE1POC
++// Exercise the actual FM capture ring and receive HAL without APRS or its transmit backend.
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "config.h"
++#include "modem/hrc7000/hrc7000.h"
++#define PLATFORM_HRC7000_H
++#define HRC_DMR_GLUE_H
++#define HRC_AUDIO_PCM_H
++#define HRC_PROMPT_FIFO_H
++#define HRC_RAMFUNC
++
++static unsigned checks;
++#define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
++static uint32_t regs[0x800 / 4];
++static uint8_t ram[0x1000];
++static hrc7000_t device = { .regs = regs, .buf = ram };
++static void (*rx_irq)(void);
++static bool irq_enabled, listen_on, fail_alloc, fail_hook;
++static unsigned locked, allocations, frees, listen_changes, tx_routes;
++static int16_t heap[1024];
++
++static void *pvPortMalloc(size_t n)
++{
++	CHECK(n == sizeof(heap));
++	if (fail_alloc)
++		return NULL;
++	allocations++;
++	return heap;
++}
++static void vPortFree(void *p)
++{
++	CHECK(p == heap && rx_irq == NULL && !irq_enabled);
++	frees++;
++}
++static uint32_t hrc_irq_save(void) { uint32_t old = locked; locked = 1; return old; }
++static void hrc_irq_restore(uint32_t old) { CHECK(locked == 1); locked = old; }
++static void hrc_barrier(void) { }
++static bool hrc_dmr_fm_rx_hook(void (*f)(void))
++{
++	if (f != NULL && fail_hook)
++		return false;
++	rx_irq = f;
++	return true;
++}
++void hrc7000_fm_rx_audio_irq(hrc7000_t *d, bool on)
++{
++	CHECK(d == &device);
++	irq_enabled = on;
++}
++#define modem capture_modem
++#include "../../platform/hrc7000/fm_rx_audio.c"
++#undef modem
++#include "../../platform/hrc7000/hrc_afsk.c"
++
++static bool tx_route(bool on) { (void)on; tx_routes++; return false; }
++static void listen(bool on) { listen_on = on; listen_changes++; }
++static const hrc_afsk_board_t routing = { .tx_route = tx_route, .listen = listen };
++
++static void receive_half(int16_t value, unsigned which)
++{
++	CHECK(rx_irq != NULL && irq_enabled && locked == 0);
++	regs[C7_FM_ADDR_SW / 4] = which;
++	if (which == 1 || which == 2) {
++		uint8_t *p = &ram[C7_FM_RX_AUDIO + (which - 1) * HRC7000_FM_RX_SAMPLES * 2];
++		for (unsigned i = 0; i < HRC7000_FM_RX_SAMPLES; i++) {
++			uint16_t x = (uint16_t)(value + (int16_t)i);
++			p[i * 2] = (uint8_t)(x >> 8);
++			p[i * 2 + 1] = (uint8_t)x;
++		}
++	}
++	rx_irq();
++}
++
++static void expect_half(int16_t value)
++{
++	int16_t pcm[256];
++	CHECK(hrc_afsk.rx_read(pcm, 80) == 80);
++	for (unsigned i = 0; i < 80; i++) CHECK(pcm[i] == value + (int16_t)i);
++	CHECK(hrc_afsk.rx_read(pcm, 256) == 176);
++	for (unsigned i = 0; i < 176; i++) CHECK(pcm[i] == value + 80 + (int16_t)i);
++	CHECK(hrc_afsk.rx_read(pcm, 256) == 0);
++}
++
++int main(void)
++{
++	CHECK(hrc_afsk.rx_rate_hz == 8000 && hrc_afsk.rx_start != NULL && hrc_afsk.rx_read != NULL);
++	CHECK(hrc_afsk.rx_stop != NULL && hrc_afsk.rx_discontinuity != NULL);
++	CHECK(hrc_afsk.tx_start == NULL && hrc_afsk.tx_busy == NULL && hrc_afsk.tx_stop == NULL);
++	CHECK(!hrc_afsk.rx_start());	// board has not attached the RX route
++	hrc_afsk.rx_stop();
++	CHECK(listen_changes == 0);
++	hrc_fm_rx_attach(&device);
++	hrc_afsk_attach(&device, &routing);
++	fail_alloc = true;
++	CHECK(!hrc_afsk.rx_start() && !listen_on && !irq_enabled && rx_irq == NULL);
++	fail_alloc = false;
++	fail_hook = true;
++	CHECK(!hrc_afsk.rx_start() && !listen_on && !irq_enabled && rx_irq == NULL);
++	fail_hook = false;
++	CHECK(hrc_afsk.rx_start() && listen_on && irq_enabled);
++	CHECK(!hrc_afsk.rx_start() && listen_on && irq_enabled);
++	CHECK(!hrc_afsk.rx_discontinuity());
++	receive_half(-1200, 1);
++	expect_half(-1200);
++	receive_half(2000, 2);
++	expect_half(2000);
++	CHECK(!hrc_afsk.rx_discontinuity());
++	for (unsigned i = 0; i < 5; i++) receive_half(100, 1);
++	CHECK(hrc_afsk.rx_discontinuity());
++	CHECK(!hrc_afsk.rx_discontinuity());
++	int16_t pcm[256];
++	CHECK(hrc_afsk.rx_read(pcm, 256) == 0);	// no pre-gap tail remains
++	receive_half(3000, 2);
++	expect_half(3000);
++	receive_half(1000, 1);
++	receive_half(0, 0);	// invalid hardware half is also a discontinuity
++	CHECK(hrc_afsk.rx_discontinuity() && hrc_afsk.rx_read(pcm, 256) == 0);
++	CHECK(!hrc_afsk.rx_discontinuity());
++	// The free-running indices may wrap: ordered samples and loss notification must survive it.
++	for (unsigned i = 0; i < 260; i++) {
++		receive_half((int16_t)i, (i & 1) + 1);
++		CHECK(hrc_afsk.rx_read(pcm, 256) == 256);
++		CHECK(pcm[0] == (int16_t)i && pcm[255] == (int16_t)(i + 255));
++	}
++	CHECK(!hrc_afsk.rx_discontinuity());
++	hrc_afsk.rx_stop();
++	CHECK(!listen_on && !irq_enabled && rx_irq == NULL);
++	CHECK(hrc_afsk.rx_read(pcm, 256) == 0 && !hrc_afsk.rx_discontinuity());
++	CHECK(hrc_afsk.rx_start() && !hrc_afsk.rx_discontinuity());
++	receive_half(555, 1);
++	expect_half(555);
++	hrc_afsk.rx_stop();
++	unsigned stops = listen_changes;
++	hrc_afsk.rx_stop();
++	CHECK(listen_changes == stops);
++	CHECK(allocations == frees && tx_routes == 0 && listen_changes != 0 && locked == 0);
++	printf("FM receive PCM: %u checks passed (APRS RX=%d, CW=%d)\n", checks, CONFIG_APRS_RX, CONFIG_CW);
++	return 0;
++}
+--- a/docs/spec/modem-hrc7000.md
++++ b/docs/spec/modem-hrc7000.md
+@@ -1032,7 +1032,16 @@
+ Receiver noise reaches full scale (peak 32767) with the reset AF gain (measured).
+ 
+ RadioFoundry reads it in the system interrupt (`platform/hrc7000/fm_rx_audio.c`): the DMR glue owns that interrupt and calls
+-an FM hook for bit 14, in FM too, and the hook copies each half into a 128 ms ring for the APRS demodulator.
++an FM hook for bit 14, in FM too, and the hook copies each half into a 128 ms ring for the receive-audio consumer.
++
++The FM capture path is available with `CONFIG_APRS_RX` or `CONFIG_CW`; Morse reception does not require the APRS
++engine or AFSK transmit backend. The shared `hal_afsk_t` receive methods leave `tx_*` unset in a receive-only build.
++Only one consumer owns the route at a time, and stopping it restores ordinary FM receive audio.
++
++A full ring or invalid hardware half is a PCM discontinuity. The optional `rx_discontinuity` method reports the
++loss and atomically flushes queued samples. A timing decoder checks it before and after a read and drops any partial
++symbol instead of joining samples on opposite sides of the gap. This reports buffering loss; it is not a source of
++wall-clock timestamps for samples.
+ 
+ ---
+ 
