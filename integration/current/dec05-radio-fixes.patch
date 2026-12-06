@@ -1,0 +1,461 @@
+diff --git a/boards/dm32/board.c b/boards/dm32/board.c
+index 8c5dd79..f11f5d2 100644
+--- a/boards/dm32/board.c
++++ b/boards/dm32/board.c
+@@ -124,8 +124,10 @@ const board_t board = {
+ 	.radio = &dm32_radio,
+ 	.power = &dm32_power,
+ 	.flash = &hrc_flash_spi0,
+-#if CONFIG_DIAG
++#if CONFIG_DIAG || (CONFIG_DEBUGLINK && CONFIG_DMR)
+ 	.diag_line = dm32_diag_line,
++#endif
++#if CONFIG_DIAG
+ 	.diag_reset = dm32_diag_reset,
+ #endif
+ #if CONFIG_DMR
+diff --git a/boards/dm32/diag_dm32.c b/boards/dm32/diag_dm32.c
+index 9ce1ebf..d2c7f74 100644
+--- a/boards/dm32/diag_dm32.c
++++ b/boards/dm32/diag_dm32.c
+@@ -8,7 +8,7 @@
+ #include "dmr_rfburst.h"
+ #include "audio_pcm.h"
+ 
+-#if CONFIG_DIAG
++#if CONFIG_DIAG || (CONFIG_DEBUGLINK && CONFIG_DMR)
+ 
+ typedef struct {
+ 	char *p, *end;
+@@ -34,6 +34,7 @@ static void put_u(out_t *o, uint32_t v)
+ 	}
+ }
+ 
++#if CONFIG_DIAG
+ static void put_x(out_t *o, uint32_t v, int digits)
+ {
+ 	for (int i = digits - 1; i >= 0 && o->p < o->end; i--) {
+@@ -41,11 +42,37 @@ static void put_x(out_t *o, uint32_t v, int digits)
+ 	}
+ }
+ 
++#endif
++
+ bool dm32_diag_line(uint8_t i, char *buf, uint8_t len)
+ {
+ 	if (len == 0) {
+ 		return false;
+ 	}
++#if !CONFIG_DIAG
++	// Public builds expose just the modem counters, RF revision, IQ polarity
++	// and noise readings for capture_rx.py, even without the diagnostics menu.
++	if (i < 4) return hrc_dmr_stats_line(i, buf, len);
++	if (i > 5) return false;
++	out_t o = { buf, buf + len - 1 };
++	dm32_radio_diag_t d;
++	dm32_radio_diag(&d);
++	if (i == 4) {
++		put(&o, "iqinv ");
++		put_u(&o, d.rx_iq_inverted);
++		put(&o, " rf ");
++		put(&o, (char[]){d.rf_setup, 0});
++	} else {
++		put(&o, "rssi ");
++		put_u(&o, d.rssi_raw);
++		put(&o, " nz ");
++		put_u(&o, d.noise_raw);
++		put(&o, " fm ");
++		put_u(&o, d.fm_noise);
++	}
++	*o.p = 0;
++	return true;
++#else
+ #if CONFIG_DMR
+ 	// The DMR modem counters first (bring-up), then the board readings
+ 	if (i < HRC_DMR_DIAG_LINES) {
+@@ -237,6 +264,7 @@ bool dm32_diag_line(uint8_t i, char *buf, uint8_t len)
+ 	}
+ 	*o.p = '\0';
+ 	return true;
++#endif
+ }
+ 
+ void dm32_diag_reset(void)
+diff --git a/core/debuglink/debuglink_t3.c b/core/debuglink/debuglink_t3.c
+index e7ddf56..50113b7 100644
+--- a/core/debuglink/debuglink_t3.c
++++ b/core/debuglink/debuglink_t3.c
+@@ -358,6 +358,8 @@ static void t3_roam(const radio_t3_view_t *x, void *ctx)
+ {
+ 	dl_text_t *t = ctx;
+ 	uint32_t now = hal_millis();
++	dl_text(t, "t3.header_cc=%u\nt3.header_hw_ok=%u\nt3.header_syndrome=%u\n",
++		x->header_cc, x->header_hw_ok, x->header_syndrome);
+ 	dl_text(t, "t3.level_dbm=%d\nt3.leave_dbm=%d\nt3.dmrla=%u\nt3.reg_area=0x%04x\nt3.vote_on=%u\nt3.hunt_strict=%u\n",
+ 		x->level_dbm, x->leave_dbm, x->dmrla, x->reg_area, x->vote_on, x->hunt_strict);
+ 	dl_text(t, "t3.votes=%u\nt3.vote_moves=%u\nt3.weak_leaves=%u\nt3.adj_refused=%u\nt3.adjacent=%u\n",
+diff --git a/core/debuglink/debuglink_view_radio.c b/core/debuglink/debuglink_view_radio.c
+index 11c245a..7c368b5 100644
+--- a/core/debuglink/debuglink_view_radio.c
++++ b/core/debuglink/debuglink_view_radio.c
+@@ -20,6 +20,9 @@
+ #include "hal_time.h"
+ #include "hal_dtmf.h"
+ #include "settings/settings.h"
++#if CONFIG_UI_COLOR
++#include "ui/ui_svc.h"
++#endif
+ #include "dmr/sfr.h"
+ #include "input/input.h"
+ #if CONFIG_KEY_ASSIGN
+@@ -671,6 +674,18 @@ uint8_t debuglink_radio_feature_op(uint8_t op, const uint8_t *a, uint16_t len)
+ 			return DL_ST_BAD_ARG;
+ 		}
+ 		uint16_t v = (uint16_t)(a[1] | (a[2] << 8));
++#if CONFIG_UI_COLOR
++		if (a[0] == 39) {	// portable display theme
++			if (v > SETTINGS_THEME_BLACK_ORANGE) return DL_ST_BAD_ARG;
++			settings_t *st = settings_begin();
++			ui_event_t ev = { .kind = UI_EV_APPLY_THEME };
++			bool queued = ui_notify(&ev);
++			if (queued)
++				settings_set_theme(st, (uint8_t)v);
++			settings_end(hal_millis());
++			return queued ? DL_ST_OK : DL_ST_BUSY;
++		}
++#endif
+ 		if (a[0] == DL_SETTING_MIC_GAIN) {	// not a radio_settings_t field: the UI stores it (radio/mic_gain.h)
+ 			if (v > MIC_GAIN_STEPS) {
+ 				return DL_ST_BAD_ARG;
+diff --git a/core/p25/p25_follow.c b/core/p25/p25_follow.c
+index 1ff8e07..7951a5a 100644
+--- a/core/p25/p25_follow.c
++++ b/core/p25/p25_follow.c
+@@ -283,7 +283,8 @@ static bool consider(p25_follow_t *f, uint8_t op, bool unit, uint16_t ch, uint16
+ 	// Keep a short, fixed cooldown per failed voice channel so alternating grants cannot
+ 	// immediately pull the receiver back off the control channel.
+ 	for (unsigned n = 0; n < sizeof f->failed_voice / sizeof f->failed_voice[0]; n++) {
+-		if (f->failed_voice[n].valid && f->failed_voice[n].ch == ch &&
++		if ((f->failed_voice_valid & (1u << n)) && f->failed_voice[n].ch == ch &&
++		    (unit || update || f->failed_voice[n].tg == tg) &&
+ 		    !elapsed(now, f->failed_voice[n].at, VOICE_RETRY_MS))
+ 			return false;
+ 	}
+@@ -331,7 +332,8 @@ static void leave(p25_follow_t *f, uint8_t why, uint32_t now)
+ 		unsigned slot = f->next_failed_voice;
+ 		f->failed_voice[slot].at = now;
+ 		f->failed_voice[slot].ch = f->left_ch;
+-		f->failed_voice[slot].valid = true;
++		f->failed_voice[slot].tg = f->view.tg;
++		f->failed_voice_valid |= (uint8_t)(1u << slot);
+ 		f->next_failed_voice = (slot + 1) % (sizeof f->failed_voice / sizeof f->failed_voice[0]);
+ 	}
+ 	if (!f->view.unit_call && f->cfg->hold_ms && (why == LEAVE_TERM || (why == LEAVE_OTHER && f->voice_heard))) {
+diff --git a/core/p25/p25_follow.h b/core/p25/p25_follow.h
+index 8b76cac..a5fd787 100644
+--- a/core/p25/p25_follow.h
++++ b/core/p25/p25_follow.h
+@@ -217,10 +217,9 @@ typedef struct {
+ 	bool voice_heard;	// at least one voice unit on the current grant
+ 	struct {
+ 		uint32_t at;
+-		uint16_t ch;
+-		bool valid;
++		uint16_t ch, tg;
+ 	} failed_voice[2];
+-	uint8_t next_failed_voice;
++	uint8_t next_failed_voice:1, failed_voice_valid:2;
+ 	bool tuning;		// a tune was asked: units are of the old channel until p25_follow_retuned
+ 	bool have_id;		// the candidate's system identity matched
+ 	volatile uint8_t seq;	// odd while view is written
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index 197e530..4649d5d 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -333,6 +333,8 @@ typedef struct {
+ 	uint8_t ax_svc, ax_result, ax_reason, ax_state;
+ 	bool ptt_wait;		// PTT held, waiting for the grant
+ 	bool can_talk;
++	uint16_t header_syndrome;
++	uint8_t header_cc, header_hw_ok;
+ 	uint8_t last_rx_op, last_rx_slot;	// the last CSBK heard: opcode, slot
+ 	uint8_t last_tx_op;	// the last CSBK sent (0xFF none)
+ 	uint32_t last_rx_ms, last_tx_ms;
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index d563c68..4042440 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -34,6 +34,9 @@
+ #include "radio/beep.h"	// beep_t (beep_play only with CONFIG_BEEP)
+ #include "radio/sigtone.h"
+ #include "radio/vibe.h"	// vibe_t (vibe_play only with CONFIG_VIBRATE)
++#if CONFIG_DMR_TRUNK
++#include "dmr/call/dmr_lc.h"
++#endif
+ #include "radio/tx_limit.h"	// the test TX limit (radio-features.md 3.1)
+ #if CONFIG_MONITOR_SCAN
+ #include "hal_time.h"
+@@ -3887,6 +3890,12 @@ static bool t3_tap(const dmr_burst_t *b, uint32_t now_ms, void *ctx)
+ #endif
+ 		const uint8_t *data = b->payload;
+ 		uint8_t recovered[T3_CSBK_BYTES];
++		if (b->kind == DMR_BURST_CSBK || b->kind == DMR_BURST_MBC_HEADER) {
++			uint16_t mask = b->kind == DMR_BURST_CSBK ? T3_CRC_MASK_CSBK : T3_CRC_MASK_MBC_HDR;
++			radio_t3v.header_cc = b->cc;
++			radio_t3v.header_hw_ok = b->crc_ok;
++			radio_t3v.header_syndrome = dmr_crc_ccitt(data, 10) ^ mask ^ ((data[10] << 8) | data[11]);
++		}
+ 		if (!b->crc_ok && sm->t3_recheck && (t3s.cfg.opts & T3_OPT_LISTEN_ONLY) &&
+ 		    (b->kind == DMR_BURST_CSBK || b->kind == DMR_BURST_MBC_HEADER)) {
+ 			memcpy(recovered, data, sizeof recovered);
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index 027bb77..a1f7da2 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -781,6 +781,9 @@ static void handle_event(const ui_event_t *ev)
+ 		ui_menus_save_failed();
+ 		break;
+ 	}
++	case UI_EV_APPLY_THEME:
++		ui_apply_setting(UI_SET_THEME, ui_svc_setting_get(UI_SET_THEME));
++		break;
+ 	case UI_EV_CODEPLUG_FOREIGN:
+ 		ui_st.toast = NULL;	// the screen that asked may have said "Saved": the question says what happens
+ 		if (stack[sp].scr != SCR_CP_FOREIGN)
+@@ -2778,6 +2781,8 @@ void ui_apply_setting(uint8_t id, int32_t v)
+ #endif
+ 	case UI_SET_THEME:
+ 		ui_theme_set((uint8_t)v);
++		ui_layout_init();
++		gfx_invalidate();
+ 		break;
+ 	case UI_SET_ACCENT:
+ 		ui_accent_set((uint8_t)v);
+diff --git a/core/ui/ui_dual.c b/core/ui/ui_dual.c
+index d07ad51..8cdebfe 100644
+--- a/core/ui/ui_dual.c
++++ b/core/ui/ui_dual.c
+@@ -14,6 +14,9 @@
+ #include "font.h"
+ #include "gfx.h"
+ #include "board.h"
++#if CONFIG_AM_RX
++#include "radio/radio_am.h"
++#endif
+ #include "i18n.h"
+ #include "codeplug/codeplug.h"
+ #include "codeplug/codeplug_modes.h"
+@@ -241,6 +244,11 @@ static void pane_fill(uint8_t i)
+ 	if (s->valid)
+ 		ch = s->ch;	// as the radio has it: changes for now included
+ 	p->mode = shown_mode(&ch);
++#if CONFIG_AM_RX
++	p->am = s->am || radio_am_channel(&ch);
++	if (p->am)
++		p->mode = RADIO_MODE_FM;
++#endif
+ #if CONFIG_P25 || CONFIG_NXDN || CONFIG_YSF || CONFIG_M17 || CONFIG_DSTAR
+ 	sbuf_t target, air_detail;
+ 	sb_init(&target, p->target, sizeof p->target);
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+index c7527e0..14ad9ad 100644
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -3643,13 +3643,15 @@ static void draw_ysf_portrait(const radio_view_t *v, const ui_state_t *s)
+ 	gfx_clear(ui_col.bg);
+ 	int y = ui_draw_top(v, s, v->vfo ? "VFO" : NULL, v->vfo ? NULL : v->zone_name) + 2;
+ 	if (!v->vfo) {
+-		sb_init(&b, buf, sizeof buf);
++		int x = 0;
+ 		if (!(CONFIG_SCAN && s->home_no_scan_number && v->scan == SCAN_ZONE)) {
++			sb_init(&b, buf, sizeof buf);
+ 			sb_u32(&b, v->channel_number, 1);
+-			sb_chr(&b, ' ');
++			x = gfx_text(L->medium, 0, y, buf, ui_col.chnum) + L->medium->w / 2;
+ 		}
+-		sb_str(&b, v->ch.name);
+-		y = call_line(L->medium, y, buf, ui_col.fg);
++		gfx_text_fit(L->medium, v->ch.name, w - x, buf, sizeof buf);
++		gfx_text(L->medium, x, y, buf, ui_col.fg);
++		y += L->medium->h;
+ 	}
+ 	y = digital_freq(v, y, tx);
+ 	sb_init(&b, buf, sizeof buf);
+@@ -4587,14 +4589,14 @@ static void dual_pane(const radio_view_t *v, const ui_state_t *s, int i, int y,
+ 			c2 = ui_col.rx;
+ 		}
+ 	} else if (p->mode == RADIO_MODE_DMR || (factory_ui_enabled() && p->mode != RADIO_MODE_FM && p->target[0] && ft->detail != NULL)) {
+-		sb_str(&b, p->target[0] ? p->target : ui_mode_name(p->mode));
++		sb_str(&b, p->target[0] ? p->target : (p->am ? "AM" : ui_mode_name(p->mode)));
+ 		if (ft->detail == NULL && !p->vfo)
+ 			sb_freq(&rb, p->rx_hz);
+ 		else if (ft->detail == NULL)
+ 			sb_str(&rb, p->detail);
+ 	} else if (p->vfo) {
+ 		sb_str(&b, "VFO ");
+-		sb_str(&b, ui_mode_name(p->mode));
++		sb_str(&b, (p->am ? "AM" : ui_mode_name(p->mode)));
+ 		if (ft->detail == NULL)
+ 			sb_str(&rb, p->detail);
+ 	} else {
+@@ -4869,7 +4871,7 @@ static void dual_compact(const ui_state_t *s)
+ 		sb_str(&b, " MHz");
+ 		target = fallback;
+ 	} else if (!target[0]) {
+-		target = ui_mode_name(p->mode);
++		target = (p->am ? "AM" : ui_mode_name(p->mode));
+ 	}
+ 	if (s->large_text) {
+ 		char form[48];
+@@ -4910,7 +4912,7 @@ static void factory_dual_pane(const radio_view_t *v, const ui_state_t *s, int i,
+     char buf[64], fit[64]; sbuf_t b;
+     gfx_fill(0, y, sm->w + 4, sm->h, sel || rx ? c : ui_col.line);
+     gfx_text(sm, 2, y, i ? "B" : "A", sel || rx ? ui_col.bg : ui_col.fg);
+-    sb_init(&b, buf, sizeof buf); sb_str(&b, ui_mode_name(p->mode));
++    sb_init(&b, buf, sizeof buf); sb_str(&b, (p->am ? "AM" : ui_mode_name(p->mode)));
+     sb_str(&b, tx ? " TX" : rx ? " RX" : sel ? " PTT" : p->busy ? " Busy" : "");
+     sb_chr(&b, ' ');
+     sb_str(&b, p->tx_hz ? ui_power_name(p->power, p->tx_hz) : "RX only");
+diff --git a/core/ui/ui_screens.h b/core/ui/ui_screens.h
+index aec4621..e0bbe7d 100644
+--- a/core/ui/ui_screens.h
++++ b/core/ui/ui_screens.h
+@@ -67,6 +67,7 @@ void ui_quick_open_key(void);	// Quick settings with that tile open	// channel e
+ // from the codeplug when they are picked, so the panes stay still while the radio alternates between them
+ #define UI_DUAL_NONE	0xFFu
+ typedef struct {
++	bool am;		// actual demodulation on this pane
+ 	bool vfo;		// the VFO, not a channel
+ 	uint16_t number;	// codeplug channel number (0: the VFO)
+ 	uint8_t mode;		// radio_mode_t
+diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+index 5d35a9c..9d7ff0f 100644
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -551,6 +551,7 @@ typedef enum {
+ 	UI_EV_ZONE_IMPORTED,	// the import ended: ok with name (the zone here), index (channels), id 1 for an update, ms
+ 				// the channels of a kind that can't be used (their system isn't set up here); else why
+ 				// says why
++	UI_EV_APPLY_THEME,
+ 	UI_EV_CODEPLUG_FOREIGN,	// a codeplug write is held: ask what to do with another firmware's codeplug
+ } ui_event_kind_t;
+ 
+diff --git a/drivers/rf/fd6818/fd6818.h b/drivers/rf/fd6818/fd6818.h
+index 49a15e1..273588c 100644
+--- a/drivers/rf/fd6818/fd6818.h
++++ b/drivers/rf/fd6818/fd6818.h
+@@ -176,9 +176,16 @@ static inline uint8_t fd6818_noise(uint16_t r65) { return fd6818_noise_plus(r65,
+ static inline uint8_t fd6818_dm32_fm_noise(uint16_t r65, uint32_t hz)
+ {
+ 	int floor;
+-	if (hz >= 136000000u && hz <= 174000000u)
+-		floor = 52;	// below the lowest reported VHF idle noise
+-	else if (hz >= 400000000u && hz <= 480000000u)
++	if (hz >= 136000000u && hz <= 174000000u) {
++		unsigned raw = r65 & 0xFFu;
++		// At level 9 the stock-scale threshold is raw 15 (40 minus 25).
++		// Join that point to the measured weak VHF carrier (raw 42 maps to 48).
++		if (raw <= 15u)
++			return fd6818_noise(r65);
++		if (raw < 42u)
++			return (uint8_t)(40u + (raw - 15u) * 8u / 27u);
++		floor = 52;
++	} else if (hz >= 400000000u && hz <= 480000000u)
+ 		floor = 43;	// conservative UHF idle reference
+ 	else
+ 		return fd6818_noise(r65);
+diff --git a/drivers/rf/fd6818/fd6818_setup_b.c b/drivers/rf/fd6818/fd6818_setup_b.c
+index 6bba85e..0e91c72 100644
+--- a/drivers/rf/fd6818/fd6818_setup_b.c
++++ b/drivers/rf/fd6818/fd6818_setup_b.c
+@@ -38,9 +38,17 @@ static const fd6818_regval_t dmr_table[] = {
+ };
+ 
+ // The second variant's DMR words (hardware-dm32.md 8.10): on an RF section where the table above gave the modem no DMR
+-// signal (no sync ticks), 0x47 = 6943 and 0x48 = B2FD sync
++// signal (no sync ticks), 0x47 = 6943 and 0x48 = B2FD sync.
++// 0x48 bits 3:0 are the AF output level into the modem (the air band sets its volume there, hardware-dm32.md 8.7), and
++// 0xD left it at the edge of the HR_C7000's sync detection: a repeater was taken, but an MMDVM hotspot a little lower
++// in deviation (0.92 of nominal against the repeater's 0.95) at -101 dBm gave not one sync in minutes (0 system
++// interrupts), on the radio measured on the bench, 21 Nov 2026; neither a +-2 kHz retune nor the fixed or dynamic sync
++// threshold helped. Its MS bursts are the hard case: the discriminator is noise between them and the sync must be found
++// inside one 27.5 ms burst. 0xE took the hotspot's calls, 0xF took them with the fewest unusable bursts and restarts
++// (0x48 bits 11:4 raised as well gave no fewer bit errors); the classic section's DMR word, 0xBBBF, also ends in 0xF.
++// So 0xF, the most the field holds
+ static const fd6818_regval_t dmr_table_6943[] = {
+-	{ 0x47, 0x6943 }, { 0x48, 0xB2FD }, { 0x7E, 0xB03F }, { 0x2B, 0x0700 }, { 0x28, 0x0A40 }, { 0x3F, 0x0000 },
++	{ 0x47, 0x6943 }, { 0x48, 0xB2FF }, { 0x7E, 0xB03F }, { 0x2B, 0x0700 }, { 0x28, 0x0A40 }, { 0x3F, 0x0000 },
+ };
+ 
+ // 5.4: 0x37 first, the other HR_C7000 boards' 0x30 steps with a 0x0200 between idle and the final word
+diff --git a/tests/host/fd6818Test.c b/tests/host/fd6818Test.c
+index 7c9ee9e..ace0035 100644
+--- a/tests/host/fd6818Test.c
++++ b/tests/host/fd6818Test.c
+@@ -200,7 +200,7 @@ static void test_helpers(void)
+ 	CHECK(fd6818_dm32_fm_noise(34, 446000000u) == 50);	// a weaker UHF signal still opens level 5
+ 	CHECK(fd6818_dm32_fm_noise(52, 146520000u) > 67);
+ 	CHECK(fd6818_dm32_fm_noise(43, 446000000u) > 67);		// both idle readings keep level 1 closed
+-	CHECK(fd6818_dm32_fm_noise(8, 146520000u) == 0 && fd6818_dm32_fm_noise(255, 446000000u) == 255);
++	CHECK(fd6818_dm32_fm_noise(8, 146520000u) == fd6818_noise(8) && fd6818_dm32_fm_noise(255, 446000000u) == 255);
+ 	CHECK(fd6818_dm32_fm_noise(43, 70000000u) == fd6818_noise(43));
+ }
+ 
+@@ -708,8 +708,12 @@ static void test_setup_b(void)
+ 	chip.regs[0x0C] = 0x0200;
+ 	CHECK(fd6818_pll_locked(&dev, 3));
+ 
++	// 0x48's AF level nibble at its top: at B2FD a hotspot's MS bursts gave the modem no sync (fd6818_setup_b.c)
+ 	fd6818_set_mode(&dev, FD6818_MODE_DMR);
+-	CHECK(chip.regs[0x47] == 0x6943 && chip.regs[0x48] == 0xB2FD);
++	CHECK(chip.regs[0x47] == 0x6943 && chip.regs[0x48] == 0xB2FF);
++	// Back to FM: the FM table's own 0x48, so the DMR level never reaches FM receive
++	fd6818_set_mode(&dev, FD6818_MODE_FM);
++	CHECK(chip.regs[0x48] == 0xB386);
+ 	fd6818_attach_variant(&dev, bus(), &fd6818_variant_b);
+ 	fd6818_set_mode(&dev, FD6818_MODE_DMR);
+ 	CHECK(chip.regs[0x47] == 0x0140 && chip.regs[0x48] == 0xB2F5);
+diff --git a/tests/host/p25TrunkTest.c b/tests/host/p25TrunkTest.c
+index 5ca4130..70ffc19 100644
+--- a/tests/host/p25TrunkTest.c
++++ b/tests/host/p25TrunkTest.c
+@@ -525,6 +525,13 @@ static void testGrantRecovery(void)
+ 		p25_follow_tsbk(&f, b, NAC, now_ms += 300);
+ 	}
+ 	CHECK(view(&f).state == P25_FOLLOW_CONTROL && view(&f).follows == 2, "both failed channels cool down");
++	static p25_follow_t reassigned;
++	reassigned = f;
++	uint8_t new_grant[P25_TSBK_BYTES];
++	mk_grant(new_grant, P25_OP_GRP_V_GRANT, 0, 0x100A, 300, 998);
++	p25_follow_tsbk(&reassigned, new_grant, NAC, ++now_ms);
++	CHECK(view(&reassigned).follows == 3 && view(&reassigned).tg == 300,
++	      "a full grant reassigning a failed frequency to another talkgroup is followed immediately");
+ 	p25_follow_tsbk(&f, b, NAC, now_ms += 5000);
+ 	CHECK(view(&f).follows == 3, "the cooldown expires, even with repeated grants");
+ 	retune(&f);
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 2bab40e..0b680b4 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -1392,6 +1392,8 @@ static void test_fm_squelch_level_one_margin(void)
+ 
+ static void test_dm32_fm_squelch(void)
+ {
++	CHECK(fd6818_dm32_fm_noise(14, 146520000u) < radio_sm_squelch_open_below(9));
++	CHECK(fd6818_dm32_fm_noise(37, 146520000u) >= radio_sm_squelch_open_below(9));
+ 	static const struct { uint32_t hz; uint8_t signal, idle; } cases[] = {
+ 		{ 146520000u, 42, 52 }, { 446000000u, 34, 43 },
+ 	};
+diff --git a/tools/rfoundry_debug.py b/tools/rfoundry_debug.py
+index 1a11595..434a05f 100644
+--- a/tools/rfoundry_debug.py
++++ b/tools/rfoundry_debug.py
+@@ -257,7 +257,7 @@ SETTINGS = {"tot_s": 1, "tot_warn_s": 2, "bcl": 3, "roger_beep": 4, "tx_inhibit"
+             "roam_probe": 23, "roam_check_s": 24, "roam_beacon_s": 25, "roam_beacon_len_s": 26, "roam_survey": 27,
+             "rpt_beacon": 28, "mic_gain": 29, "dual_delay_ms": 30, "enc_options": 31,
+             "zs_offers": 32, "sfr_cwid": 33, "sfr_rx": 34, "ref_trim": 35,
+-            "tones_off": 36, "gps": 37, "zone_scan_dwell_ms": 38}
++            "tones_off": 36, "gps": 37, "zone_scan_dwell_ms": 38, "theme": 39}
+ 
+ 
+ class DebugLinkError(Exception):

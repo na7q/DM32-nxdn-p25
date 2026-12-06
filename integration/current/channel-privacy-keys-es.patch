@@ -1,0 +1,139 @@
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index e51b8e1..2925810 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -2365,7 +2365,7 @@ msgstr "Clave"
+ #: core/ui/ui_menus.c
+ msgctxt "CHAN_LABEL_DMR_KEY"
+ msgid "Key ID"
+-msgstr ""
++msgstr "ID de clave"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "CHMAP_TEXT_NUMBER"
+@@ -2810,12 +2810,12 @@ msgstr "CTCSS va de 60.0 a 260.0"
+ #: core/ui/ui_menus.c
+ msgctxt "CHAN_TOAST_KEY_SAVED"
+ msgid "Key saved: OK picks it"
+-msgstr ""
++msgstr "Clave guardada: OK la elige"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "CHAN_TOAST_KEY_ID_RANGE"
+ msgid "Key ID: "
+-msgstr ""
++msgstr "ID de clave: "
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "CHAN_TOAST_SAVE_FIRST"
+@@ -2830,12 +2830,12 @@ msgstr "Comercial: solo RX"
+ #: core/ui/ui_menus.c
+ msgctxt "CHAN_TOAST_KEY_HINT"
+ msgid "Up/Dn loaded keys  * new key"
+-msgstr ""
++msgstr "Arr/Ab claves  * nueva"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "CHAN_TOAST_NO_AES_KEY_STAR"
+ msgid "No AES-256 keys: * types one"
+-msgstr ""
++msgstr "Sin claves AES-256: * mete una"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "WHY_TONES_NOT_IN_BUILD"
+@@ -4875,17 +4875,17 @@ msgstr "Tono TX D-STAR"
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_CHANNEL_KEY"
+ msgid "This channel's key"
+-msgstr ""
++msgstr "Clave del canal"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_PRIVACY_KEY_TYPE"
+ msgid "Global type"
+-msgstr "Tipo clave"
++msgstr "Tipo global"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_PRIVACY_KEY"
+ msgid "Global key"
+-msgstr "Clave"
++msgstr "Clave global"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_AUTO_LOCK"
+@@ -5150,7 +5150,7 @@ msgstr "Avanzado"
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_VFO_KEY"
+ msgid "The VFO's key"
+-msgstr ""
++msgstr "Clave del VFO"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "HINT_0_9_OPEN_BACK"
+@@ -5160,42 +5160,42 @@ msgstr "0-9 abrir  Atrás"
+ #: core/ui/ui_menus.c
+ msgctxt "SET_WHY_PRIVACY_VFO_AES"
+ msgid "The VFO uses its own: NXDN AES"
+-msgstr ""
++msgstr "El VFO usa la suya: NXDN AES"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_WHY_PRIVACY_CHANNEL_AES"
+ msgid "This channel uses its own: NXDN AES"
+-msgstr ""
++msgstr "Este canal usa la suya: NXDN AES"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_WHY_PRIVACY_VFO_P25"
+ msgid "The VFO uses its own: P25 key"
+-msgstr ""
++msgstr "El VFO usa la suya: clave P25"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_WHY_PRIVACY_CHANNEL_P25"
+ msgid "This channel uses its own: P25 key"
+-msgstr ""
++msgstr "Este canal usa la suya: clave P25"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_WHY_PRIVACY_DMR_ONLY"
+ msgid "Only DMR channels use it"
+-msgstr ""
++msgstr "Solo la usan los canales DMR"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_WHY_PRIVACY_VFO"
+ msgid "The VFO uses its own: "
+-msgstr ""
++msgstr "El VFO usa la suya: "
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_WHY_PRIVACY_CHANNEL"
+ msgid "This channel uses its own: "
+-msgstr ""
++msgstr "Este canal usa la suya: "
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_WHY_KEY_NO_MODE"
+ msgid "No key in this mode"
+-msgstr ""
++msgstr "Sin clave en este modo"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "WHY_PERMIT_TONE_NOT_IN_BUILD"
+@@ -5280,12 +5280,12 @@ msgstr "Posición DMR: no disponible"
+ #: core/ui/ui_menus.c
+ msgctxt "SET_VALUE_PRIVACY_VFO"
+ msgid "VFO's"
+-msgstr ""
++msgstr "Del VFO"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "SET_VALUE_PRIVACY_CHANNEL"
+ msgid "Channel's"
+-msgstr ""
++msgstr "Del canal"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "GPS_POSITION_SAVED"

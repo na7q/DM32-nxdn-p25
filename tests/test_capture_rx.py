@@ -32,12 +32,13 @@ class CaptureTest(unittest.TestCase):
     def test_tier3_filters_station_identity_and_payloads(self):
         class Tier3Link(Link):
             def view(self, sections):
-                assert "t3" in sections
-                return {"t3.state": "hunt", "t3.csbk": "0", "t3.own_id": "private",
+                assert "t3" in sections and "t3_roam" in sections
+                return {"t3.header_hw_ok": "1", "t3.header_cc": "11", "t3.header_syndrome": "42405", "t3.state": "hunt", "t3.csbk": "0", "t3.own_id": "private",
                         "t3.last_tx": "private", "t3.crc_bad": "9"}
 
         out = io.StringIO()
         record(Tier3Link(), "t3", 1, out)
         sample = json.loads(out.getvalue().splitlines()[1])
         self.assertEqual(sample["t3.crc_bad"], "9")
+        self.assertEqual(sample["t3.header_syndrome"], "42405")
         self.assertNotIn("private", out.getvalue())

@@ -7,6 +7,7 @@ class Link:
     def __init__(self):
         self.values = dict.fromkeys(LIMITS, 0)
         self.board = "DM-32UV"
+        self.values["theme"] = 0
         self.writes = []
         self.fail_on = None
 
@@ -14,14 +15,21 @@ class Link:
         return {"board": self.board}
 
     def view(self, sections):
-        assert sections == ["features"]
+        assert sections == ["features", "storage"]
         result = {"set.ref_trim": "23", "set.mic_gain": "7"}
         for name, value in self.values.items():
+            if name == "theme":
+                result["settings.theme"] = str(value)
+                continue
             result["set." + name] = (ENUMS[name][value] if name in ENUMS else
                                      "codeplug" if name == "reply_s" and value == 255 else str(value))
         return result
 
     def setting(self, key, value):
+        if key == 39:
+            key = "theme"
+        elif key == "theme":
+            raise KeyError("Legacy client accepts the numeric theme ID only")
         if key == self.fail_on:
             raise OSError("Cable disconnected")
         self.values[key] = value
@@ -31,7 +39,7 @@ class Link:
 class ProfileTest(unittest.TestCase):
     def test_round_trip_and_resume(self):
         source, target = Link(), Link()
-        source.values.update(vox=1, vox_level=7, reply_s=255, bcl=2, scan_resume=1, rx_save=6)
+        source.values.update(theme=2, vox=1, vox_level=7, reply_s=255, bcl=2, scan_resume=1, rx_save=6)
         profile = read_preferences(source)
         self.assertNotIn("ref_trim", profile)
         target.fail_on = "reply_s"

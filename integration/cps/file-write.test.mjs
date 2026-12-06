@@ -144,7 +144,10 @@ test("portable copies contain only selected components and leave unit-owned memo
     const fields = ["tot_s","tot_warn_s","bcl","roger_beep","tx_inhibit","scan_resume","scan_hold_s","scan_delay_ms","scan_dwell_ms","scan_priority","beep_level","key_beep","vox_level","vox_tail_ms","rx_save","rx_save_idle_s","battery_off_s","reply_s","dual_delay_ms","vox"];
     const view = Object.fromEntries(fields.map(k => [k, 0]));
     Object.assign(view, { bcl: "off", scan_resume: "time", vox: "off", reply_s: "codeplug" });
+    let theme = 2;
     const link = { version: async () => ({board: "Baofeng DM-32UV"}), request: async (cmd, data) => {
+        if (cmd === 9 && data[0] === 9) return new Uint8Array([0,0,0,0,255,...new TextEncoder().encode("settings.theme=" + theme)]);
+        if (cmd === 10 && data[1] === 39) { theme = data[2]; return; }
         if (cmd === 9) return new Uint8Array([0,0,0,0,255,...new TextEncoder().encode(Object.entries(view).map(([k,v]) => "set."+k+"="+v).join("\n"))]);
         if (data[1] === 16) {
             assert.deepEqual([...data], [24,16,6,0]); view.rx_save = 6;
@@ -157,9 +160,38 @@ test("portable copies contain only selected components and leave unit-owned memo
     settings.rx_save = 6;
     const only = await readClone(await cloneFile(settings, null));
     assert.equal(only.image, null);
+    theme = 0;
     await applyPrefs(link, only.prefs);
+    assert.equal(theme, 2);
+    const {theme: oldTheme, ...legacy} = only.prefs;
+    theme = 4;
+    await applyPrefs(link, legacy);
+    assert.equal(theme, 4);
     assert.equal(view.beep_level, 42);
     assert.equal(view.rx_save, 6);
     link.version = async () => ({board: "Baofeng DM-36"});
     await assert.rejects(applyPrefs(link, settings), /DM-32UV/);
+});
+
+
+test("P25 CSV preserves transmit permission and independent hexadecimal NACs", async () => {
+    const { empty, decode, encode } = await import("../static/js/codeplug/model.js");
+    const { importTable, exportTable, parse } = await import("../static/js/codeplug/csv.js");
+    for (const [rx, tx, allowed] of [["001", "293", true], ["F7E", "ABC", false]]) {
+        const m = empty();
+        const csv = "Name,Mode,RX Frequency,RX NAC,TX NAC,RX Only\nTest,P25,438.100," + [rx,tx,allowed ? "No" : "Yes"].join(",");
+        assert.deepEqual(importTable(m, csv, "channels").problems, []);
+        const src = decode(encode(m));
+        const text = exportTable(src, "channels");
+        const [headers, row] = parse(text);
+        assert.equal(row[headers.indexOf("RX NAC")], rx);
+        assert.equal(row[headers.indexOf("TX NAC")], tx);
+        assert.equal(row[headers.indexOf("RX Only")], allowed ? "No" : "Yes");
+        const dst = empty();
+        assert.deepEqual(importTable(dst, text, "channels").problems, []);
+        const ch = decode(encode(dst)).channels[0];
+        assert.equal(ch.params.rxNac, parseInt(rx,16));
+        assert.equal(ch.params.txNac, parseInt(tx,16));
+        assert.equal(ch.tagTx, allowed);
+    }
 });

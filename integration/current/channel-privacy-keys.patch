@@ -1,0 +1,579 @@
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index 9de42e7..027bb77 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -2151,6 +2151,27 @@ static void quick_activate(int tile)
+ 	dirty = true;
+ }
+ 
++// The VFO's key tile (QT_AES) for this mode, -1 if it has none
++int ui_quick_key_tile(void)
++{
++#if CONFIG_AIR_AES
++	for (int t = 0; t < UI_QUICK_TILES; t++)
++		if (ui_quick_kind(t, view) == QT_AES)
++			return t;
++#endif
++	return -1;
++}
++
++// Settings > Privacy > The VFO's key: Quick settings with its key tile open
++void ui_quick_open_key(void)
++{
++	int t = ui_quick_key_tile();
++	if (t < 0)
++		return;
++	ui_push(SCR_QUICK, 0);
++	quick_activate(t);
++}
++
+ bool ui_quick_key(const input_event_t *ev)
+ {
+ 	bool press = ev->gesture == GESTURE_PRESS;
+@@ -3061,6 +3082,7 @@ void ui_app_key(const input_event_t *ev)
+ 	const ui_scr_def_t *d = ui_scr[stack[sp].scr];
+ 	if (ev->action == ACT_QUICK && ev->gesture == GESTURE_PRESS && stack[sp].scr != SCR_QUICK &&
+ 			stack[sp].scr != SCR_DIAG && stack[sp].scr != SCR_HOME && !typing &&
++			!(stack[sp].scr == SCR_CHANNEL && ui_channel_wants_star()) &&	// * types the row's key
+ 			!ON_BL_TEST()) {	// * steps the rate in the backlight tests
+ 		ui_push(SCR_QUICK, 0);
+ 		return;
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index ec9ecb1..86fd900 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -2266,7 +2266,7 @@ enum { TEXT_NAME, TEXT_MESSAGE, TEXT_CALLSIGN,
+ 	TEXT_SATELLITE,
+ #endif
+ #if UI_KEY_TEXT
+-	TEXT_KEY,
++	TEXT_KEY, TEXT_KEY_ID,
+ #endif
+ #if UI_CHMAP
+ 	TEXT_VOICE_CH, TEXT_RX_FREQ,
+@@ -2409,6 +2409,7 @@ static void text_draw(void)
+ #endif
+ #if UI_KEY_TEXT
+ 		[TEXT_KEY] = TRN(LABEL_KEY, "Key"),
++		[TEXT_KEY_ID] = TRN(CHAN_LABEL_DMR_KEY, "Key ID"),
+ #endif
+ #if UI_CHMAP
+ 		[TEXT_VOICE_CH] = TRN(CHMAP_TEXT_NUMBER, "Voice ch no."),
+@@ -3574,7 +3575,9 @@ static void ced_build(void)
+ #endif
+ 		if (r == CE_NXDN_SCRAMBLER) {
+ #if CONFIG_NXDN_SCRAMBLER
+-			if (into || !nxdn || ced_air.nxdn.trunk || (!ced_scramble_keys && !ced_air.nxdn.scramble))
++			// Without seeds loaded the row still shows where * types one on the radio
++			if (into || !nxdn || ced_air.nxdn.trunk ||
++			    (!(CONFIG_AIR_AES && UI_KEY_TEXT) && !ced_scramble_keys && !ced_air.nxdn.scramble))
+ 				continue;
+ #else
+ 			continue;
+@@ -4642,6 +4645,180 @@ static void ced_commit(void)
+ 	ced_edit = CE_NONE;
+ }
+ 
++#if CONFIG_AIR_AES && UI_KEY_TEXT
++// * while a key row is edited (DMR Key ID with AES-256, AES-128 or Enhanced; P25 / NXDN AES; NXDN scrambler): a key
++// typed on the radio, as the VFO's key editor does. First its ID (the row's, or a new one), then the key: hexadecimal
++// (EP 10 digits, AES-128 32, AES-256 64), the scrambler's seed in decimal (1-32767). It is written to the radio's
++// keyring like the CPS's keys and the row moves to that ID: OK picks it, hold OK saves the channel
++static char ced_key_text[2u * AES256_KEY_BYTES + 1u];
++static uint8_t ced_key_alg, ced_key_bytes;
++static uint16_t ced_key_lo, ced_key_hi, ced_key_id;
++static bool ced_key_seed;
++
++static void ced_key_digits(uint8_t max, uint8_t prefix, void (*kept)(void))
++{
++	text_open(ced_key_text, max, SCR_KEY_TEXT);
++	text_prefix = prefix;
++	text_done = kept;
++}
++
++static int ced_hex(char c)
++{
++	return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
++}
++
++static void ced_key_kept(void)
++{
++	uint8_t key[AES256_KEY_BYTES];
++	size_t len = strlen(ced_key_text);
++	bool ok;
++	if (ced_key_seed) {
++		uint32_t seed = 0;
++		ok = len > 0 && len <= 5;
++		for (size_t i = 0; ok && i < len; i++) {
++			ok = ced_key_text[i] >= '0' && ced_key_text[i] <= '9';
++			seed = seed * 10u + (uint32_t)(ced_key_text[i] - '0');
++		}
++		ok = ok && seed >= 1 && seed <= 32767u;
++		key[0] = (uint8_t)seed;
++		key[1] = (uint8_t)(seed >> 8);
++	} else {
++		ok = len == 2u * ced_key_bytes;
++		for (size_t i = 0; ok && i < ced_key_bytes; i++) {
++			int h = ced_hex(ced_key_text[2 * i]), l = ced_hex(ced_key_text[2 * i + 1]);
++			ok = h >= 0 && l >= 0;
++			key[i] = (uint8_t)(h << 4 | l);
++		}
++	}
++	memset(ced_key_text, 0, sizeof ced_key_text);
++	if (!ok) {
++		ui_toast(ced_key_seed ? TR(QUICK_TOAST_KEY_SEED_BAD, "Seed: a number 1-32767") :
++			ced_key_bytes == DMR_ARC4_KEY_BYTES ? TR(QUICK_TOAST_KEY_HEX10, "Key: 10 hex digits") :
++			ced_key_bytes == AES128_KEY_BYTES ? TR(QUICK_TOAST_KEY_HEX32, "Key: 32 hex digits") :
++			TR(QUICK_TOAST_KEY_HEX64, "Key: 64 hex digits"));
++		return;
++	}
++	bool posted = ui_svc_traffic_key(ced_key_alg, ced_key_id, key, ced_key_seed ? 2u : ced_key_bytes);
++	memset(key, 0, sizeof key);
++	if (!posted) {
++		ui_toast(TR(QUICK_TOAST_KEY_BUSY, "Busy: try again"));
++		return;
++	}
++	ced_val = ced_key_id;	// the row now shows that ID: OK picks it
++	ced_len = 0;
++	ui_toast(TR(CHAN_TOAST_KEY_SAVED, "Key saved: OK picks it"));
++}
++
++static void ced_key_id_kept(void)
++{
++	uint32_t v = 0;
++	size_t len = strlen(ced_key_text);
++	bool ok = len > 0 && len <= 5;
++	for (size_t i = 0; ok && i < len; i++) {
++		ok = ced_key_text[i] >= '0' && ced_key_text[i] <= '9';
++		v = v * 10u + (uint32_t)(ced_key_text[i] - '0');
++	}
++	if (!ok || v < ced_key_lo || v > ced_key_hi) {
++		static char msg[32];
++		sbuf_t b;
++		sb_init(&b, msg, sizeof msg);
++		sb_str(&b, TR(CHAN_TOAST_KEY_ID_RANGE, "Key ID: "));
++		sb_u32(&b, ced_key_lo, 1);
++		sb_chr(&b, '-');
++		sb_u32(&b, ced_key_hi, 1);
++		ui_toast(msg);
++		return;
++	}
++	ced_key_id = (uint16_t)v;
++	ced_key_text[0] = 0;
++	ced_key_digits(ced_key_seed ? 5u : (uint8_t)(2u * ced_key_bytes), TEXT_KEY, ced_key_kept);
++}
++
++// The key type of the row being edited; false for a row or type without a key to type (Basic, Off, Radio's)
++static bool ced_key_kind(void)
++{
++	ced_key_seed = false;
++	ced_key_lo = 1;
++	ced_key_hi = UINT8_MAX;
++	ced_key_bytes = AES256_KEY_BYTES;
++	switch (ced_edit) {
++	case CE_DMR_KEY:
++		if (ced_ch.dmr_privacy == CP_DMR_PRIV_AES)
++			ced_key_alg = DMR_AES_ALG;
++		else if (ced_ch.dmr_privacy == CP_DMR_PRIV_AES128)
++			ced_key_alg = DMR_AES128_ALG;
++		else if (ced_ch.dmr_privacy == CP_DMR_PRIV_ENHANCED)
++			ced_key_alg = DMR_ARC4_ALG;
++		else
++			return false;
++		ced_key_bytes = (uint8_t)dmrVoiceCipherKeyBytes(ced_key_alg);
++		return true;
++	case CE_AES:
++#if CONFIG_P25
++		if (ced_is_p25(&ced_ch)) {
++			ced_key_alg = P25_ALGID_AES256;
++			ced_key_lo = 0;
++			ced_key_hi = UINT16_MAX;
++			return true;
++		}
++#endif
++#if CONFIG_NXDN
++		if (ced_is_nxdn(&ced_ch)) {
++			ced_key_alg = NXDN_CIPHER_AES;
++			ced_key_lo = 0;
++			ced_key_hi = NXDN_CP_KID_MAX;
++			return true;
++		}
++#endif
++		return false;
++#if CONFIG_NXDN_SCRAMBLER
++	case CE_NXDN_SCRAMBLER:
++		ced_key_alg = NXDN_CIPHER_SCRAMBLE;
++		ced_key_seed = true;
++		ced_key_lo = 0;
++		ced_key_hi = NXDN_CP_KID_MAX;
++		return true;
++#endif
++	default:
++		return false;
++	}
++}
++
++// A key row being edited: * stays in the editor there, typing a key where the type has one
++static bool ced_key_row(void)
++{
++	return ced_edit == CE_DMR_KEY || ced_edit == CE_AES
++#if CONFIG_NXDN_SCRAMBLER
++		|| ced_edit == CE_NXDN_SCRAMBLER
++#endif
++		;
++}
++
++static bool ced_key_enter(void)
++{
++	if (!ced_key_kind())
++		return false;
++	ced_key_text[0] = 0;
++	if (ced_val >= (int32_t)ced_key_lo && ced_val <= (int32_t)ced_key_hi && !(ced_edit == CE_DMR_KEY && ced_val == 0)) {
++		sbuf_t b;
++		sb_init(&b, ced_key_text, sizeof ced_key_text);
++		sb_u32(&b, (uint32_t)ced_val, 1);	// the row's ID to start from: OK keeps it, Back and digits change it
++	}
++	ced_key_digits(5, TEXT_KEY_ID, ced_key_id_kept);
++	return true;
++}
++#endif
++
++// True while the channel editor holds a key row whose key * types (so * isn't Quick settings there)
++bool ui_channel_wants_star(void)
++{
++#if CONFIG_AIR_AES && UI_KEY_TEXT
++	return ced_key_row();
++#else
++	return false;
++#endif
++}
++
+ static bool chinfo_key(const input_event_t *ev)
+ {
+ 	bool press = ev->gesture == GESTURE_PRESS || ev->gesture == GESTURE_LONG;
+@@ -4685,6 +4862,12 @@ static bool chinfo_key(const input_event_t *ev)
+ 		ui_dirty();
+ 		return true;
+ 	}
++#if CONFIG_AIR_AES && UI_KEY_TEXT
++	if (ev->action == ACT_QUICK && ev->gesture == GESTURE_PRESS && ced_key_row()) {
++		ced_key_enter();	// * : type a key for this row on the radio (nothing for Basic)
++		return true;
++	}
++#endif
+ 	return false;
+ }
+ #endif
+@@ -4744,19 +4927,29 @@ static void chinfo_select(uint16_t i, bool hold)
+ 		ced_edit = r;
+ 		ced_val = c->dmr_privacy_key;
+ 		ced_len = 0;
++#if CONFIG_AIR_AES && UI_KEY_TEXT
++		if (c->dmr_privacy == CP_DMR_PRIV_AES || c->dmr_privacy == CP_DMR_PRIV_AES128 ||
++		    c->dmr_privacy == CP_DMR_PRIV_ENHANCED)
++			ui_toast(TR(CHAN_TOAST_KEY_HINT, "Up/Dn loaded keys  * new key"));
++#endif
+ 		break;
+ #if CONFIG_AIR_AES
+ 	case CE_AES:
+ 		ced_edit = r;
+ 		ced_val = ced_aes_id();
+ 		if (ced_val < 0 && ced_aes_step(-1, 1) < 0)
+-			ui_toast(TR(CHAN_TOAST_NO_AES_KEY, "Load AES-256 keys with the CPS"));
++			ui_toast(TR(CHAN_TOAST_NO_AES_KEY_STAR, "No AES-256 keys: * types one"));
++		else
++			ui_toast(TR(CHAN_TOAST_KEY_HINT, "Up/Dn loaded keys  * new key"));
+ 		break;
+ #endif
+ #if CONFIG_NXDN_SCRAMBLER
+ 	case CE_NXDN_SCRAMBLER:
+ 		ced_edit = r;
+ 		ced_val = ced_scramble_id();
++#if CONFIG_AIR_AES && UI_KEY_TEXT
++		ui_toast(TR(CHAN_TOAST_KEY_HINT, "Up/Dn loaded keys  * new key"));
++#endif
+ 		break;
+ #endif
+ 	case CE_RX:
+@@ -8714,7 +8907,8 @@ static const ui_scr_def_t tone_scan_screen = {
+ 
+ typedef enum { ST_TOGGLE, ST_LIST, ST_NUMBER, ST_ACTION } set_type_t;
+ enum { SA_DIAG, SA_FIRMWARE, SA_CODEPLUG, SA_RESET, SA_MY_RADIO, SA_CRASH, SA_LANGUAGE, SA_HARDWARE, SA_FIXED_POS, SA_DATA_SERVICES,
+-       SA_BL_TEST, SA_PIN_CHANGE, SA_PIN_REMOVE, SA_PIN_CPS_SETUP, SA_PIN_CPS_ACCESS, SA_READ_PIN_SET, SA_READ_PIN_REMOVE, SA_SAVE_GPS_POS, SA_DSTAR_MESSAGE };
++       SA_BL_TEST, SA_PIN_CHANGE, SA_PIN_REMOVE, SA_PIN_CPS_SETUP, SA_PIN_CPS_ACCESS, SA_READ_PIN_SET, SA_READ_PIN_REMOVE, SA_SAVE_GPS_POS, SA_DSTAR_MESSAGE,
++       SA_CHANNEL_KEY };
+ 
+ typedef struct {
+ 	tr_id_t name;			// TRN; TR_NONE for a key's row (set_name)
+@@ -9131,9 +9325,14 @@ static const set_item_t s_talk[] = {
+ #endif
+ };
+ static const set_item_t s_privacy[] = {
+-	LIST(TRN(SET_LABEL_PRIVACY_KEY_TYPE, "Key type"), "privacy encryption", UI_SET_PRIVACY_TYPE, v_ptype, n_ptype),
++#if CONFIG_DMR_PRIVACY && CONFIG_CHANNEL_EDIT
++	// The key of the channel or VFO in use, in its own editor (the channel's key rows, the VFO's key tile)
++	ACTION(TRN(SET_LABEL_CHANNEL_KEY, "This channel's key"), "encryption AES scrambler privacy", SA_CHANNEL_KEY),
++#endif
++	// The radio-wide Basic Privacy: for the DMR channels left on Default
++	LIST(TRN(SET_LABEL_PRIVACY_KEY_TYPE, "Global type"), "privacy encryption", UI_SET_PRIVACY_TYPE, v_ptype, n_ptype),
+ 	// the range follows the type (set_range)
+-	NUMBER(TRN(SET_LABEL_PRIVACY_KEY, "Key"), "privacy BP", UI_SET_PRIVACY_KEY, 1, 255, 1, NULL),
++	NUMBER(TRN(SET_LABEL_PRIVACY_KEY, "Global key"), "privacy BP", UI_SET_PRIVACY_KEY, 1, 255, 1, NULL),
+ };
+ // The key lock's rules: when it locks by itself and what still works while locked
+ static const set_item_t s_lock[] = {
+@@ -9409,6 +9608,10 @@ static const char *set_name(const set_item_t *s, bool english)
+ #if CONFIG_KEY_ASSIGN
+ 	if (s->name == TR_NONE)
+ 		return key_label[s->id - UI_SET_KEY_FIRST];
++#endif
++#if CONFIG_DMR_PRIVACY && CONFIG_CHANNEL_EDIT
++	if (s->type == ST_ACTION && s->id == SA_CHANNEL_KEY && ui_view()->vfo)
++		return english ? "The VFO's key" : TR(SET_LABEL_VFO_KEY, "The VFO's key");
+ #endif
+ 	return english ? tr_en(s->name) : tr(s->name);
+ }
+@@ -9551,9 +9754,114 @@ static bool mic_agc_on(void)
+ 	return vocoder_has(VOCODER_OPT_AGC) && ui_svc_setting_get(UI_SET_MIC_AGC) != 0;
+ }
+ 
++#if CONFIG_DMR_PRIVACY
++// Settings > Privacy is the radio-wide Basic Privacy, which a DMR channel uses only with its privacy on "Radio's" (the
++// VFO with its key on Default). The one in use with a key type of its own overrides it: why the rows are dimmed
++static const char *privacy_overridden(void)
++{
++	const radio_view_t *v = ui_view();
++	if (v->ch.mode != RADIO_MODE_DMR) {
++#if CONFIG_NXDN
++		if (v->ch.mode == RADIO_MODE_NXDN && v->nxdn.tx_aes_ready)
++			return v->vfo ? TR(SET_WHY_PRIVACY_VFO_AES, "The VFO uses its own: NXDN AES") :
++				TR(SET_WHY_PRIVACY_CHANNEL_AES, "This channel uses its own: NXDN AES");
++#endif
++#if CONFIG_P25
++		if (v->ch.mode == RADIO_MODE_P25 && v->p25.tx_encrypted_ready)
++			return v->vfo ? TR(SET_WHY_PRIVACY_VFO_P25, "The VFO uses its own: P25 key") :
++				TR(SET_WHY_PRIVACY_CHANNEL_P25, "This channel uses its own: P25 key");
++#endif
++		return TR(SET_WHY_PRIVACY_DMR_ONLY, "Only DMR channels use it");
++	}
++	uint8_t type = CP_DMR_PRIV_DEFAULT, key = v->ch.dmr_privacy_key;
++	if (v->vfo) {
++		if (v->ch.vfo_digital & VFO_DIG_DMR_OFF)
++			type = CP_DMR_PRIV_OFF;
++		else if (key != 0 && (v->ch.dmr_privacy == CP_DMR_PRIV_BASIC || v->ch.dmr_privacy == CP_DMR_PRIV_ENHANCED))
++			type = v->ch.dmr_privacy;
++		else if (v->ch.vfo_digital & VFO_DIG_DMR_AES128)
++			type = CP_DMR_PRIV_AES128;
++		else if (key != 0)
++			type = CP_DMR_PRIV_AES;
++	} else if (v->ch.kind == CODEPLUG_KIND_NONE && v->ch.dmr_privacy <= CP_DMR_PRIV_AES128) {
++		type = v->ch.dmr_privacy;	// a stored DMR channel's own (the CPS's or Edit channel's)
++	}
++	const char *name;
++	switch (type) {
++	case CP_DMR_PRIV_OFF: name = TR(VALUE_OFF, "Off"); break;
++	case CP_DMR_PRIV_BASIC: name = "Moto BP"; break;
++	case CP_DMR_PRIV_ENHANCED: name = "Moto EP"; break;
++	case CP_DMR_PRIV_AES: name = "AES-256"; break;
++	case CP_DMR_PRIV_AES128: name = "AES-128"; break;
++	default: return NULL;
++	}
++	static char why[48];
++	sbuf_t b;
++	sb_init(&b, why, sizeof why);
++	sb_str(&b, v->vfo ? TR(SET_WHY_PRIVACY_VFO, "The VFO uses its own: ") :
++		TR(SET_WHY_PRIVACY_CHANNEL, "This channel uses its own: "));
++	sb_str(&b, name);
++	if (type != CP_DMR_PRIV_OFF && key != 0) {
++		sb_chr(&b, ' ');
++		sb_u32(&b, key, 1);
++	}
++	return why;
++}
++#endif
++
++#if CONFIG_DMR_PRIVACY && CONFIG_CHANNEL_EDIT
++// Settings > Privacy > This channel's key: why it can't open (no key in this mode or channel), NULL if it can
++static const char *channel_key_why(void)
++{
++	const radio_view_t *v = ui_view();
++	if (v->vfo)
++		return ui_quick_key_tile() >= 0 ? NULL : TR(SET_WHY_KEY_NO_MODE, "No key in this mode");
++	bool air = false;
++#if CONFIG_AIR_AES
++	air = v->ch.mode == RADIO_MODE_P25 || v->ch.mode == RADIO_MODE_NXDN;
++#endif
++	if (v->channel_number == 0 || !(air || (v->ch.mode == RADIO_MODE_DMR && v->ch.kind == CODEPLUG_KIND_NONE)))
++		return TR(SET_WHY_KEY_NO_MODE, "No key in this mode");
++	return NULL;
++}
++
++static void channel_key_open(void)
++{
++	const radio_view_t *v = ui_view();
++	if (v->vfo) {
++		ui_quick_open_key();
++		return;
++	}
++	ui_push(SCR_CHANNEL, v->channel_number);
++	ced_build();
++	// The row the key is chosen on: DMR's type (its key row follows), NXDN's scrambler when on, else the AES key
++	static const uint8_t pick[] = { CE_DMR_PRIVACY,
++#if CONFIG_NXDN_SCRAMBLER
++		CE_NXDN_SCRAMBLER,
++#endif
++		CE_AES };
++	for (uint8_t p = 0; p < sizeof pick; p++) {
++#if CONFIG_NXDN_SCRAMBLER
++		if (pick[p] == CE_NXDN_SCRAMBLER && !ced_air.nxdn.scramble)
++			continue;
++#endif
++		for (uint8_t i = 0; i < ced_n; i++) {
++			if (ced_rows[i] == pick[p]) {
++				ui_frame()->focus = i;
++				return;
++			}
++		}
++	}
++}
++#endif
++
+ // Why a setting can't be used on this radio or in this build (the row is dimmed and OK says it), NULL if it can
+ static const char *set_why_not(const set_item_t *s)
+ {
++#if CONFIG_DMR_PRIVACY && CONFIG_CHANNEL_EDIT
++	if (s->type == ST_ACTION && s->id == SA_CHANNEL_KEY)
++		return channel_key_why();
++#endif
+ 	if (s->type == ST_ACTION)
+ 		return NULL;
+ 	switch (s->id) {
+@@ -9628,6 +9936,10 @@ static const char *set_why_not(const set_item_t *s)
+ 	case UI_SET_PRIVACY_KEY:
+ 		if (!(feats() & UI_FEAT_PRIVACY))
+ 			return TR(WHY_PRIVACY_NOT_IN_BUILD, "Privacy: not in this build");
++#if CONFIG_DMR_PRIVACY
++		if (privacy_overridden() != NULL)
++			return privacy_overridden();
++#endif
+ 		return s->id == UI_SET_PRIVACY_KEY && ui_svc_setting_get(UI_SET_PRIVACY_TYPE) == 0 ?
+ 			TR(SET_WHY_PICK_KEY_TYPE_FIRST, "Pick a key type first") : NULL;
+ 	case UI_SET_GPS:
+@@ -9669,6 +9981,16 @@ static void group_item(uint16_t i, ui_item_t *it)
+ 		str_copy(it->value, sizeof it->value, lang_name(lang_current()));
+ 	if (s->id == UI_SET_PRIVACY_KEY && s->type == ST_NUMBER && !edit && ui_svc_setting_get(UI_SET_PRIVACY_TYPE) == 0)
+ 		strcpy(it->value, "-");
++#if CONFIG_DMR_PRIVACY
++	// Overridden: the rows say whose key is in use instead of a radio-wide one that does nothing here
++	if ((s->id == UI_SET_PRIVACY_TYPE || s->id == UI_SET_PRIVACY_KEY) && privacy_overridden() != NULL) {
++		if (s->id == UI_SET_PRIVACY_TYPE && ui_view()->ch.mode == RADIO_MODE_DMR)
++			str_copy(it->value, sizeof it->value, ui_view()->vfo ? TR(SET_VALUE_PRIVACY_VFO, "VFO's") :
++				 TR(SET_VALUE_PRIVACY_CHANNEL, "Channel's"));
++		else
++			strcpy(it->value, "-");
++	}
++#endif
+ 	if (s->id == UI_SET_MIC_GAIN && !edit && mic_agc_on())
+ 		strcpy(it->value, "AGC");
+ 	if (edit)
+@@ -9759,6 +10081,9 @@ static void group_select(uint16_t i, bool hold)
+ #endif
+ 		case SA_RESET: ui_push(SCR_CONFIRM, 0); break;
+ 		case SA_LANGUAGE: ui_push(SCR_LANGUAGE, 0); break;
++#if CONFIG_DMR_PRIVACY && CONFIG_CHANNEL_EDIT
++		case SA_CHANNEL_KEY: channel_key_open(); break;
++#endif
+ #if DATA_IDS
+ 		case SA_DATA_SERVICES: ui_push(SCR_DATA_SERVICES, 0); break;
+ #if CONFIG_BACKLIGHT_TEST
+diff --git a/core/ui/ui_screens.h b/core/ui/ui_screens.h
+index 9c588b7..aec4621 100644
+--- a/core/ui/ui_screens.h
++++ b/core/ui/ui_screens.h
+@@ -58,6 +58,9 @@ typedef struct {
+ // A loaded privacy key for the visible channel, or the protection of an active voice transmission.
+ bool ui_voice_lock_for_tx(const radio_view_t *v);
+ bool ui_voice_clear_for_tx(const radio_view_t *v);
++bool ui_channel_wants_star(void);
++int ui_quick_key_tile(void);	// the VFO's key tile in Quick settings, -1 if this mode has none
++void ui_quick_open_key(void);	// Quick settings with that tile open	// channel editor: * types the edited row's key
+ 
+ #if CONFIG_DUAL_WATCH
+ // Dual watch (docs/ux/dual-watch.md): the two channels Home shows, A and B, each a channel of any zone or the VFO. Read
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index 57440e1..49041d4 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -4470,6 +4470,14 @@ static bool run_token(char *t, char *err, size_t len)
+ 		return true;
+ 	}
+ #endif
++	if (strcmp(t, "chpriv") == 0 && arg != NULL) {	// chpriv:<CP_DMR_PRIV_*>,<key>: the channel's own DMR privacy
++		view.ch.mode = RADIO_MODE_DMR;
++		view.ch.dmr_privacy = (uint8_t)strtoul(arg, NULL, 10);
++		const char *k = strchr(arg, ',');
++		view.ch.dmr_privacy_key = k != NULL ? (uint8_t)strtoul(k + 1, NULL, 10) : 0;
++		changed();
++		return true;
++	}
+ 	if (strcmp(t, "nokeys-aes128") == 0) {	// no DMR AES-128 key loaded
+ 		sim_no_aes128 = true;
+ 		return true;
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index eeaafd1..8b96090 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -235,6 +235,18 @@ static const flow_t flows[] = {
+ #if CONFIG_NXDN_SCRAMBLER
+ 	{ "NXDN scrambler installed key", "scrambler-key dlmode:nxdn ok 5 up up up ok up up", "ok up ok long:ok",
+ 	  "writes=1 saved_scrambler_id=7 toast=Saved_as_channel_41", 4, true },
++#endif
++	// * on a key row of the channel editor types a key for it on the radio: its ID, then the key
++	{ "Channel key: * types an EP key", "ok 5 up up up ok up up",
++	  "ok up up up ok down ok quick 1 2 ok 1 2 3 4 5 6 7 8 9 0 ok",
++	  "screen=channel focus=Key_ID shows=12 toast=Key_saved:_OK_picks_it", 22, false },
++	{ "Channel key: a short EP key is refused", "ok 5 up up up ok up up", "ok up up up ok down ok quick 1 2 ok 1 2 3 ok",
++	  "screen=channel focus=Key_ID toast=Key:_10_hex_digits", 15, false },
++	{ "Channel key: * on Basic does nothing", "ok 5 up up up ok up up", "ok up up ok down ok quick",
++	  "screen=channel focus=Key_ID", 7, false },
++#if CONFIG_NXDN_SCRAMBLER
++	{ "Channel key: * types a scrambler seed", "dlmode:nxdn ok 5 up up up ok up up", "expect:focus=NXDN_scrambler ok quick expect:screen=key-text 9 ok 1 2 3 4 5 ok expect:screen=channel ok long:ok",
++	  "writes=1 saved_scrambler_id=9", 12, true },
+ #endif
+ 	{ "NXDN RAN: saved with the channel", "dlmode:nxdn ok 5 up up up ok down down down ok 1 7 ok", "long:ok",
+ 	  "writes=1 toast=Saved_as_channel_41", 1, true },
+@@ -1040,9 +1052,31 @@ static const flow_t flows[] = {
+ 	{ "S a private call lights the screen", "", "privcall:91", "wake=1", 0, false },
+ 	{ "S an emergency lights the screen", "", "emergency:91", "wake=1", 0, false },
+ 	{ "S nothing new, no wake", "", "wait:1000", "wake=0", 0, false },
+-	{ "S privacy key typed", "", "ok 7 4 ok down ok 1 2 3 ok", "set31=1 set32=123", 10, false },
+-	{ "S privacy key out of range", "ok 7 4 ok down", "ok 3 0 0 ok", "toast=Not_changed set32=0", 5, false },
+-	{ "S privacy key needs a type", "ok 7 4 down", "ok", "toast=Pick_a_key", 1, false },
++	{ "S privacy key typed", "", "ok 7 4 down ok down ok 1 2 3 ok", "set31=1 set32=123", 11, false },
++	{ "S privacy key out of range", "ok 7 4 down ok down", "ok 3 0 0 ok", "toast=Not_changed set32=0", 5, false },
++	{ "S privacy key needs a type", "ok 7 4 down down", "ok", "toast=Pick_a_key", 1, false },
++	// Settings > Privacy is dimmed while the channel or VFO in use has a key type of its own, and says which
++#if CONFIG_AIR_AES	// the VFO's key tile
++	{ "S privacy overridden by the VFO's key", "vfokey quick 4 back", "quick 5 7 ok back ok 7 4 down ok",
++	  "toast=The_VFO_uses_its_own:_AES-256_7", 10, false },
++#endif
++	{ "S privacy overridden by the channel's EP key", "chpriv:3,12", "ok 7 4 down ok",
++	  "toast=This_channel_uses_its_own:_Moto_EP_12", 5, false },
++	{ "S privacy shows the channel's", "chpriv:1,3", "ok 7 4 down", "shows=Channel's", 4, false },
++	{ "S privacy dimmed off DMR", "dlmode:nxdn", "ok 7 4 down ok", "toast=Only_DMR_channels_use_it", 5, false },
++	{ "S privacy editable on the channel's Radio's", "chpriv:0,0", "ok 7 4 down ok", "set31=1", 5, false },
++	// This channel's key: the channel editor on its key rows; the VFO's: Quick settings with the key tile open
++	{ "S privacy: this channel's key", "chpriv:3,12", "ok 7 4 ok", "screen=channel focus=Privacy", 4, false },
++	{ "S privacy: this channel's key, Back returns", "chpriv:3,12", "ok 7 4 ok back", "screen=group", 5, false },
++	{ "S privacy: no key on FM", "dlmode:fm", "ok 7 4 ok", "toast=No_key_in_this_mode", 4, false },
++#if CONFIG_AIR_AES
++	{ "S privacy: the VFO's key", "vfokey quick 4 back", "ok 7 4 ok", "screen=quick shows=AES", 4, false },
++	{ "S privacy: the VFO's key, typed", "vfokey quick 4 back", "ok 7 4 ok 7 ok", "vfoaes=7", 6, false },
++#endif
++#if CONFIG_AIR_AES	// without it the VFO has no key of its own: the row above is dimmed and skipped
++	{ "S privacy editable on the VFO's Default", "vfokey quick 4 back", "ok 7 4 down ok down ok 1 2 3 ok",
++	  "set31=1 set32=123", 11, false },
++#endif
+ 	{ "S number typed", "", "ok 7 3 down down ok 3 ok", "sq=5 set12=3", 8, false },
+ 	{ "S voice prompts not built", "ok 7 1 down down down down down down down down down", "ok", "toast=Voice_prompts", 1, false },
+ 	{ "S mode tile in the VFO", "ok 4 up ok", "quick 4", "toast=VFO:_DMR mode=dmr temporary=0 vfo=1", 2, false },

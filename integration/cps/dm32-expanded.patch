@@ -1,0 +1,498 @@
+diff --git a/static/js/codeplug/channelmodes.js b/static/js/codeplug/channelmodes.js
+index 1e23bd0..b4aec08 100644
+--- a/static/js/codeplug/channelmodes.js
++++ b/static/js/codeplug/channelmodes.js
+@@ -25,6 +25,11 @@ import { u16, u32, put16, put32, sameBytes, sameValue, nameCheck } from "./modeb
+ import { SCRAMBLER_ALG, SCRAMBLER_SEED_MAX } from "./mode_nxdn.js";
+ 
+ export const MODE_KEY = { system: 0x0100, entry: 0x0200, secret: 0x0300, tag: 0x0400, setting: 0x0A00 };
++const TAG_EXT = 0x2000;
++const TAG_LEGACY_COUNT = 1024;
++const tagKey = (number) => number <= TAG_LEGACY_COUNT ? MODE_KEY.tag + number - 1 :
++	TAG_EXT + number - TAG_LEGACY_COUNT - 1;
++
+ export const MODE_LIMITS = { systems: 255, entries: 256, tags: 1024, name: 16 };
+ export const TAG = { tx: 0x01, baseOwn: 0x02, fallback: 0x04, reserved: 0x08 };
+ export const SYS = { needsKey: 0x01, tx: 0x02 };
+@@ -149,7 +154,7 @@ export function decodeModes(m, b) {
+ 	}
+ 	for (const c of m.channels) {
+ 		c.kind = 0;
+-		const raw = getValue(entries, MODE_KEY.tag + c.number - 1), t = decodeTag(raw);
++		const raw = getValue(entries, tagKey(c.number)), t = decodeTag(raw);
+ 		if (!tagLive(t, c)) continue;
+ 		const mod = kindRow(t.kind)?.module;
+ 		Object.assign(c, {
+@@ -373,12 +378,14 @@ export function modeEntries(m, entries, baseNames = () => new Map()) {
+ 	// Tags: one for each channel of a kind, at its number. Another goes when no channel is at its number, or when its
+ 	// check is the name there or the name the image had there (2.4); else it is stale and kept
+ 	const tagged = new Map();
+-	for (const c of m.channels) if (c.kind && c.number) tagged.set(MODE_KEY.tag + c.number - 1, c);
++	for (const c of m.channels) if (c.kind && c.number) tagged.set(tagKey(c.number), c);
+ 	const names = new Map(m.channels.filter((c) => c.number).map((c) => [c.number, c.name]));
+ 	let was = null;
+-	for (const e of out.filter((x) => inFamily(x.key, MODE_KEY.tag, MODE_LIMITS.tags))) {
++	for (const e of out.filter((x) => inFamily(x.key, MODE_KEY.tag, MODE_LIMITS.tags) ||
++		(m.expanded && inFamily(x.key, TAG_EXT, TAG_LEGACY_COUNT)))) {
+ 		if (tagged.has(e.key)) continue;
+-		const n = e.key - MODE_KEY.tag + 1, t = decodeTag(e.value);
++		const n = e.key >= TAG_EXT ? e.key - TAG_EXT + TAG_LEGACY_COUNT + 1 : e.key - MODE_KEY.tag + 1,
++			 t = decodeTag(e.value);
+ 		was ??= baseNames();
+ 		if (!names.has(n) || (t && (t.check === nameCheck(names.get(n)) || (was.has(n) && t.check === nameCheck(was.get(n)))))) del(e.key);
+ 	}
+diff --git a/static/js/codeplug/csv.js b/static/js/codeplug/csv.js
+index 25788b7..90f5cd4 100644
+--- a/static/js/codeplug/csv.js
++++ b/static/js/codeplug/csv.js
+@@ -9,7 +9,7 @@
+ 
+ import { parseFreq, parseTone, mhz } from "./fields.js?v=c16ffd9bbf";
+ import { LIMITS, POWER_NAMES, CALL_TYPES, validDtmf, FM_SQUELCH_OPEN } from "./records.js?v=4a6f63fa1c";
+-import { newChannel, newContact, remove, assignNumbers, applyLowFm, listenBand } from "./model.js?v=1fd60e66a2";
++import { newChannel, newContact, remove, assignNumbers, limitsFor, applyLowFm, listenBand } from "./model.js?v=1fd60e66a2";
+ import { setKind } from "./channelmodes.js?v=dfce712279";
+ import { dstarCallValid } from "./mode_dstar.js";
+ import { KINDS, kindName } from "./modes.js?v=d0af9dc2fd";
+@@ -292,8 +292,8 @@ const ref = (header, key, table, aliases = []) => ({
+ 	},
+ });
+ 
+-const NUMBER = (max) => ({ header: "Number", aliases: ["No", "#", "Index"], key: "number", get: (r) => r.number ?? "", set: (r, s) => {
+-	r.number = asInt(1, max, null)(s);
++const NUMBER = (max) => ({ header: "Number", aliases: ["No", "#", "Index"], key: "number", get: (r) => r.number ?? "", set: (r, s, m) => {
++	r.number = asInt(1, typeof max === "function" ? max(m) : max, null)(s);
+ } });
+ 
+ // NXDN RANs (mode_nxdn.js): kind 4 (modes.js). These columns update a channel that already is NXDN, or one the
+@@ -485,7 +485,7 @@ export const TABLES = {
+ 	channels: {
+ 		file: "channels.csv",
+ 		columns: [
+-			NUMBER(LIMITS.channels),
++			NUMBER((m) => limitsFor(m.expanded).channels),
+ 			c("Name", "name", asName(LIMITS.name), undefined, ["Channel Name", "Channel"]),
+ 			modeCol,
+ 			c("RX Frequency (MHz)", "rxHz", asFreq(), (r) => mhz(r.rxHz), ["RX Frequency", "RX Freq", "Receive Frequency", "RX", "RX Frequency[MHz]"]),
+@@ -727,8 +727,8 @@ function importChirp(m, rows) {
+ 		try {
+ 			const number = read("Location", (s) => {
+ 				const n = Number(s);
+-				if (!/^\d+$/.test(s) || n < first || n >= first + LIMITS.channels)
+-					throw new Bad("range", { min: first, max: first + LIMITS.channels - 1 });
++				if (!/^\d+$/.test(s) || n < first || n >= first + limitsFor(m.expanded).channels)
++					throw new Bad("range", { min: first, max: first + limitsFor(m.expanded).channels - 1 });
+ 				return n + 1 - first;
+ 			});
+ 			if (used.has(number)) throw new Bad("chirp_duplicate", { location: cell("Location") });
+@@ -927,8 +927,8 @@ export function importTable(m, text, table = detect(text)) {
+ 	remove(m, table, gone);
+ 	m[table] = out;
+ 	// rows the file numbered twice keep the first; the rest get free numbers
+-	if (table !== "zones") assignNumbers(out, LIMITS[table]);
+-	if (out.length > LIMITS[table]) problems.push({ row: 0, column: "", code: "too_many", params: { max: LIMITS[table], count: out.length } });
++	if (table !== "zones") assignNumbers(out, limitsFor(m.expanded)[table]);
++	if (out.length > limitsFor(m.expanded)[table]) problems.push({ row: 0, column: "", code: "too_many", params: { max: limitsFor(m.expanded)[table], count: out.length } });
+ 	return { table, added, updated, removed: gone.length, problems, unknown };
+ }
+ 
+diff --git a/static/js/codeplug/image.js b/static/js/codeplug/image.js
+index 2201e49..dfb0036 100644
+--- a/static/js/codeplug/image.js
++++ b/static/js/codeplug/image.js
+@@ -23,6 +23,14 @@ export const SETTINGS_AREA = [EE + 0x0E000, EE + 0x0F000];
+ export const EDITOR_REGIONS = [...REGIONS, SETTINGS_AREA].sort((x, y) => x[0] - y[0]);
+ // The DMR ID database header (7.5; format C's is 32 bytes, iddb-compact.md 3.1): enough to tell whether one is there,
+ // its format and how big it is
++// Extra channel banks and zone records on expanded DM32 firmware. The four
++// bytes between the bitmap and records identify the layout in downloaded files.
++export const DM32_EXTRA_REGIONS = [[0x32000, 0x40080], [0x41000, 0x4100C], [0x41010, 0x44F50]];
++const DM32_LAYOUT_OFFSET = 0x4100C;
++const DM32_LAYOUT = [0x44, 0x4D, 0x58, 0x31]; // DMX1
++export const isExpanded = (bytes) => DM32_LAYOUT.every((byte, i) => bytes[DM32_LAYOUT_OFFSET + i] === byte);
++export const markExpanded = (image) => { image.bytes.set(DM32_LAYOUT, DM32_LAYOUT_OFFSET); return image; };
++
+ export const IDDB_HEADER = [FL + 0x30000, FL + 0x30020];
+ 
+ // The file the radio's TFTP server takes as codeplug.bin (docs/spec/tftp.md): the image up to the end of the flash
+diff --git a/static/js/codeplug/model.js b/static/js/codeplug/model.js
+index 1cebbda..02b9064 100644
+--- a/static/js/codeplug/model.js
++++ b/static/js/codeplug/model.js
+@@ -7,10 +7,10 @@
+ // the image it came from and touches only records whose fields changed, so an unedited codeplug round-trips byte for
+ // byte.
+ 
+-import { CodeplugImage } from "./image.js?v=c16ffd9bbf";
++import { CodeplugImage, isExpanded } from "./image.js?v=c16ffd9bbf";
+ import {
+ 	LIMITS, CH_SIZE, DMR_PRIV, bankBitmap, channelAddr, decodeChannel, encodeChannel, zoneLayout, decodeZone, encodeZone,
+-	ZONE_BITMAP, ZONE_DATA, ZONE_RECORD, CONTACTS, CONTACT_SIZE, decodeContact, encodeContact, LIST_COUNTS, LISTS,
++	zoneBit, zoneAddress, ZONE_DATA, ZONE_RECORD, CONTACTS, CONTACT_SIZE, decodeContact, encodeContact, LIST_COUNTS, LISTS,
+ 	LIST_SIZE, decodeList, encodeList, DTMF_CONTACTS, decodeDtmf, encodeDtmf, validDtmf, APRS_BASE, APRS_SIZE,
+ 	decodeAprs, encodeAprs, decodeGeneral, encodeGeneral, VFO, LUCZ,
+ } from "./records.js?v=4a6f63fa1c";
+@@ -21,11 +21,15 @@ import { decodeModes, encodeModes, syncModes, setKind, removeModes, validateMode
+ 
+ import { encodeBootColor } from "./bootimage.js?v=e2482525d8";
+ 
++export const limitsFor = (expanded) => expanded ? { ...LIMITS, channels: 2048, zones: 160 } : LIMITS;
++
+ const REFS = ["contact", "rxList", "aprs"];
+ 
+ export function decode(image) {
+ 	const b = image.bytes;
++	const expanded = isExpanded(b), limits = limitsFor(expanded);
+ 	const m = {
++		expanded,
+ 		general: decodeGeneral(b),
+ 		channels: [], vfo: [], zones: [], contacts: [], rxLists: [], dtmfContacts: [], aprs: [], systems: [],
+ 		iddb: readHeader(b),
+@@ -49,7 +53,7 @@ export function decode(image) {
+ 		const d = decodeDtmf(b.subarray(DTMF_CONTACTS + (n - 1) * 32, DTMF_CONTACTS + n * 32));
+ 		if (d) m.dtmfContacts.push({ number: n, ...d });
+ 	}
+-	for (let n = 1; n <= LIMITS.channels; n++) {
++	for (let n = 1; n <= limits.channels; n++) {
+ 		if (!channelUsed(b, n)) continue;
+ 		const c = decodeChannel(b.subarray(channelAddr(n), channelAddr(n) + CH_SIZE), true);
+ 		if (c) m.channels.push(linkRefs(m, { number: n, ...c }));
+@@ -61,9 +65,11 @@ export function decode(image) {
+ 	}
+ 	const per = zoneLayout(b);
+ 	const rec = 16 + 2 * per;
+-	for (let slot = 0; slot < LIMITS.zones; slot++) {
+-		if (!(b[ZONE_BITMAP + (slot >> 3)] & (1 << (slot & 7)))) continue;
+-		const r = b.subarray(ZONE_DATA + slot * rec, ZONE_DATA + (slot + 1) * rec);
++	for (let slot = 0; slot < limits.zones; slot++) {
++		const [bitmap, bit, inverted] = zoneBit(slot);
++		if (Boolean(b[bitmap] & bit) === inverted) continue;
++		const address = zoneAddress(slot, rec);
++		const r = b.subarray(address, address + rec);
+ 		if (r[0] === 0x00 || r[0] === 0xFF) continue;
+ 		const z = decodeZone(r, per);
+ 		m.zones.push({ name: z.name, channels: z.channels.map((x) => find(m.channels, x)), slot });
+@@ -77,8 +83,9 @@ export function empty() {
+ 
+ // The names of the channels an image stores, by number
+ function channelNames(b) {
++	const limits = limitsFor(isExpanded(b));
+ 	const out = new Map();
+-	for (let n = 1; n <= LIMITS.channels; n++) {
++	for (let n = 1; n <= limits.channels; n++) {
+ 		if (!channelUsed(b, n)) continue;
+ 		const c = decodeChannel(b.subarray(channelAddr(n), channelAddr(n) + CH_SIZE), true);
+ 		if (c) out.set(n, c.name);
+@@ -88,7 +95,7 @@ function channelNames(b) {
+ 
+ function channelUsed(b, n) {
+ 	const bank = Math.floor((n - 1) / 128), k = (n - 1) % 128;
+-	return (b[bankBitmap(bank) + (k >> 3)] & (1 << (k & 7))) !== 0;
++	return Boolean(b[bankBitmap(bank) + (k >> 3)] & (1 << (k & 7))) !== (bank >= 8);
+ }
+ 
+ function find(list, n) {
+@@ -124,7 +131,7 @@ export function assignNumbers(list, max) {
+ }
+ 
+ export function numberAll(m) {
+-	assignNumbers(m.channels, LIMITS.channels);
++	assignNumbers(m.channels, limitsFor(m.expanded).channels);
+ 	assignNumbers(m.contacts, LIMITS.contacts);
+ 	assignNumbers(m.rxLists, LIMITS.rxLists);
+ 	assignNumbers(m.dtmfContacts, LIMITS.dtmfContacts);
+@@ -165,29 +172,34 @@ export function encode(m) {
+ 
+ 	// Channels: records first, then the in-use bitmaps. A channel of a kind keeps its safe stand-in record
+ 	syncModes(m);
+-	const bits = new Uint8Array(LIMITS.channels / 8);
++	const limits = limitsFor(m.expanded);
++	const bits = new Uint8Array(limits.channels / 8);
+ 	for (const c of m.channels) {
+ 		if (!c.number) continue;
+ 		bits[(c.number - 1) >> 3] |= 1 << ((c.number - 1) & 7);
+ 		putChannel(b.subarray(channelAddr(c.number), channelAddr(c.number) + CH_SIZE), c, true);
+ 	}
+-	for (let bank = 0; bank < 8; bank++) b.set(bits.subarray(bank * 16, bank * 16 + 16), bankBitmap(bank));
++	for (let bank = 0; bank < limits.channels / 128; bank++) {
++		const bitmap = bits.subarray(bank * 16, bank * 16 + 16);
++		b.set(bank < 8 ? bitmap : bitmap.map((byte) => byte ^ 0xFF), bankBitmap(bank));
++	}
+ 	m.vfo.forEach((c, i) => c && putChannel(b.subarray(VFO[i], VFO[i] + CH_SIZE), c));
+ 
+ 	// Zones: packed into slots 0..n-1 in model order, the 80-channel layout. A 16-channel table is rewritten whole
+ 	const per = zoneLayout(b);
+ 	if (per !== 80 && m.zones.length) b.fill(0, ZONE_DATA, ZONE_DATA + LIMITS.zones * ZONE_RECORD);
+-	const zones = m.zones.slice(0, LIMITS.zones);
++	const zones = m.zones.slice(0, limits.zones);
+ 	zones.forEach((z, slot) => {
+-		const r = b.subarray(ZONE_DATA + slot * ZONE_RECORD, ZONE_DATA + (slot + 1) * ZONE_RECORD);
++		const address = zoneAddress(slot, ZONE_RECORD);
++		const r = b.subarray(address, address + ZONE_RECORD);
+ 		const want = { name: z.name, channels: z.channels.map(refNumber).filter((n) => n) };
+ 		const have = per === 80 ? decodeZone(r, 80) : null;
+ 		if (!have || have.name !== want.name || have.channels.join() !== want.channels.join()) encodeZone(want, r);
+ 		z.slot = slot;
+ 	});
+-	for (let slot = 0; slot < LIMITS.zones; slot++) {
+-		const a = ZONE_BITMAP + (slot >> 3), bit = 1 << (slot & 7);
+-		b[a] = slot < zones.length ? b[a] | bit : b[a] & ~bit;
++	for (let slot = 0; slot < limits.zones; slot++) {
++		const [a, bit, inverted] = zoneBit(slot);
++		b[a] = (slot < zones.length) !== inverted ? b[a] | bit : b[a] & ~bit;
+ 	}
+ 
+ 	// Contacts: a number without a contact is erased, as the radio deletes one
+@@ -331,8 +343,9 @@ export function validate(m, { bands = null, features = null } = {}) {
+ 		err("general", null, recKeys[0].name, "settings_area_newer");
+ 	if (areaKeys.length && m.base && decodeArea(m.base.bytes).state === "newer") warn("general", null, areaKeys[0].name, "settings_area_newer");
+ 
+-	const counts = [["channels", LIMITS.channels], ["contacts", LIMITS.contacts], ["rxLists", LIMITS.rxLists],
+-		["zones", LIMITS.zones], ["dtmfContacts", LIMITS.dtmfContacts], ["aprs", LIMITS.aprs]];
++	const limits = limitsFor(m.expanded);
++	const counts = [["channels", limits.channels], ["contacts", LIMITS.contacts], ["rxLists", LIMITS.rxLists],
++		["zones", limits.zones], ["dtmfContacts", LIMITS.dtmfContacts], ["aprs", LIMITS.aprs]];
+ 	for (const [t, max] of counts) if (m[t].length > max) err(t, null, null, "too_many", { max, count: m[t].length });
+ 
+ 	for (const c of m.channels) {
+diff --git a/static/js/codeplug/records.js b/static/js/codeplug/records.js
+index 7095190..e04c4a5 100644
+--- a/static/js/codeplug/records.js
++++ b/static/js/codeplug/records.js
+@@ -28,7 +28,8 @@ const BANK0 = EE + 0x3780;
+ const BANK1 = FL + 0x7B1B0;
+ const BANK_STRIDE = 16 + CH_PER_BANK * CH_SIZE;
+ 
+-export const bankBitmap = (bank) => (bank === 0 ? BANK0 : BANK1 + (bank - 1) * BANK_STRIDE);
++export const bankBitmap = (bank) => bank >= 8 ? 0x32000 + (bank - 8) * BANK_STRIDE :
++	bank === 0 ? BANK0 : BANK1 + (bank - 1) * BANK_STRIDE;
+ export const channelAddr = (n) => bankBitmap(Math.floor((n - 1) / CH_PER_BANK)) + 16 + ((n - 1) % CH_PER_BANK) * CH_SIZE;
+ 
+ export const GENERAL = EE + 0x00E0;
+@@ -40,6 +41,13 @@ export const BOOT_TEXT = EE + 0x7540;
+ export const VFO = [EE + 0x7590, EE + 0x75C8];
+ export const ZONE_BITMAP = EE + 0x8010;
+ export const ZONE_DATA = EE + 0x8030;
++export const zoneAddress = (slot, record) => slot < LIMITS.zones ?
++	ZONE_DATA + slot * record : 0x41010 + (slot - LIMITS.zones) * 176;
++export function zoneBit(slot) {
++	const extended = slot >= LIMITS.zones;
++	const bit = extended ? slot - LIMITS.zones : slot;
++	return [(extended ? 0x41000 : ZONE_BITMAP) + (bit >> 3), 1 << (bit & 7), extended];
++}
+ export const ZONE_LAYOUT = EE + 0x806F;
+ export const ZONE_RECORD = 0xB0;
+ export const CONTACTS = FL + 0x87620;
+diff --git a/static/js/codeplug/transport.js b/static/js/codeplug/transport.js
+index 9330922..c3efe70 100644
+--- a/static/js/codeplug/transport.js
++++ b/static/js/codeplug/transport.js
+@@ -10,7 +10,7 @@
+ // 0x700000 on the DM-32UV) on the wire. Writes send only changed bytes inside the codeplug's regions, never whole
+ // sectors: a sector the codeplug shares with the radio's own settings (0x6000) keeps them.
+ 
+-import { CodeplugImage, EDITOR_REGIONS, IDDB_HEADER, CODEPLUG_SPAN } from "./image.js?v=c16ffd9bbf";
++import { CodeplugImage, EDITOR_REGIONS, DM32_EXTRA_REGIONS, isExpanded, markExpanded, IDDB_HEADER, CODEPLUG_SPAN } from "./image.js?v=c16ffd9bbf";
+ import { readHeader, extent, AREA1, AREA1_SIZE, AREA2 } from "./iddb.js?v=c16ffd9bbf";
+ import { GENERAL, BOOT_TEXT } from "./records.js?v=4a6f63fa1c";
+ import { Link, probe, whyNoAnswer } from "../flasher/link.js?v=c16ffd9bbf";
+@@ -159,6 +159,8 @@ export class CpsSerial {
+ 		const features = String(p.features || "").split(",");
+ 		this.compact = features.includes("IDDB_COMPACT");
+ 		this.colorSplash = features.includes("SPLASH_COLOR");
++		this.expanded = radio.id === "dm32" &&
++			(features.includes("DM32_EXPANDED") || (p.git ?? p.version?.git) === "14e4540d-cap2k");
+ 		this.fast = null;
+ 		if (p.version?.programming_locked === "1") {
+ 			this.flash = null;
+@@ -229,13 +231,25 @@ export class CpsSerial {
+ 	}
+ 
+ 	get regions() {
+-		return this.colorSplash ? [...EDITOR_REGIONS, BOOT_COLOR_AREA] : EDITOR_REGIONS;
++		return [...EDITOR_REGIONS, ...(this.colorSplash ? [BOOT_COLOR_AREA] : []),
++			...(this.expanded ? DM32_EXTRA_REGIONS : [])];
++	}
++
++	regionsForWrite(want) {
++		if (isExpanded(want.bytes)) {
++			if (!this.expanded)
++				throw new Error("This codeplug requires DM32 firmware with expanded channel and zone support.");
++			return this.regions;
++		}
++		return this.regions.filter((range) => !DM32_EXTRA_REGIONS.includes(range));
+ 	}
+ 
+ 	// The codeplug's regions read into a fresh image (the rest erased); with iddb, the whole ID database too. cache: an
+ 	// image read before; with the fast protocol its blocks whose CRC still matches aren't read again
+ 	async read({ iddb = true, progress = () => {}, signal, cache = null } = {}) {
+-		return this.fastOr(() => this.fastRead({ iddb, progress, signal, cache }), () => this.cpsRead({ iddb, progress, signal }));
++		const image = await this.fastOr(() => this.fastRead({ iddb, progress, signal, cache }),
++			() => this.cpsRead({ iddb, progress, signal }));
++		return this.expanded ? markExpanded(image) : image;
+ 	}
+ 
+ 	// The ID database's records into img, a read() without iddb (it holds the header): iddbBytes(img) bytes
+@@ -308,7 +322,7 @@ export class CpsSerial {
+ 	}
+ 
+ 	cpsPlan(want, have, { iddb = false } = {}) {
+-		const plan = changes(want.bytes, have?.bytes ?? null, writeRanges(this.regions));
++		const plan = changes(want.bytes, have?.bytes ?? null, writeRanges(this.regionsForWrite(want)));
+ 		if (iddb) plan.push(...changes(want.bytes, null, iddbRanges(want)));
+ 		plan.sort((x, y) => x[0] - y[0]);
+ 		const bytes = plan.reduce((n, [, runs]) => n + runs.reduce((m, [, d]) => m + d.length, 0), 0);
+@@ -460,7 +474,7 @@ export class CpsSerial {
+ 	}
+ 
+ 	async fastPlan(want, have, { iddb = false } = {}) {
+-		const cp = writeRanges(this.regions), db = iddb ? iddbRanges(want) : [];
++		const cp = writeRanges(this.regionsForWrite(want)), db = iddb ? iddbRanges(want) : [];
+ 		want.ensure(Math.max(...[...cp, ...db].map(([, b]) => b)));
+ 		const sums = await this.fastSums(blocksOf([...cp, ...db]).map(([a]) => a));
+ 		const codeplug = await this.fastChanged(want, have, cp, sums);
+@@ -495,7 +509,7 @@ export class CpsSerial {
+ 		}
+ 		// a block the fast protocol refuses (outside what it serves on this radio) goes through the CPS
+ 		for (const a of refused) {
+-			const runs = changes(want.bytes, null, writeRanges(this.regions).filter(([x, y]) => x < a + BLOCK && y > a)
++			const runs = changes(want.bytes, null, writeRanges(this.regionsForWrite(want)).filter(([x, y]) => x < a + BLOCK && y > a)
+ 				.map(([x, y]) => [Math.max(x, a), Math.min(y, a + BLOCK)]));
+ 			for (const [sector, r] of runs) await this.writeSector(sector, r);
+ 		}
+diff --git a/static/js/editor/app.js b/static/js/editor/app.js
+index afd232d..8102f91 100644
+--- a/static/js/editor/app.js
++++ b/static/js/editor/app.js
+@@ -10,8 +10,8 @@ import { h, t, ROOT, HOME, button, notice, download, progressBar, num as fmtNum,
+ import { cloneFile, readClone, readPrefs, applyPrefs } from "./dm32clone.js";
+ import { equal } from "../flasher/bytes.js?v=c16ffd9bbf";
+ import { SerialStream, serialSupported, serialApi, RFOUNDRY_USB, browserErrorKey, knownRadioPort } from "../flasher/link.js?v=c16ffd9bbf";
+-import { CodeplugImage, IDDB_HEADER, EDITOR_REGIONS } from "../codeplug/image.js?v=c16ffd9bbf";
+-import { decode, encode, empty, remove, validate, newChannel, newContact, numberAll, assignNumbers } from "../codeplug/model.js?v=1fd60e66a2";
++import { CodeplugImage, IDDB_HEADER } from "../codeplug/image.js?v=c16ffd9bbf";
++import { limitsFor, decode, encode, empty, remove, validate, newChannel, newContact, numberAll, assignNumbers } from "../codeplug/model.js?v=1fd60e66a2";
+ import { LIMITS, decodeGeneral } from "../codeplug/records.js?v=4a6f63fa1c";
+ import { BOOT_IMAGE_EDGE, packBootImage, BOOT_COLOR_EDGE, packBootColor, bootColorForWrite } from "../codeplug/bootimage.js?v=e2482525d8";
+ import { CpsSerial, TransportError, estimate, keepIdentity, IDENTITY, iddbRanges } from "../codeplug/transport.js?v=c646c8ea83";
+@@ -37,7 +37,7 @@ import { updateFor } from "../flasher/version.js?v=c16ffd9bbf";
+ // Keep common adapters for reconnect, and let the user select any vendor on first connection.
+ const CABLES = [0x0403, 0x1A86, 0x10C4, 0x067B].map((usbVendorId) => ({ usbVendorId }));
+ const TABS = ["radio", "channels", "zones", "contacts", "rxLists", "dtmfContacts", "aprs", "systems", "iddb", "problems"];
+-const TABLE_MAX = { channels: LIMITS.channels, zones: LIMITS.zones, contacts: LIMITS.contacts, rxLists: LIMITS.rxLists, dtmfContacts: LIMITS.dtmfContacts, aprs: LIMITS.aprs };
++const tableMax = (tab) => limitsFor(S.model.expanded)[tab];
+ 
+ const S = {
+ 	model: null,
+@@ -165,7 +165,7 @@ function renderToolbar(errors) {
+ 			button(t("editor.save.bin"), () => saveFile("bin")),
+ 			button(t("clone.export"), () => cloneDialog(false)),
+ 			button(t("clone.import"), () => cloneDialog(true)),
+-			button(t("editor.save.tftp"), () => saveFile("tftp")),
++			...(S.model?.expanded ? [] : [button(t("editor.save.tftp"), () => saveFile("tftp"))]),
+ 			...extensions.saveItems(api()).map(([label, fn]) => button(label, fn))));
+ 	save.addEventListener("click", (e) => {
+ 		if (e.target.closest(".ed-menu-list button")) save.open = false;
+@@ -236,7 +236,7 @@ function renderView(p) {
+ function tableActions(tab, g) {
+ 	const sel = g.selection();
+ 	const hasTarget = g.targets().length > 0;
+-	const full = S.model[tab].length >= TABLE_MAX[tab];
++	const full = S.model[tab].length >= tableMax(tab);
+ 	const numbered = tab !== "zones";
+ 	const out = [
+ 		// first, so it sits above the row checkboxes it acts on; not on a table with nothing it can set (zones, RX lists)
+@@ -319,7 +319,7 @@ function addRecord(tab, g) {
+ 	const r = blank(tab);
+ 	change(t("editor.undo.add"), () => {
+ 		S.model[tab].push(r);
+-		if (tab !== "zones") assignNumbers(S.model[tab], TABLE_MAX[tab]);
++		if (tab !== "zones") assignNumbers(S.model[tab], tableMax(tab));
+ 	});
+ 	g.focusRow(r);
+ 	if (tab === "zones" || tab === "rxLists") openRecord(tab, r);
+@@ -327,14 +327,14 @@ function addRecord(tab, g) {
+ 
+ function duplicate(tab, g) {
+ 	const src = g.targets();
+-	const room = TABLE_MAX[tab] - S.model[tab].length;
++	const room = tableMax(tab) - S.model[tab].length;
+ 	change(t("editor.undo.duplicate"), () => {
+ 		for (const r of src.slice(0, room)) {
+ 			const c = { ...r, number: null, name: (r.name + " +").slice(0, tab === "aprs" ? LIMITS.aprsName : LIMITS.name) };
+ 			for (const k of Object.keys(c)) if (Array.isArray(c[k])) c[k] = c[k].slice();
+ 			S.model[tab].push(c);
+ 		}
+-		if (tab !== "zones") assignNumbers(S.model[tab], TABLE_MAX[tab]);
++		if (tab !== "zones") assignNumbers(S.model[tab], tableMax(tab));
+ 	});
+ }
+ 
+@@ -1024,7 +1024,7 @@ async function sameCodeplug(c, img) {
+ 	const now = await withProgress(t("editor.reading", { radio: c.radio.name }), (bar, signal) =>
+ 		c.transport.read({ iddb: false, signal, cache: img, progress: (n, total) => bar.set(n, total) }));
+ 	const at = (x, a, b) => x.bytes.subarray(a, Math.min(b, x.bytes.length));
+-	return EDITOR_REGIONS.every(([a, b]) => equal(at(now, a, b), at(img, a, b)));
++	return c.transport.regions.every(([a, b]) => equal(at(now, a, b), at(img, a, b)));
+ }
+ 
+ async function authorizeRead(c) {
+diff --git a/tests/dm32-expanded.test.mjs b/tests/dm32-expanded.test.mjs
+new file mode 100644
+index 0000000..ecb5047
+--- /dev/null
++++ b/tests/dm32-expanded.test.mjs
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: MIT
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { CodeplugImage, markExpanded, isExpanded, DM32_EXTRA_REGIONS } from "../static/js/codeplug/image.js";
++import { decode, encode, newChannel } from "../static/js/codeplug/model.js";
++import { importTable } from "../static/js/codeplug/csv.js";
++import { CpsSerial } from "../static/js/codeplug/transport.js";
++import { FakeCpsRadio } from "../static/js/codeplug/fakecps.js";
++import { fromBytes, saveBytes } from "../static/js/editor/files.js";
++import { crc32 } from "../static/js/flasher/bytes.js";
++
++test("expanded DM32 preserves the final channel and zone through a saved file", () => {
++	const model = decode(markExpanded(CodeplugImage.blank()));
++	model.channels.push(newChannel({number: 1, name: "Legacy", rxHz: 146520000, txHz: 146520000}));
++	assert.deepEqual(importTable(model, "Number,Name,Mode,RX Frequency,TX Frequency\n1,Legacy,FM,146.520,146.520\n2048,Last,FM,446.000,446.000\n", "channels").problems, []);
++	assert.equal(model.channels[1].number, 2048);
++	for (let i = 1; i <= 160; i++) model.zones.push({name: `Zone ${i}`, channels: [model.channels[1]]});
++	const file = saveBytes(encode(model));
++	const reopened = decode(fromBytes(file).image);
++	assert.equal(reopened.channels[1].number, 2048);
++	assert.equal(reopened.zones.length, 160);
++	assert.equal(reopened.zones[159].channels[0], reopened.channels[1]);
++	assert.deepEqual(encode(reopened).bytes, file);
++});
++
++test("expanded web CPS reads both ranges and plans writes without touching the file marker", async () => {
++	const base = 0x700000;
++	const radio = new FakeCpsRadio({board: "DM-32UV", base, end: 0xF00000, features: "FM,DMR,DM32_EXPANDED"});
++	const cps = new CpsSerial(radio.stream());
++	const { radios } = JSON.parse(await (await import("node:fs/promises")).readFile(new URL("../data/radios.json", import.meta.url)));
++	await cps.identify(radios);
++	assert.equal(cps.expanded, true);
++	const read = await cps.read({iddb: false});
++	assert.equal(isExpanded(read.bytes), true);
++	const want = read.clone();
++	want.bytes[0x4007f] = 0;
++	want.bytes[0x44f4f] = 0;
++	assert.deepEqual(cps.regions.slice(-3), DM32_EXTRA_REGIONS);
++	const {plan} = cps.cpsPlan(want, read);
++	assert.deepEqual(plan.map(([sector]) => sector), [0x40000, 0x44000]);
++	await cps.write(want, read);
++	assert.equal(radio.spi[base + 0x4007f], 0);
++	assert.equal(radio.spi[base + 0x44f4f], 0);
++	assert.equal(radio.spi[base + 0x4100c], 0xFF);
++
++	cps.fastSums = async (blocks) => new Map(blocks.map((a) => [a, {crc: crc32(want.bytes.subarray(a, a + 4096)), blank: false}]));
++	const next = want.clone();
++	next.bytes[0x44f4f] = 1;
++	assert.equal((await cps.fastPlan(next, want)).plan[0][0], 0x44000);
++	const legacy = new CpsSerial({});
++	assert.throws(() => legacy.cpsPlan(want, read), /expanded channel and zone support/);
++	assert.equal(cps.regionsForWrite(CodeplugImage.blank()).some(([a]) => DM32_EXTRA_REGIONS.some(([b]) => a === b)), false);
++});

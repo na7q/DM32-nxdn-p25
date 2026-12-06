@@ -31,7 +31,29 @@ los cambios de esta rama en [`integration/current/base.patch`](integration/curre
 | YSF | System Fusion V/D-1, DN y VW |
 | D-STAR | DV simplex en el VFO y en memorias. Guardado verificado en software, con pruebas de RF pendientes |
 
+## Flasher web DM-32UV
+
+El flasher y el editor funcionan en Chrome o Edge por HTTPS. El paquete del
+flasher incluye el BIN y su manifiesto. Para generar el ZIP de alojamiento:
+
+```sh
+python3 tools/package_flasher.py path/to/rfoundry-dm32-version.json
+```
+
+Descomprime el ZIP en la raíz del sitio. El flasher abre en
+`/dm32/en/flash/index.html` y carga sus archivos desde `/dm32/dm32-flasher/`.
+El editor instalado en `/dm32/en/codeplug/index.html` sigue disponible.
+
+**English.** Extract the hosting ZIP into the website's document root and open
+`/dm32/en/flash/index.html` in Chrome or Edge. The flasher uses the DM32
+firmware packaged with the site. The matching BIN must be beside the manifest
+when building the ZIP.
+
 ## Editor de codeplug DM-32UV y DM-36
+
+En el DM-32UV, un firmware con capacidad ampliada permite 2.048 canales y 160
+zonas de hasta 80 canales cada una. Lee el radio con el editor actualizado
+antes de guardar o editar el codeplug ampliado.
 
 En el DM-36, abre el BIN del codeplug o su respaldo ZIP de firmware abierto. Comprueba el tipo de canal y el NAC antes de escribir. Para verificar el resultado, vuelve a leer el radio y revisa el canal de control si usas P25 troncal.
 

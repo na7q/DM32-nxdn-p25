@@ -11,7 +11,7 @@ import time
 
 SECTIONS = {
     "dmr": ["core", "channel", "dmr", "dmr_call", "dmr_stats"],
-    "t3": ["core", "channel", "dmr", "dmr_stats", "t3"],
+    "t3": ["core", "channel", "dmr", "dmr_stats", "t3", "t3_roam"],
     "ysf": ["core", "channel", "ysf"],
     "fm": ["core", "channel"],
 }
@@ -26,7 +26,7 @@ call.tx_calls call.rx_in_tx call.rx_bs_in_tx call.tx_rpt_drops call.tx_wake_lost
 voice.rx_in voice.rx_frames voice.rx_concealed voice.rx_lost voice.rx_silence
 call.rx_enc_dropped call.rx_dup_dropped call.evq_overflows
 t3.built t3.on t3.state t3.reg t3.confirmed t3.tscc_lcn t3.rx_hz t3.slot t3.cc
-t3.last_rx_op t3.last_rx_slot t3.last_rx_age_ms t3.ticks t3.csbk t3.crc_bad t3.grants
+t3.header_cc t3.header_hw_ok t3.header_syndrome t3.last_rx_op t3.last_rx_slot t3.last_rx_age_ms t3.ticks t3.csbk t3.crc_bad t3.grants
 t3.followed t3.unmapped t3.hunts t3.foreign t3.learned ysf.built ysf.dt ysf.dgid ysf.tx ysf.deny ysf.tx_dgid
 ysf.tx_calls ysf.rx_calls ysf.frames ysf.tx_filler ysf.tx_underruns ysf.tx_syms
 ysf.tx_pcm_fails ysf.begins ysf.begin_fails ysf.rx_chunks
@@ -77,10 +77,17 @@ def record(link, mode, samples, stream, pause=time.sleep):
         sample = {key: value for key, value in view.items() if key in FIELDS}
         # The raw chip counters distinguish no deframe from higher-level call filtering.
         # Only poll the longer diagnostic page at the boundaries of a capture.
-        if mode in ("dmr", "t3") and (i == 0 or i == samples - 1):
+        if mode in ("dmr", "t3", "fm") and (i == 0 or i == samples - 1):
             if i:
                 _, lines = link.diag()
-            sample["modem"] = modem_counters(lines)
+            if mode == "fm":
+                for line in lines:
+                    raw = re.fullmatch(r"rssi (\d+) nz (\d+) fm (\d+)", line)
+                    if raw:
+                        sample["rf"] = dict(zip(("rssi_raw", "noise_raw", "fm_noise"), map(int, raw.groups())))
+                        break
+            else:
+                sample["modem"] = modem_counters(lines)
         write_record(stream, sample)
         if i + 1 < samples:
             pause(1)

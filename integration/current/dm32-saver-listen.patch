@@ -1,0 +1,36 @@
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -139,7 +139,7 @@
+ #define RADIO_VOX_RX_GUARD_MS	500
+ 
+ // Receiver battery saving: awake RADIO_SAVE_WAKE_MS (the first RADIO_SAVE_SETTLE_MS of it ignored).
+-#define RADIO_SAVE_WAKE_MS	100
++#define RADIO_SAVE_WAKE_MS	250
+ #define RADIO_SAVE_SETTLE_MS	50
+ 
+ typedef enum {
+--- a/tests/host/radioFeaturesTest.c
++++ b/tests/host/radioFeaturesTest.c
+@@ -4147,10 +4147,10 @@
+ 	CHECK(hw.sleeps == 0);			// the settings change counts as activity
+-	run(1200);
++	run(1000 + RADIO_SAVE_WAKE_MS);
+ 	CHECK(hw.sleeps >= 1);
+-	// Cycles: awake 100 ms, asleep 400 ms
++	// Cycles: awake 250 ms, asleep 400 ms
+ 	int s0 = hw.sleeps;
+ 	run(5000);
+-	CHECK(hw.sleeps - s0 >= 9 && hw.sleeps - s0 <= 11 && hw.status_asleep == 0);
++	CHECK(hw.sleeps - s0 >= 7 && hw.sleeps - s0 <= 9 && hw.status_asleep == 0);
+ 	// A signal is found at the next wake and stops the saving
+ 	signal_on(0, 146520000, 30, no_tone);
+ 	run(600);
+@@ -4193,7 +4193,7 @@
+ 		CHECK(sm.view.rx_sleeping);
+ 		run(5);
+ 		CHECK(!sm.view.rx_sleeping);
+-		run(95);
++		run(RADIO_SAVE_WAKE_MS - 5);
+ 		CHECK(!sm.view.rx_sleeping);
+ 		run(5);
+ 		CHECK(sm.view.rx_sleeping);

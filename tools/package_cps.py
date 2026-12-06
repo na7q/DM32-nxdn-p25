@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "integration/cps"
@@ -26,7 +26,14 @@ Open in Chrome or Edge. Use the programming cable with the radio booted normally
 """
 
 
-def package(out, source=URL, firmware_dir=ROOT / "dist"):
+def write_static_file(archive, name, data):
+    info = ZipInfo(name)
+    info.create_system = 3
+    info.external_attr = 0o100644 << 16
+    archive.writestr(info, data, compress_type=ZIP_DEFLATED)
+
+
+def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "build/current"):
     strings = json.loads((ASSETS / "strings.json").read_text())
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp)
@@ -43,6 +50,8 @@ def package(out, source=URL, firmware_dir=ROOT / "dist"):
         git("apply", str(ASSETS / "fm-mdc-editor.patch"))
         git("apply", str(ASSETS / "portable-clone.patch"))
         git("apply", str(ASSETS / "ysf-auto-deviation.patch"))
+        git("apply", str(ASSETS / "p25-csv-clone-theme.patch"))
+        git("apply", str(ASSETS / "dm32-expanded.patch"))
         # The pinned editor predates the DM-36. Its offline catalog drives serial identification.
         catalog_file = tree / "data/radios.json"
         catalog = json.loads(catalog_file.read_text())
@@ -65,7 +74,7 @@ def package(out, source=URL, firmware_dir=ROOT / "dist"):
             html = re.sub(r'<script[^>]*src="[^"]*/(?:pwa|kofi-supporters|visit-counter)\.js[^"]*"[^>]*></script>', "", html)
             p.write_text(html)
         # Test the actual modules shipped to users as well as their firmware-source equivalents.
-        suite = (ROOT / "build/current/site/tests/p25-lists.test.mjs").read_text()
+        suite = (firmware_tree / "site/tests/p25-lists.test.mjs").read_text()
         test_path = tree / "tests/release-lists.test.mjs"
         test_path.write_text(suite)
         write_test = tree / "tests/release-file-write.test.mjs"
@@ -73,17 +82,18 @@ def package(out, source=URL, firmware_dir=ROOT / "dist"):
         transfer_test = tree / "tests/channel-transfer.test.mjs"
         transfer_test.write_bytes((ASSETS / transfer_test.name).read_bytes())
         ysf_test = tree / "tests/ysf-deviation.test.mjs"
-        ysf_test.write_bytes((ROOT / "build/current/site/tests" / ysf_test.name).read_bytes())
+        ysf_test.write_bytes((firmware_tree / "site/tests" / ysf_test.name).read_bytes())
         subprocess.run(["node", "--test", str(test_path), str(write_test), str(transfer_test), str(ysf_test),
-                        str(tree / "generator/optional-read-pin.test.mjs")], check=True)
+                        str(tree / "generator/optional-read-pin.test.mjs"),
+                        str(tree / "tests/dm32-expanded.test.mjs")], check=True)
         paths = ["LICENSE", "NOTICE", "codeplug/index.html", "en/codeplug/index.html", "manifest.webmanifest"]
         for directory in ("static", "data"):
             paths.extend(p.relative_to(tree).as_posix() for p in sorted((tree / directory).rglob("*")) if p.is_file())
         out.parent.mkdir(parents=True, exist_ok=True)
         with ZipFile(out, "w", ZIP_DEFLATED) as z:
             for name in paths:
-                z.write(tree / name, name)
-            z.writestr("README.txt", INSTRUCTIONS)
+                write_static_file(z, name, (tree / name).read_bytes())
+            write_static_file(z, "README.txt", INSTRUCTIONS.encode())
 
 
 if __name__ == "__main__":
@@ -91,5 +101,7 @@ if __name__ == "__main__":
     parser.add_argument("--source", default=URL, help="pinned editor Git repository or local mirror")
     parser.add_argument("--out", type=Path, default=ROOT / "dist/dm32-codeplug-editor.zip")
     parser.add_argument("--firmware-dir", type=Path, default=ROOT / "dist", help="packaged firmware manifests and images")
+    parser.add_argument("--firmware-tree", type=Path, default=ROOT / "build/current",
+                        help="prepared firmware source tree containing the matching editor tests")
     args = parser.parse_args()
-    package(args.out, args.source, args.firmware_dir)
+    package(args.out, args.source, args.firmware_dir, args.firmware_tree)

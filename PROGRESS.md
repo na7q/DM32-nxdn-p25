@@ -895,3 +895,12 @@ aliased regions, then run the narrow RAM diagnostic. Next acquire complete
 independent P25 frames through native RX and inspect uncoded TX separately.
 See `docs/hardware-tests.md`. No purchase or external operational processor is
 substituted for these gates.
+
+
+## 2026-12-05: Tier III granted transmission
+
+DMR Tier III now keeps the network's assigned slot and system ID through voice admission. Conventional contact or manual timeslot overrides cannot replace the TSCC or payload slot, and the ordinary slot shortcut is ignored while a trunked system is active. A configured system ID remains sufficient when the radio-wide ID is empty.
+
+The call stack now distinguishes Tier III access from conventional repeater activation. Voice, control and packet data use the scheduled aligned start; neither a cleared repeater-up cache at a grant nor a failed alignment sends an unsolicited Tier II BS activation. The HR-C7000 driver waits for a stable CACH lock on a configured repeater channel even before its first received burst after a retune. A missing lock still fails within the existing timeout and keys no RF.
+
+A control burst rejected synchronously also clears its pending-send state before the next retry or retune. Regression tests reproduce the old slot/identity failures, unwanted wake-ups, unaligned first-burst fallback, and stale pending state after an immediate modem refusal. The corrected radio-core, call-stack (with and without AES), Tier III access/state/PDU and HR-C7000 tests pass. The DM-32 full C-SKY image and a build with Tier III disabled build and pass their stack checks. These are host and build checks; no connected radio or RF bench was used. Original RadioFoundry notices are retained.
