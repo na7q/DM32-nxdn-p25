@@ -1,0 +1,26 @@
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -143,8 +143,8 @@
+ 		sb_u32(&b, ui_st.unread, 1);
+ 		sb_str(&b, TR(HUB_VALUE_NEW, " new"));
+ 		it->flags |= UI_ITEM_WARN;
+-	} else if (e == HUB_ZONES) {
+-		// The zone (or VFO), left out where it doesn't fit beside the label (an empty last alternate)
++	} else if (e == HUB_ZONES && !ui_st.scanning) {
++		// Only show the zone (or VFO) when its name isn't changing as the scan advances.
+ 		sb_str(&b, TEXT_ALT_OPEN);
+ 		sb_str(&b, ui_view()->vfo ? "VFO" : ui_view()->zone_name);
+ 		sb_str(&b, TEXT_ALT_NEXT TEXT_ALT_CLOSE);
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1549,6 +1549,10 @@
+ 	{ "K a key set to the next zone", "", "zone+", "zone=1", 1, false },
+ 	{ "K a key set to the previous zone", "", "zone-", "zone=2", 1, false },
+ #if CONFIG_SCAN
++	{ "K main menu shows the current zone when idle", "", "ok",
++	  "screen=hub shows=Zones shows=Local_repeaters", 1, false },
++	{ "K main menu omits the changing zone name during scan", "long:back wait:3000", "ok",
++	  "screen=hub scanning=1 shows=Zones hides=Local_repeaters", 1, false },
+ 	{ "K hold Back on Home starts zone scan", "", "long:back", "screen=home scanning=1", 1, false },
+ 	{ "K hold Back again stops zone scan", "long:back", "long:back", "screen=home scanning=0", 1, false },
+ 	{ "K hold Back on VFO starts a sweep", "vfokey", "long:back", "screen=home vfo=1 scanning=1", 1, false },

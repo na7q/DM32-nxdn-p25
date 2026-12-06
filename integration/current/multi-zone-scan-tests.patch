@@ -1,0 +1,126 @@
+--- a/tests/host/codeplugEditTest.c
++++ b/tests/host/codeplugEditTest.c
+@@ -956,6 +956,22 @@
+ 	CHECK(codeplug_zone(0, &zone) && zone.channels[0] == 1024);
+ 	CHECK(codeplug_zone(68, &zone) && strcmp(zone.name, "Zone 69") == 0 && zone.channels[0] == 2048);
+ 	CHECK(codeplug_zone(159, &zone) && strcmp(zone.name, "Zone 160") == 0 && zone.channels[0] == 2048);
++	CHECK(codeplug_scan_channel_set(2048, true));
++	CHECK(codeplug_scan_zone_set(-1, true));
++	CHECK(codeplug_scan_zone_set(68, true));
++	CHECK(codeplug_scan_zone_set(159, true));
++	CHECK(codeplug_init() == CODEPLUG_OPENFW);
++	CHECK(codeplug_channel(2048, &back) && back.scan_skip);
++	extended.scan_skip = true;
++	CHECK(same_channel(&extended, &back));
++	CHECK(codeplug_scan_channel_set(2048, false));
++	CHECK(codeplug_scan_zone_selected(68) && codeplug_scan_zone_selected(159));
++	CHECK(codeplug_delete_zone(68));
++	CHECK(codeplug_scan_zone_selected(158) && !codeplug_scan_zone_selected(68));
++	CHECK(codeplug_set_zone(159, &zone));
++	uint8_t selected[CODEPLUG_SCAN_ZONE_BYTES];
++	CHECK(codeplug_scan_zones(selected) && (selected[19] & 0x80u));
++	CHECK(!codeplug_scan_zone_selected(68));
+ 	CHECK(codeplug_delete_zone(68));
+ 	CHECK(codeplug_delete_channel(2048));
+ 	CHECK(codeplug_init() == CODEPLUG_OPENFW);
+--- a/tests/host/radioFeaturesTest.c
++++ b/tests/host/radioFeaturesTest.c
+@@ -357,6 +357,16 @@
+ }
+ static zone_t zone2;		// dual watch: a second zone when nzones is 2
+ static uint16_t nzones;
++#if CODEPLUG_DM32_EXPANDED
++static uint8_t selected_zones;
++static bool multi_zone_scan;
++bool codeplug_scan_zones(uint8_t *mask)
++{
++	memset(mask, 0, CODEPLUG_SCAN_ZONE_BYTES);
++	mask[0] = selected_zones;
++	return multi_zone_scan;
++}
++#endif
+ uint16_t codeplug_zone_count(void) { return nzones; }
+ bool codeplug_zones_stored(void) { return true; }
+ bool codeplug_zone(uint16_t i, zone_t *out)
+@@ -1476,6 +1486,50 @@
+ static void set_resume_carrier(radio_settings_t *s) { s->scan_resume = SCAN_RESUME_CARRIER; s->scan_priority = false; }
+ static void set_priority(radio_settings_t *s) { s->scan_priority = true; }
+ 
++#if CODEPLUG_DM32_EXPANDED
++static void test_multi_zone_scan(void)
++{
++	start();
++	add(8, "Far", 445900000, RADIO_MODE_FM);
++	memset(&zone2, 0, sizeof zone2);
++	strcpy(zone2.name, "Far zone");
++	zone2.count = 2;
++	zone2.channels[0] = 3; // excluded by the channel's saved Scan flag
++	zone2.channels[1] = 8;
++	nzones = 2;
++	multi_zone_scan = true;
++	selected_zones = 3;
++	req(RREQ_SCAN, RSCAN_ZONE);
++	bool reached = false, skipped = true;
++	for (unsigned i = 0; i < 30; i++) {
++		run(25);
++		skipped &= sm.view.channel_number != 3;
++		if (sm.view.zone_index == 1) {
++			reached = true;
++			break;
++		}
++	}
++	CHECK(reached && skipped && sm.view.channel_number == 8);
++	req(RREQ_SCAN, RSCAN_NUISANCE);
++	CHECK(sm.scan.skipped == 1 && sm.view.zone_index == 0);
++	req(RREQ_SCAN, RSCAN_CANCEL);
++	CHECK(sm.view.zone_index == 0 && sm.view.channel_number == 1);
++
++	selected_zones = 2;
++	req(RREQ_SCAN, RSCAN_ZONE);
++	CHECK(sm.view.zone_index == 1 && sm.view.channel_number == 8);
++	req(RREQ_SCAN, RSCAN_CANCEL);
++	CHECK(sm.view.zone_index == 0 && sm.view.channel_number == 1);
++	selected_zones = 0;
++	req(RREQ_SCAN, RSCAN_ZONE);
++	CHECK(sm.view.scan == SCAN_OFF && sm.view.channel_number == 1);
++	multi_zone_scan = false;
++	req(RREQ_SCAN, RSCAN_ZONE);
++	CHECK(sm.view.scan == SCAN_ZONE && sm.view.zone_index == 0 && sm.view.channel_number == 2);
++	req(RREQ_SCAN, RSCAN_STOP);
++}
++#endif
++
+ static void test_zone_scan_dwell_setting(void)
+ {
+ 	start();
+@@ -5243,6 +5297,9 @@
+ 	test_vibe_module();
+ 	test_zone_scan();
+ 	test_scan_ptt_and_modes();
++#if CODEPLUG_DM32_EXPANDED
++	test_multi_zone_scan();
++#endif
+ 	test_zone_scan_dwell_setting();
+ 	test_zone_priority_watch();
+ 	test_zone_priority_resume_modes();
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -534,7 +534,9 @@
+ 
+ # CONFIG_NET_USRP without the gateway: only the radio core's half (host audio PTT, the shared stream) is tested here;
+ # the network half is usrpNetTest
+-radioFeaturesTest: $(RFTEST) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(wildcard $(CORE)/usbaudio/*.h)
++TESTS += radioFeaturesTestDm32
++radioFeaturesTestDm32: CFLAGS += -DCODEPLUG_DM32_EXPANDED=1
++radioFeaturesTest radioFeaturesTestDm32: $(RFTEST) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(wildcard $(CORE)/usbaudio/*.h)
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -DCONFIG_RSSI_GRAPH=1 -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_HOTSPOT=0 -DCONFIG_APRS=0 \
+ 		-DCONFIG_NET_USRP=1 -o $@ $(RFTEST) -lm
+ 
+@@ -664,6 +666,7 @@
+ 	./radioCoreTestAprs
+ 	./radioCoreTestAprsDmr
+ 	./radioFeaturesTest
++	./radioFeaturesTestDm32
+ 	./radioFeaturesTestNoDual
+ 	./roamTest
+ 	./radioListenBandsTest

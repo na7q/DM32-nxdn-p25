@@ -1,0 +1,239 @@
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -817,7 +817,7 @@
+ // and zone position pos. Stop stays where the scan is, cancel goes back to where it started. Nuisance leaves the
+ // current stop out until the scan ends and moves on. Any channel, zone or VFO change, PTT, or hotspot mode stops it
+ // (dual watch: PTT doesn't, and a change starts from the selected channel; radio_req_dual)
+-typedef enum { RSCAN_STOP, RSCAN_ZONE, RSCAN_VFO, RSCAN_DUAL, RSCAN_CANCEL, RSCAN_NUISANCE, RSCAN_TOGGLE, RSCAN_NUISANCE_AT } radio_scan_cmd_t;
++typedef enum { RSCAN_STOP, RSCAN_ZONE, RSCAN_VFO, RSCAN_DUAL, RSCAN_CANCEL, RSCAN_NUISANCE, RSCAN_TOGGLE, RSCAN_NUISANCE_AT, RSCAN_MENU_PAUSE } radio_scan_cmd_t;
+ #define RADIO_SCAN_ZONE_STOP UINT32_C(0x80000000)
+ #if CONFIG_DMR_REPLAY
+ typedef enum { RADIO_DMR_REPLAY_OFF, RADIO_DMR_REPLAY_ON, RADIO_DMR_REPLAY_PLAY } radio_dmr_replay_cmd_t;
+@@ -825,6 +825,7 @@
+ #endif
+ 
+ bool radio_req_scan_skip(uint32_t target);
++bool radio_req_scan_menu_pause(bool paused);
+ void radio_req_scan(uint8_t cmd);		// radio_scan_cmd_t; TOGGLE: stop if scanning, else zone (or VFO in the VFO)
+ void radio_req_scan_vfo(uint32_t lo_hz, uint32_t hi_hz);
+ void radio_req_scan_dual(uint16_t pos);		// the current channel (selected) and zone position pos
+--- a/core/radio/radio_task.c
++++ b/core/radio/radio_task.c
+@@ -1026,6 +1026,12 @@
+ 	return target != 0 && requests != NULL && send(&req, 0);
+ }
+ 
++bool radio_req_scan_menu_pause(bool paused)
++{
++	radio_req_t req = { .type = RREQ_SCAN, .arg = RSCAN_MENU_PAUSE, .arg2 = paused };
++	return requests != NULL && send(&req, 0);
++}
++
+ void radio_req_scan(uint8_t cmd) { post(RREQ_SCAN, cmd, 0); }
+ void radio_req_scan_vfo(uint32_t lo_hz, uint32_t hi_hz) { post_pair(RREQ_SCAN_VFO, (int32_t)lo_hz, hi_hz, 0); }
+ void radio_req_scan_dual(uint16_t pos) { post_pair(RREQ_SCAN, RSCAN_DUAL, pos, 0); }
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -437,6 +437,7 @@
+ 	bool tot_warned;		// the time-out warning sounded for this transmission
+ #if CONFIG_SCAN
+ 	scan_t scan;
++	bool scan_menu_paused;	// the main menu is holding the zone or VFO scan
+ #if CODEPLUG_DM32_EXPANDED
+ 	uint8_t scan_zones[CODEPLUG_SCAN_ZONE_BYTES];
+ 	uint16_t scan_origin_zone;
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -5794,6 +5794,11 @@
+ static void scan_service(radio_sm_t *sm, const radio_status_t *st, uint32_t now_ms)
+ {
+ 	scan_t *sc = &sm->scan;
++	if (sm->scan_menu_paused && !dual_running(sm)) {
++		scan_pause(sc, true, now_ms);
++		scan_publish(sm);
++		return;
++	}
+ #if CONFIG_DUAL_WATCH
+ 	if (sc->kind == SCAN_DUAL && board.rx2 != NULL && rx2_service(sm, now_ms)) {
+ 		scan_publish(sm);
+@@ -6000,7 +6005,7 @@
+ 		if (ok) {
+ 			if (target == sm->view.scan_last_stop)
+ 				sm->view.scan_last_stop = 0;
+-			if (target == current)
++			if (target == current && !sm->scan_menu_paused)
+ 				scan_step(sm, now_ms);
+ 			else
+ 				scan_publish(sm);
+@@ -10678,6 +10683,16 @@
+ 
+ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ {
++#if CONFIG_SCAN
++	if (req->type == RREQ_SCAN && req->arg == RSCAN_MENU_PAUSE) {
++		sm->scan_menu_paused = req->arg2 != 0;
++		if (scan_on(&sm->scan) && !dual_running(sm)) {
++			scan_pause(&sm->scan, sm->scan_menu_paused || sm->view.monitor, now_ms);
++			scan_publish(sm);
++		}
++		return;
++	}
++#endif
+ #if CONFIG_MONITOR_SCAN
+ 	if (req->type == RREQ_MONITOR_SCAN) {
+ 		monitor_command(sm, req->arg, now_ms);
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -185,6 +185,7 @@
+ 
+ // --- Scan (radio-features). Whether a scan runs is radio_view_t.scan ---
+ bool ui_svc_scan(bool on);			// on: the zone (in the VFO: the band); off: stop where it is
++bool ui_svc_scan_menu_pause(bool paused);
+ bool ui_svc_scan_skip(uint32_t target);			// nuisance delete of the channel that stopped the scan
+ // Dual watch (docs/ux/dual-watch.md): two channels, each a channel of any zone or the VFO. ref[sel] is the selected
+ // one: PTT transmits on it (and the watch goes on after), keys and quick settings act on it. NULL refs stop the
+--- a/core/ui/ui_svc_radio.c
++++ b/core/ui/ui_svc_radio.c
+@@ -495,6 +495,11 @@
+ 	return true;
+ }
+ 
++bool ui_svc_scan_menu_pause(bool paused)
++{
++	return radio_req_scan_menu_pause(paused);
++}
++
+ bool ui_svc_scan_skip(uint32_t target)
+ {
+ 	return radio_req_scan_skip(target);
+--- a/core/ui/ui_svc_stub.c
++++ b/core/ui/ui_svc_stub.c
+@@ -99,6 +99,7 @@
+ WEAK bool ui_svc_zone_pending(void) { return false; }
+ WEAK bool ui_svc_save_talk_target(uint32_t id, bool private_call) { (void)id; (void)private_call; return false; }
+ 
++WEAK bool ui_svc_scan_menu_pause(bool paused) { (void)paused; return false; }
+ WEAK bool ui_svc_scan(bool on) { (void)on; return false; }
+ WEAK bool ui_svc_roam(uint8_t cmd) { (void)cmd; return false; }
+ #if CONFIG_DMR_TRUNK
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -77,6 +77,7 @@
+ static bool dirty = true;
+ static uint32_t draws;
+ static bool has_quick_key, has_context_key;
++static bool scan_menu_pause_sent;
+ // Long QUICK or long Back unlocks the keys. A radio with neither (side keys only) is never locked by auto lock: only a
+ // side key set to key lock could unlock it
+ static bool has_unlock_key;
+@@ -2635,6 +2636,7 @@
+ #endif
+ 	ev_head = ev_tail = 0;
+ 	sp = 0;
++	scan_menu_pause_sent = false;
+ 	stack[0].scr = SCR_HOME;
+ 	for (uint8_t id = 0; id < UI_SET_COUNT; id++)
+ 		ui_svc_apply(id, ui_svc_setting_get(id));
+@@ -3509,6 +3511,10 @@
+ 	if (ui_dual_tick(v, now_ms))
+ 		dirty = true;
+ #endif
++	// The Hub stays at stack level one until the entire main menu closes.
++	bool menu_pause = scanning && sp > 0 && stack[1].scr == SCR_HUB;
++	if (menu_pause != scan_menu_pause_sent && ui_svc_scan_menu_pause(menu_pause))
++		scan_menu_pause_sent = menu_pause;
+ 	if (scanning != ui_st.scanning && (ui_svc_features() & UI_FEAT_SCAN)) {
+ 		ui_st.scanning = scanning;
+ 		dirty = true;
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -84,6 +84,7 @@
+ #include "ui/gfx.h"
+ #include "ui/ui_screens.h"
+ #include "ui/ui_app.h"
++#include "radio/scan.h"
+ #include "ui/ui_svc.h"
+ #include "ui/ui_nav.h"
+ #include "input/input.h"
+@@ -2644,11 +2645,21 @@
+ }
+ bool ui_svc_scan(bool on)
+ {
+-	view.scan = on ? (view.vfo ? 2 : 1) : 0;	// scan_kind_t: zone, VFO
++	view.scan = on ? (view.vfo ? SCAN_VFO : SCAN_ZONE) : SCAN_OFF;
++	view.scan_phase = SCAN_PH_LISTEN;
+ 	view.scan_last_stop = 0;
+ 	changed();
+ 	return true;
+ }
++bool ui_svc_scan_menu_pause(bool paused)
++{
++	if (view.scan == SCAN_ZONE || view.scan == SCAN_VFO) {
++		view.scan_phase = paused ? SCAN_PH_PAUSED : SCAN_PH_LISTEN;
++		changed();
++	}
++	return true;
++}
++
+ // Roaming as the radio core does it, without sites to search: roam now "moves" at once
+ bool ui_svc_roam(uint8_t cmd)
+ {
+@@ -3500,6 +3511,7 @@
+ 	else if (strcmp(key, "text") == 0) snprintf(got, sizeof got, "%s", sim_rec.last_text);
+ 	else if (strcmp(key, "aprs_to") == 0) snprintf(got, sizeof got, "%s", sim_rec.last_aprs_to);
+ 	else if (strcmp(key, "aprs_flags") == 0) snprintf(got, sizeof got, "%u", sim_rec.last_aprs_flags);
++	else if (strcmp(key, "scanpaused") == 0) snprintf(got, sizeof got, "%u", view.scan_phase == SCAN_PH_PAUSED);
+ 	else if (strcmp(key, "scanning") == 0) snprintf(got, sizeof got, "%u", view.scan != 0 && view.scan != 3);
+ #if CONFIG_DUAL_WATCH
+ 	else if (strcmp(key, "dual") == 0) snprintf(got, sizeof got, "%u", ui_st.dual.on && view.scan == 3);
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1553,6 +1553,9 @@
+ 	  "screen=hub shows=Zones shows=Local_repeaters", 1, false },
+ 	{ "K main menu omits the changing zone name during scan", "long:back wait:3000", "ok",
+ 	  "screen=hub scanning=1 shows=Zones hides=Local_repeaters", 1, false },
++	{ "K main menu pauses scan until back at Home", "scankey",
++	  "ok expect:scanpaused=1 7 expect:scanpaused=1 back expect:scanpaused=1 back",
++	  "screen=home scanning=1 scanpaused=0", 4, false },
+ 	{ "K hold Back on Home starts zone scan", "", "long:back", "screen=home scanning=1", 1, false },
+ 	{ "K hold Back again stops zone scan", "long:back", "long:back", "screen=home scanning=0", 1, false },
+ 	{ "K hold Back on VFO starts a sweep", "vfokey", "long:back", "screen=home vfo=1 scanning=1", 1, false },
+--- a/tests/host/radioFeaturesTest.c
++++ b/tests/host/radioFeaturesTest.c
+@@ -1530,6 +1530,28 @@
+ }
+ #endif
+ 
++static void test_scan_menu_pause(void)
++{
++	start();
++	req(RREQ_SCAN, RSCAN_ZONE);
++	req2(RREQ_SCAN, RSCAN_MENU_PAUSE, 1);
++	uint16_t pos = sm.view.zone_pos;
++	uint32_t steps = sm.scan.steps;
++	CHECK(sm.view.scan == SCAN_ZONE && sm.view.scan_phase == SCAN_PH_PAUSED);
++	run(500);
++	CHECK(sm.view.zone_pos == pos && sm.scan.steps == steps);
++	req(RREQ_SCAN, RSCAN_NUISANCE);
++	CHECK(sm.scan.skipped == 1 && sm.scan.steps == steps);
++	req2(RREQ_SCAN, RSCAN_MENU_PAUSE, 0);
++	run(250);
++	CHECK(sm.view.scan == SCAN_ZONE && sm.scan.steps > steps && sm.scan.skipped == 1);
++
++	req2(RREQ_SCAN, RSCAN_MENU_PAUSE, 1);
++	req(RREQ_SCAN, RSCAN_STOP);
++	req2(RREQ_SCAN, RSCAN_MENU_PAUSE, 0);
++	CHECK(sm.view.scan == SCAN_OFF);
++}
++
+ static void test_zone_scan_dwell_setting(void)
+ {
+ 	start();
+@@ -5300,6 +5322,7 @@
+ #if CODEPLUG_DM32_EXPANDED
+ 	test_multi_zone_scan();
+ #endif
++	test_scan_menu_pause();
+ 	test_zone_scan_dwell_setting();
+ 	test_zone_priority_watch();
+ 	test_zone_priority_resume_modes();

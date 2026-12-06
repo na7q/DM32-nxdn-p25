@@ -372,6 +372,12 @@ def prepare(tree, dstar=False):
 	run('git', 'apply', '--binary', PATCH_DIR / 'zone-number-lookup.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'zone-number-prefix.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'zone-channel-list-format.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'multi-zone-scan.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'multi-zone-scan-ui.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'multi-zone-scan-tests.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'multi-zone-scan-polish.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'scan-hub-zone-label.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'scan-pause-main-menu.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 

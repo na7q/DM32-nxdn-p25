@@ -1,0 +1,391 @@
+--- a/core/codeplug/codeplug.h
++++ b/core/codeplug/codeplug.h
+@@ -207,6 +207,14 @@
+ // exists, index 0 replaces it with a stored zone). Channels that aren't stored are refused
+ bool codeplug_set_zone(uint16_t index, const zone_t *z);
+ bool codeplug_delete_zone(uint16_t index);
++#if CODEPLUG_DM32_EXPANDED
++#define CODEPLUG_SCAN_ZONE_BYTES ((CODEPLUG_ZONES_MAX + 7u) / 8u)
++// Snapshot in visible zone order. A NULL mask requests just the on/off switch.
++bool codeplug_scan_zones(uint8_t *mask);
++bool codeplug_scan_zone_selected(uint16_t index);
++bool codeplug_scan_zone_set(int16_t index, bool on); // -1 toggles multi-zone scan
++bool codeplug_scan_channel_set(uint16_t number, bool skip);
++#endif
+ // The index of the zone the last successful codeplug_set_zone wrote. An added zone takes the lowest free record, so
+ // it can land before zones that were there (core/codeplug/zone_edit.c follows it)
+ uint16_t codeplug_zone_written(void);
+--- a/core/codeplug/codeplug_kv.h
++++ b/core/codeplug/codeplug_kv.h
+@@ -39,6 +39,7 @@
+ #define CODEPLUG_KEY_TARGET	0x1000u		// call targets the contact record can't hold (0x1000-0x17FF)
+ #define CODEPLUG_KEY_TLIST	0x1800u		// receive lists of call targets (0x1800-0x18FF)
+ #define CODEPLUG_KEY_TRAFFIC	0x1900u		// traffic keys, each a system's (0x1900-0x1CFF)
++#define CODEPLUG_KEY_SCAN_ZONES 0x000Au	// multi-zone scan mode and bitmap of physical zone slots
+ #define CODEPLUG_KEY_ZONE_PRIORITY 0x1E00u	// little-endian channel number, keyed by physical zone slot
+ #define CODEPLUG_KEY_ZONE_TAG	0x1D00u		// reserved: per-zone mode records, 0x1D00 + zone (0x1D00-0x1DFF)
+ 
+--- a/core/codeplug/codeplug.c
++++ b/core/codeplug/codeplug.c
+@@ -533,11 +533,76 @@
+ 	return set != (slot >= CODEPLUG_LEGACY_ZONES);
+ }
+ 
++#if CODEPLUG_DM32_EXPANDED
++// The first byte is the mode. The rest are keyed by physical slots so deleting
++// a preceding zone cannot move the selection to a different zone.
++static uint8_t scan_zones[1 + CODEPLUG_SCAN_ZONE_BYTES];
++
++static bool scan_slot_selected(unsigned slot)
++{
++	return (scan_zones[1 + slot / 8u] & (1u << (slot % 8u))) != 0;
++}
++
++static bool scan_slot_set(int slot, bool on)
++{
++	uint8_t next[sizeof scan_zones];
++	memcpy(next, scan_zones, sizeof next);
++	if (slot < 0) {
++		next[0] = on;
++	} else {
++		uint8_t bit = (uint8_t)(1u << (slot % 8));
++		uint8_t *byte = &next[1 + slot / 8];
++		*byte = on ? (uint8_t)(*byte | bit) : (uint8_t)(*byte & ~bit);
++	}
++	if (memcmp(next, scan_zones, sizeof next) != 0) {
++		if (!codeplug_kv_set(CODEPLUG_KEY_SCAN_ZONES, next, sizeof next))
++			return false;
++		memcpy(scan_zones, next, sizeof next);
++	}
++	return true;
++}
++
++bool codeplug_scan_zones(uint8_t *mask)
++{
++	storage_lock();
++	bool on = source == CODEPLUG_OPENFW && scan_zones[0] == 1;
++	if (mask != NULL) {
++		memset(mask, 0, CODEPLUG_SCAN_ZONE_BYTES);
++		for (unsigned i = 0; i < zone_count; i++)
++			if (scan_slot_selected(zone_slot[i]))
++				mask[i / 8u] |= (uint8_t)(1u << (i % 8u));
++	}
++	storage_unlock();
++	return on;
++}
++
++bool codeplug_scan_zone_selected(uint16_t index)
++{
++	storage_lock();
++	bool on = index < zone_count && scan_slot_selected(zone_slot[index]);
++	storage_unlock();
++	return on;
++}
++
++bool codeplug_scan_zone_set(int16_t index, bool on)
++{
++	storage_lock();
++	bool ok = source == CODEPLUG_OPENFW && index >= -1 && index < zone_count &&
++		scan_slot_set(index < 0 ? -1 : zone_slot[index], on);
++	storage_unlock();
++	return ok;
++}
++#endif
++
+ static void index_zones(void)
+ {
+ 	uint8_t layout, bits[ZONE_BITMAP_BYTES];
+ 	zone_count = 0;
+ 	memset(zone_priority, 0, sizeof zone_priority);
++#if CODEPLUG_DM32_EXPANDED
++	if (codeplug_kv_get(CODEPLUG_KEY_SCAN_ZONES, scan_zones, sizeof scan_zones) != sizeof scan_zones)
++		memset(scan_zones, 0, sizeof scan_zones);
++#endif
+ 	zone_channels = 80;
+ 	zone_record = ZONE_RECORD_80;
+ 	if (!flash_read(ZONE_LAYOUT, &layout, 1) || !zone_bitmap_read(bits)) {
+@@ -1231,6 +1296,27 @@
+ 	return n <= CH_MAX ? n : 0;
+ }
+ 
++#if CODEPLUG_DM32_EXPANDED
++bool codeplug_scan_channel_set(uint16_t number, bool skip)
++{
++	storage_lock();
++	uint8_t flags;
++	bool ok = source == CODEPLUG_OPENFW && is_used(number);
++	if (ok) {
++		uint32_t addr = channel_addr(number) + CH_FLAG4;
++		ok = flash_read(addr, &flags, 1);
++		if (ok && ((flags & FLAG4_ZONE_SKIP) != 0) != skip) {
++			flags = skip ? (uint8_t)(flags | FLAG4_ZONE_SKIP) : (uint8_t)(flags & ~FLAG4_ZONE_SKIP);
++			ok = flash_write(addr, &flags, 1);
++			if (ok)
++				serial++;
++		}
++	}
++	storage_unlock();
++	return ok;
++}
++#endif
++
+ bool codeplug_set_channel(uint16_t number, const channel_t *ch)
+ {
+ 	uint8_t r[CH_SIZE];
+@@ -1420,6 +1506,10 @@
+ 	} else if (ok) {
+ 		slot = zone_slot[index];
+ 	}
++#if CODEPLUG_DM32_EXPANDED
++	if (ok && append)
++		ok = scan_slot_set(slot, false);
++#endif
+ 	if (ok) {
+ 		uint16_t priority = 0;
+ 		for (uint16_t i = 0; i < z->count; i++)
+--- a/core/codeplug/codeplug.c
++++ b/core/codeplug/codeplug.c
+@@ -1269,6 +1269,10 @@
+ 		     // The settings area: keys from before the other firmware (it never wrote there) would come back to
+ 		     // life in a codeplug meant to be clean (docs/spec/codeplug-settings.md 5)
+ 		     flash_write(EE(CODEPLUG_KV_ADDR), NULL, STORAGE_SECTOR);
++#if CODEPLUG_DM32_EXPANDED
++		if (ok)
++			memset(scan_zones, 0, sizeof scan_zones);
++#endif
+ 		ev_bad = 0;	// cleared: ours from now on (a failure re-reads it, materialize)
+ 		banks_unread = 0;	// the owner chose to clear it: materialize writes every bitmap
+ 		ok = ok && materialize();
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -133,6 +133,9 @@
+ bool ui_svc_vox(bool on);
+ // Make temporary channel changes permanent (storage-cps): false when busy, off a stored channel, or unavailable
+ bool ui_svc_save_channel(void);
++#if CODEPLUG_DM32_EXPANDED
++bool ui_svc_scan_selection_set(bool channel, int16_t index, bool on);
++#endif
+ // Store a whole channel (the channel editor, ui.md 2.1) at number 1..CODEPLUG_CHANNELS_MAX, as a storage job like
+ // ui_svc_save_channel. from: the stored channel ch is a copy of (number itself when edited in place), 0 = none; a
+ // copy of a channel of a kind takes its mode with it (channel-modes.md 2.4). false: a write is still going on, or no
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -1748,6 +1748,28 @@
+ }
+ 
+ // conv: the block of a P25 or NXDN channel (the channel editor's), NULL: none given
++#if CODEPLUG_DM32_EXPANDED
++static void scan_selection_job(void *ctx)
++{
++	(void)ctx;
++	int16_t index = (int16_t)job.channel;
++	bool ok = job.id ? codeplug_scan_channel_set((uint16_t)index, !job.temp) :
++		codeplug_scan_zone_set(index, job.temp);
++	if (!ok)
++		save_failed(TRN(STORE_ERR_CODEPLUG_WRITE, "Couldn't write the codeplug: not saved"));
++}
++
++bool ui_svc_scan_selection_set(bool channel, int16_t index, bool on)
++{
++	if (job_busy() || codeplug_foreign())
++		return false;
++	job.channel = (uint16_t)index;
++	job.id = channel;
++	job.temp = on;
++	return storage_job_post(scan_selection_job, NULL);
++}
++#endif
++
+ static bool write_channel_post(uint16_t number, const channel_t *ch, uint16_t from, const void *conv, bool own)
+ {
+ 	if (number == 0 || number > CODEPLUG_CHANNELS_MAX || job_busy()) {
+--- a/core/ui/ui_svc_stub.c
++++ b/core/ui/ui_svc_stub.c
+@@ -68,6 +68,16 @@
+ WEAK bool ui_svc_monitor(bool on) { (void)on; return false; }
+ WEAK bool ui_svc_monitor_toggle(bool from_hold) { (void)from_hold; return false; }
+ WEAK bool ui_svc_vox(bool on) { (void)on; return false; }
++#if CODEPLUG_DM32_EXPANDED
++WEAK bool ui_svc_scan_selection_set(bool channel, int16_t index, bool on)
++{
++	(void)channel;
++	(void)index;
++	(void)on;
++	return false;
++}
++#endif
++
+ WEAK bool ui_svc_save_channel(void) { return false; }
+ WEAK bool ui_svc_write_channel(uint16_t number, const channel_t *ch, uint16_t from) { (void)number; (void)ch; (void)from; return false; }
+ #if CONFIG_P25 || CONFIG_NXDN || CONFIG_YSF || CONFIG_DSTAR
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -437,6 +437,11 @@
+ 	bool tot_warned;		// the time-out warning sounded for this transmission
+ #if CONFIG_SCAN
+ 	scan_t scan;
++#if CODEPLUG_DM32_EXPANDED
++	uint8_t scan_zones[CODEPLUG_SCAN_ZONE_BYTES];
++	uint16_t scan_origin_zone;
++	bool scan_across_zones;
++#endif
+ 	radio_dual_ref_t dual[2];	// SCAN_DUAL: the two channels
+ 	uint8_t dual_sel;		// ... the selected one (PTT)
+ 	uint8_t dual_at;		// ... the one the receiver is on
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -5189,6 +5189,64 @@
+ static void rx2_release(radio_sm_t *sm) { (void)sm; }
+ #endif
+ 
++#if CODEPLUG_DM32_EXPANDED
++static bool scan_selected_zone(const radio_sm_t *sm, unsigned zone)
++{
++	return (sm->scan_zones[zone / 8u] & (1u << (zone % 8u))) != 0;
++}
++
++static bool scan_across_next(radio_sm_t *sm, uint32_t now_ms)
++{
++	uint16_t count = codeplug_zone_count();
++	uint16_t current = sm->view.zone_index;
++	if (!count || current >= count)
++		return false;
++	zone_t other;
++	channel_t ch;
++	// First check the remainder of this zone, then the selected zones in
++	// order. Finish with the beginning of this zone, up to the current stop.
++	for (uint16_t pass = 0; pass <= count; pass++) {
++		uint16_t zi = (uint16_t)((current + pass) % count);
++		if (!scan_selected_zone(sm, zi))
++			continue;
++		const zone_t *z = &sm->zone;
++		if (zi != current) {
++			if (!read_zone(zi, &other))
++				continue;
++			z = &other;
++		}
++		uint16_t start = pass == 0 ? sm->view.zone_pos + 1u : 0;
++		uint16_t end = pass == count ? sm->view.zone_pos : z->count;
++		for (uint16_t pos = start; pos < end; pos++) {
++			uint16_t number = z->channels[pos];
++			if (number == sm->view.channel_number || !channel_read(number, &ch) ||
++			    ch.scan_skip || !scan_listens(&ch, number))
++				continue;
++			// Reuse the frequency nuisance list for channel numbers in this mode.
++			bool skip = false;
++			for (unsigned i = 0; i < sm->scan.skipped; i++)
++				skip |= sm->scan.skip_hz[i] == number;
++			if (skip)
++				continue;
++			set_zone(sm, zi, z);
++			set_channel(sm, pos, &ch);
++			tune(sm, now_ms);
++			return true;
++		}
++	}
++	return false;
++}
++#endif
++
++static uint32_t scan_zone_stop(const radio_sm_t *sm)
++{
++#if CODEPLUG_DM32_EXPANDED
++	if (sm->scan_across_zones)
++		return RADIO_SCAN_ZONE_STOP | sm->view.channel_number;
++#endif
++	return RADIO_SCAN_ZONE_STOP | sm->view.zone_pos;
++}
++
+ static void scan_publish(radio_sm_t *sm)
+ {
+ 	const scan_t *sc = &sm->scan;
+@@ -5229,7 +5287,18 @@
+ 				vfo_set_hz(sm, sc->origin_hz);
+ 				tune(sm, now_ms);
+ 			}
+-		} else if (sm->view.zone_pos != sc->origin_pos) {
++#if CODEPLUG_DM32_EXPANDED
++		} else if (sm->scan_across_zones && sm->view.zone_index != sm->scan_origin_zone) {
++			zone_t origin;
++			channel_t ch;
++			if (read_zone(sm->scan_origin_zone, &origin) && sc->origin_pos < origin.count &&
++			    channel_read(origin.channels[sc->origin_pos], &ch)) {
++				set_zone(sm, sm->scan_origin_zone, &origin);
++				set_channel(sm, sc->origin_pos, &ch);
++				tune(sm, now_ms);
++			}
++#endif
++		} else if (sm->view.zone_pos != sc->origin_pos && sc->origin_pos < sm->zone.count) {
+ 			channel_t ch;
+ 			if (channel_read(sm->zone.channels[sc->origin_pos], &ch)) {
+ 				set_channel(sm, sc->origin_pos, &ch);
+@@ -5243,6 +5312,9 @@
+ 	if (hear_all && (sm->view.ch.mode == RADIO_MODE_DMR || air_mode(sm->view.ch.mode))) {
+ 		set_hear_all_latch(sm, true);
+ 	}
++#endif
++#if CODEPLUG_DM32_EXPANDED
++	sm->scan_across_zones = false;
+ #endif
+ 	sm->view.scan_last_rx_ms = 0;
+ 	scan_publish(sm);
+@@ -5283,6 +5355,13 @@
+ #endif
+ 		vfo_set_hz(sm, hz);
+ 		tune(sm, now_ms);
++#if CODEPLUG_DM32_EXPANDED
++	} else if (sm->scan_across_zones) {
++		if (!scan_across_next(sm, now_ms)) {
++			scan_stop(sm, false, now_ms);
++			return false;
++		}
++#endif
+ 	} else {
+ 		bool resume_peek = sc->peeking && !scan_pos_skipped(sc, sc->sweep_pos) && scan_usable(sc->sweep_pos, sm);
+ 		same_hold = resume_peek && sc->phase != SCAN_PH_RESUME;
+@@ -5407,6 +5486,17 @@
+ 	sc->lo_hz = lo_hz;
+ 	sc->hi_hz = hi_hz;
+ 	scan_begin(sc, kind, &cfg, now_ms);
++#if CODEPLUG_DM32_EXPANDED
++	sm->scan_across_zones = kind == SCAN_ZONE && codeplug_scan_zones(sm->scan_zones);
++	if (sm->scan_across_zones) {
++		sm->scan_origin_zone = sm->view.zone_index;
++		sc->cfg.priority = false;
++		sm->view.scan_last_rx_ms = sm->view.last_rx_ms;
++		activity(sm, now_ms);
++		scan_step(sm, now_ms);
++		return;
++	}
++#endif
+ 	if (kind == SCAN_ZONE && sm->zone.count > 1 && sm->zone.priority) {
+ 		for (uint16_t i = 0; i < sm->zone.count; i++) {
+ 			if (sm->zone.channels[i] == sm->zone.priority && scan_usable(i, sm)) {
+@@ -5832,7 +5922,7 @@
+ 	}
+ 	if (!returning && sc->phase == SCAN_PH_HOLD && was != SCAN_PH_HOLD && was != SCAN_PH_RESUME) {
+ 		if (sc->kind == SCAN_ZONE)
+-			sm->view.scan_last_stop = RADIO_SCAN_ZONE_STOP | sm->view.zone_pos;
++			sm->view.scan_last_stop = scan_zone_stop(sm);
+ 		else if (sc->kind == SCAN_VFO)
+ 			sm->view.scan_last_stop = sm->view.ch.rx_hz;
+ 		if (sm->set.scan_beep)
+@@ -5895,11 +5985,16 @@
+ 		if (!scan_on(&sm->scan) || dual_running(sm))
+ 			break;
+ 		bool vfo = sm->scan.kind == SCAN_VFO;
+-		uint32_t current = vfo ? sm->view.ch.rx_hz : RADIO_SCAN_ZONE_STOP | sm->view.zone_pos;
++		uint32_t current = vfo ? sm->view.ch.rx_hz : scan_zone_stop(sm);
+ 		uint32_t target = req->arg == RSCAN_NUISANCE ? current : req->arg2;
+ 		if (!target || vfo == ((target & RADIO_SCAN_ZONE_STOP) != 0))
+ 			break;
+-		bool ok = vfo ? scan_nuisance_hz(&sm->scan, target) : scan_nuisance_pos(&sm->scan, (uint16_t)target);
++		bool by_number = false;
++#if CODEPLUG_DM32_EXPANDED
++		by_number = sm->scan_across_zones;
++#endif
++		bool ok = vfo || by_number ? scan_nuisance_hz(&sm->scan, target & ~RADIO_SCAN_ZONE_STOP) :
++			scan_nuisance_pos(&sm->scan, (uint16_t)target);
+ 		if (ok) {
+ 			if (target == sm->view.scan_last_stop)
+ 				sm->view.scan_last_stop = 0;

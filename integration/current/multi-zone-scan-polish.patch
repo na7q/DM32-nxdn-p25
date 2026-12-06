@@ -1,0 +1,91 @@
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -5190,6 +5190,9 @@
+ #endif
+ 
+ #if CODEPLUG_DM32_EXPANDED
++// Shared by the radio task's multi-zone hop and its cancellation path.
++static zone_t scan_zone_scratch;
++
+ static bool scan_selected_zone(const radio_sm_t *sm, unsigned zone)
+ {
+ 	return (sm->scan_zones[zone / 8u] & (1u << (zone % 8u))) != 0;
+@@ -5201,7 +5204,6 @@
+ 	uint16_t current = sm->view.zone_index;
+ 	if (!count || current >= count)
+ 		return false;
+-	zone_t other;
+ 	channel_t ch;
+ 	// First check the remainder of this zone, then the selected zones in
+ 	// order. Finish with the beginning of this zone, up to the current stop.
+@@ -5211,9 +5213,9 @@
+ 			continue;
+ 		const zone_t *z = &sm->zone;
+ 		if (zi != current) {
+-			if (!read_zone(zi, &other))
++			if (!read_zone(zi, &scan_zone_scratch))
+ 				continue;
+-			z = &other;
++			z = &scan_zone_scratch;
+ 		}
+ 		uint16_t start = pass == 0 ? sm->view.zone_pos + 1u : 0;
+ 		uint16_t end = pass == count ? sm->view.zone_pos : z->count;
+@@ -5289,11 +5291,11 @@
+ 			}
+ #if CODEPLUG_DM32_EXPANDED
+ 		} else if (sm->scan_across_zones && sm->view.zone_index != sm->scan_origin_zone) {
+-			zone_t origin;
+ 			channel_t ch;
+-			if (read_zone(sm->scan_origin_zone, &origin) && sc->origin_pos < origin.count &&
+-			    channel_read(origin.channels[sc->origin_pos], &ch)) {
+-				set_zone(sm, sm->scan_origin_zone, &origin);
++			const zone_t *origin = &scan_zone_scratch;
++			if (read_zone(sm->scan_origin_zone, &scan_zone_scratch) && sc->origin_pos < origin->count &&
++			    channel_read(origin->channels[sc->origin_pos], &ch)) {
++				set_zone(sm, sm->scan_origin_zone, origin);
+ 				set_channel(sm, sc->origin_pos, &ch);
+ 				tune(sm, now_ms);
+ 			}
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -1144,18 +1144,38 @@
+ 
+ void ui_scan_toggle(void)
+ {
++	bool on = !ui_st.scanning;
++#if CODEPLUG_DM32_EXPANDED
++	bool across = false;
++	if (on && !view->vfo) {
++		uint8_t zones[CODEPLUG_SCAN_ZONE_BYTES];
++		across = codeplug_scan_zones(zones);
++		if (across) {
++			bool any = false;
++			for (unsigned i = 0; i < sizeof zones; i++)
++				any |= zones[i] != 0;
++			if (!any) {
++				ui_toast(TR(SCAN_TOAST_PICK_ZONES, "Select zones in Zone scan list"));
++				return;
++			}
++		}
++	}
++#endif
+ #if CONFIG_DUAL_WATCH
+ 	if (ui_st.dual.on)	// dual watch is a kind of scan to the radio: a zone scan takes its place
+ 		ui_dual_stop();
+ #endif
+-	bool on = !ui_st.scanning;
+ 	if (!ui_svc_scan(on)) {
+ 		ui_toast(TR(WHY_SCAN_NOT_IN_BUILD, "Scan: not in this build"));
+ 		return;
+ 	}
+ 	ui_st.scanning = on;
+ 	ui_toast(!on ? TR(SCAN_TOAST_STOPPED, "Scan stopped") : view->vfo ?
+-		TR(SCAN_TOAST_SCANNING_BAND, "Scanning the band") : TR(SCAN_TOAST_SCANNING_ZONE, "Scanning this zone"));
++		TR(SCAN_TOAST_SCANNING_BAND, "Scanning the band") :
++#if CODEPLUG_DM32_EXPANDED
++	across ? TR(SCAN_TOAST_SCANNING_SELECTED, "Scanning selected zones") :
++#endif
++	TR(SCAN_TOAST_SCANNING_ZONE, "Scanning this zone"));
+ }
+ 
+ static void scan_skip_key(void)

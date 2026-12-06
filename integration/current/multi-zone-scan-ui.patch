@@ -1,0 +1,149 @@
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -18,6 +18,9 @@
+ typedef enum {
+ 	SCR_HOME, SCR_QUICK, SCR_HUB, SCR_FIND, SCR_ACTIONS, SCR_CONTACTS, SCR_MESSAGES, SCR_MESSAGE, SCR_COMPOSE,
+ 	SCR_RECENT, SCR_ZONES, SCR_ZONE, SCR_TOOLS, SCR_SETTINGS, SCR_GROUP, SCR_PICKER, SCR_INFO, SCR_CONFIRM,
++#if CODEPLUG_DM32_EXPANDED
++	SCR_SCAN_SELECTION,
++#endif
+ 	SCR_DIAG, SCR_EMERGENCY, SCR_SCAN, SCR_ROAM, SCR_APRS, SCR_APRS_HEARD, SCR_FIXED_POS, SCR_ABOUT,
+ 	SCR_VOLUME,			// the volume editor (VOL key, radios without a knob)
+ 	SCR_CHANNELS, SCR_CHANNEL,	// every codeplug channel by number; one channel's settings (arg = its number)
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -10322,10 +10322,86 @@
+ 	scan_bound_edit = 0;
+ }
+ 
++#if CODEPLUG_DM32_EXPANDED
++enum { SCAN_SELECT_ZONES = CODEPLUG_ZONES_MAX, SCAN_PICK_ZONE };
++
++static const char *scan_selection_title(void)
++{
++	uint16_t mode = ui_frame()->arg;
++	if (mode == SCAN_SELECT_ZONES)
++		return TR(SCAN_ZONE_LIST, "Zone scan list");
++	if (mode == SCAN_PICK_ZONE)
++		return TR(TITLE_ZONES, "Zones");
++	return zone_of_frame()->name;
++}
++
++static uint16_t scan_selection_count(void)
++{
++	return ui_frame()->arg < CODEPLUG_ZONES_MAX ? zone_of_frame()->count : codeplug_zone_count();
++}
++
++static void scan_selection_item(uint16_t i, ui_item_t *it)
++{
++	uint16_t mode = ui_frame()->arg;
++	char name[CODEPLUG_NAME_LEN + 1];
++	bool on = false;
++	if (mode < CODEPLUG_ZONES_MAX) {
++		channel_t ch;
++		const zone_t *z = zone_of_frame();
++		if (i >= z->count || !codeplug_channel(z->channels[i], &ch))
++			return;
++		str_copy(name, sizeof name, ch.name);
++		on = !ch.scan_skip;
++	} else {
++		if (!codeplug_zone_name(i, name))
++			return;
++		on = mode == SCAN_SELECT_ZONES && codeplug_scan_zone_selected(i);
++	}
++	sbuf_t b;
++	sb_init(&b, it->label, sizeof it->label);
++	sb_u32(&b, i + 1u, 1);
++	sb_str(&b, ". ");
++	sb_str(&b, name);
++	if (on)
++		it->flags |= UI_ITEM_CHECK;
++}
++
++static void scan_selection_select(uint16_t i, bool hold)
++{
++	(void)hold;
++	uint16_t mode = ui_frame()->arg;
++	bool ok;
++	if (mode == SCAN_PICK_ZONE) {
++		zone_cached = 0xFFFF;
++		ui_push(SCR_SCAN_SELECTION, i);
++		return;
++	}
++	if (mode == SCAN_SELECT_ZONES) {
++		ok = ui_svc_scan_selection_set(false, (int16_t)i, !codeplug_scan_zone_selected(i));
++	} else {
++		const zone_t *z = zone_of_frame();
++		channel_t ch;
++		ok = i < z->count && codeplug_channel(z->channels[i], &ch) &&
++			ui_svc_scan_selection_set(true, (int16_t)z->channels[i], ch.scan_skip);
++	}
++	if (!ok)
++		ui_toast(TR(TOAST_CANT_SAVE_NOW, "Couldn't save now: try again"));
++	ui_dirty();
++}
++
++static const ui_scr_def_t scan_selection_screen = {
++	.name = "scan-selection", .flags = SF_LIST | SF_FIELD,
++	.title = scan_selection_title, .count = scan_selection_count,
++	.item = scan_selection_item, .select = scan_selection_select,
++	.hint = TRN(SCAN_SELECTION_HINT, "OK select  Back"),
++};
++#endif
++
++#define SCAN_TOOLS_ROWS (1u + (CONFIG_VFO ? 2u : 0u) + (CONFIG_SCAN && CONFIG_UI_SETTINGS ? 1u : 0u))
++
+ static uint16_t scan_count(void)
+ {
+-	return ui_frame()->arg == 1 ? 1u + (CONFIG_VFO ? 2u : 0u) +
+-		(CONFIG_SCAN && CONFIG_UI_SETTINGS ? 1u : 0u) : 3u;
++	return ui_frame()->arg == 1 ? SCAN_TOOLS_ROWS + (CODEPLUG_DM32_EXPANDED ? 3u : 0u) : 3u;
+ }
+ 
+ static uint8_t scan_bound_setting(uint8_t row)
+@@ -10337,6 +10413,16 @@
+ {
+ 	if (ui_frame()->arg == 1) {
+ 		item_num(it, (uint16_t)(i + 1u));
++#if CODEPLUG_DM32_EXPANDED
++		if (i >= SCAN_TOOLS_ROWS) {
++			static const tr_id_t labels[] = { TRN(SCAN_MULTI_ZONE, "Zone scan"),
++				TRN(SCAN_ZONE_LIST, "Zone scan list"), TRN(SCAN_CHANNEL_LIST, "Channel scan list") };
++			str_copy(it->label, sizeof it->label, tr(labels[i - SCAN_TOOLS_ROWS]));
++			if (i == SCAN_TOOLS_ROWS)
++				str_copy(it->value, sizeof it->value, codeplug_scan_zones(NULL) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
++			return;
++		}
++#endif
+ 		if (i == 0) {
+ 			str_copy(it->label, sizeof it->label, ui_st.scanning ? TR(SCAN_MENU_STOP, "Stop scan") : TR(SCAN_MENU_START, "Start scan"));
+ 		} else if (CONFIG_VFO && i <= 2) {
+@@ -10409,6 +10495,18 @@
+ static void scan_select(uint16_t i, bool hold)
+ {
+ 	if (ui_frame()->arg == 1) {
++#if CODEPLUG_DM32_EXPANDED
++		if (i >= SCAN_TOOLS_ROWS) {
++			if (i == SCAN_TOOLS_ROWS) {
++				if (!ui_svc_scan_selection_set(false, -1, !codeplug_scan_zones(NULL)))
++					ui_toast(TR(TOAST_CANT_SAVE_NOW, "Couldn't save now: try again"));
++				ui_dirty();
++			} else {
++				ui_push(SCR_SCAN_SELECTION, i == SCAN_TOOLS_ROWS + 1 ? SCAN_SELECT_ZONES : SCAN_PICK_ZONE);
++			}
++			return;
++		}
++#endif
+ 		if (i == 0) {
+ 			ui_go_home();
+ 			ui_scan_toggle();
+@@ -10687,6 +10785,9 @@
+ #if CONFIG_DIAG
+ 	[SCR_DIAG] = &diag_screen,
+ #endif
++#if CODEPLUG_DM32_EXPANDED
++	[SCR_SCAN_SELECTION] = &scan_selection_screen,
++#endif
+ 	[SCR_EMERGENCY] = &emergency_screen, [SCR_SCAN] = &scan_screen,
+ 	[SCR_ROAM] = &roam_screen, [SCR_APRS] = &ui_aprs_screen, [SCR_APRS_HEARD] = &ui_aprs_heard_screen,
+ 	[SCR_APRS_STATION] = &ui_aprs_station_screen,
