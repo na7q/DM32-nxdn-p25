@@ -1,0 +1,340 @@
+--- /dev/null
++++ b/core/radio/cw_audio.c
+@@ -0,0 +1,67 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 lyra XE1POC
++#include "radio/cw_audio.h"
++
++// 2*cos(2*pi*f/8000), Q12, at 400..1000 Hz in 50 Hz steps. The overlap
++// admits tones between bins without accepting two equal, separated tones.
++static const int16_t coefficients[] = {
++	7791, 7686, 7568, 7440, 7299, 7147, 6985,
++	6811, 6627, 6433, 6229, 6016, 5793,
++};
++
++void cw_audio_init(struct cw_audio *audio)
++{
++	*audio = (struct cw_audio){ 0 };
++}
++
++static bool detect(const struct cw_audio *audio)
++{
++	int32_t sum = 0;
++	for (unsigned i = 0; i < CW_AUDIO_BLOCK; i++)
++		sum += audio->samples[i];
++	int32_t mean = sum / (int32_t)CW_AUDIO_BLOCK;
++	uint32_t energy = 0;
++	for (unsigned i = 0; i < CW_AUDIO_BLOCK; i++) {
++		int32_t x = ((int32_t)audio->samples[i] - mean) / 64;
++		energy += (uint32_t)(x * x);
++	}
++	// Quantization and a near-silent input do not provide useful tone evidence.
++	// This floor is secondary to the relative spectral test, not a squelch.
++	if (energy < CW_AUDIO_BLOCK / 2u)
++		return false;
++
++	uint64_t strongest = 0;
++	for (unsigned bin = 0; bin < sizeof(coefficients) / sizeof(coefficients[0]); bin++) {
++		int32_t q1 = 0, q2 = 0;
++		for (unsigned i = 0; i < CW_AUDIO_BLOCK; i++) {
++			int32_t x = ((int32_t)audio->samples[i] - mean) / 64;
++			// After centering, |x| <= 1023. At this block size and the
++			// lowest bin, even a full-scale adversarial input keeps this
++			// Q12 product within int32_t; final power needs int64_t.
++			int32_t q0 = x + (coefficients[bin] * q1) / 4096 - q2;
++			q2 = q1;
++			q1 = q0;
++		}
++		int64_t power = (int64_t)q1 * q1 + (int64_t)q2 * q2 -
++			(int64_t)coefficients[bin] * q1 * q2 / 4096;
++		if (power > 0 && (uint64_t)power > strongest)
++			strongest = (uint64_t)power;
++	}
++
++	// A centered sinusoid puts approximately N*energy/2 in its matching
++	// Goertzel bin. Require most energy to occupy one overlapping bin;
++	// hysteresis keeps small level/frequency changes from splitting a mark.
++	unsigned percent = audio->keyed ? 27u : 31u;
++	return strongest * 100u >= (uint64_t)energy * CW_AUDIO_BLOCK * percent;
++}
++
++bool cw_audio_sample(struct cw_audio *audio, int16_t sample, bool *keyed)
++{
++	audio->samples[audio->count++] = sample;
++	if (audio->count < CW_AUDIO_BLOCK)
++		return false;
++	audio->count = 0;
++	audio->keyed = detect(audio);
++	*keyed = audio->keyed;
++	return true;
++}
+--- /dev/null
++++ b/core/radio/cw_audio.h
+@@ -0,0 +1,28 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 lyra XE1POC
++#ifndef RADIO_CW_AUDIO_H
++#define RADIO_CW_AUDIO_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define CW_AUDIO_RATE 8000u
++#define CW_AUDIO_BLOCK 80u
++#define CW_AUDIO_BLOCK_MS 10u
++
++// A narrowband tone detector for demodulated, signed 16-bit mono PCM.
++// The block mean removes DC; spectral concentration rejects broadband noise.
++// Mark/gap timing and character validation belong to cw_rx.
++struct cw_audio {
++	int16_t samples[CW_AUDIO_BLOCK];
++	uint8_t count;
++	bool keyed;
++};
++
++void cw_audio_init(struct cw_audio *audio);
++// Returns true only when a complete 10 ms block has been analyzed. Callers
++// advance their sample clock for every input sample, including silence.
++// A lost PCM block requires reinitializing this detector and the CW receiver.
++bool cw_audio_sample(struct cw_audio *audio, int16_t sample, bool *keyed);
++
++#endif
+--- a/core/radio/cw_rx.c
++++ b/core/radio/cw_rx.c
+@@ -59,7 +59,7 @@
+ 	return 0;
+ }
+ 
+-char cw_rx_sample(struct cw_rx *rx, uint32_t now_ms, int16_t rssi_dbm, bool valid)
++char cw_rx_key_sample(struct cw_rx *rx, uint32_t now_ms, bool keyed, bool valid)
+ {
+ 	if (rx->dot_ms == 0)
+ 		return 0;
+@@ -70,7 +70,6 @@
+ 	if (!valid)
+ 		return 0;
+ 	rx->sampled_at = now_ms;
+-	bool keyed = rssi_dbm >= rx->threshold_dbm - (rx->keyed && rx->initialized ? RSSI_HYSTERESIS_DB : 0);
+ 	if (!rx->initialized) {
+ 		rx->initialized = true;
+ 		rx->keyed = keyed;
+@@ -105,6 +104,13 @@
+ 	return 0;
+ }
+ 
++char cw_rx_sample(struct cw_rx *rx, uint32_t now_ms, int16_t rssi_dbm, bool valid)
++{
++	bool keyed = rssi_dbm >= rx->threshold_dbm -
++		(rx->keyed && rx->initialized ? RSSI_HYSTERESIS_DB : 0);
++	return cw_rx_key_sample(rx, now_ms, keyed, valid);
++}
++
+ bool cw_rx_evidence(const struct cw_rx *rx)
+ {
+ 	return rx->letters >= 2 && rx->marks >= 4;
+--- a/core/radio/cw_rx.h
++++ b/core/radio/cw_rx.h
+@@ -5,8 +5,8 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ 
+-// RF envelope decoding for keyed carriers using fresh, unsmoothed RSSI.
+-// It neither recovers a BFO beat nor distinguishes the source of keying.
++// Fixed-speed mark/gap decoder. RSSI and audio adapters provide independent
++// keying evidence; neither this timing engine nor RSSI alone recovers a BFO.
+ struct cw_rx {
+ 	uint32_t sampled_at;
+ 	uint32_t edge_at;
+@@ -22,6 +22,9 @@
+ };
+ 
+ bool cw_rx_init(struct cw_rx *rx, unsigned wpm, int16_t threshold_dbm);
++// Generic envelope input, sampled at least twice per dot. Invalid samples
++// break continuity. The timestamp follows the source's sample clock.
++char cw_rx_key_sample(struct cw_rx *rx, uint32_t now_ms, bool keyed, bool valid);
+ // Returns a letter, a word separator, or zero. Invalid samples break continuity.
+ char cw_rx_sample(struct cw_rx *rx, uint32_t now_ms, int16_t rssi_dbm, bool valid);
+ bool cw_rx_evidence(const struct cw_rx *rx);
+--- /dev/null
++++ b/tests/host/cwAudioTest.c
+@@ -0,0 +1,180 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 lyra XE1POC
++// End-to-end synthesized PCM through the production tone and timing decoders.
++#include <math.h>
++#include <stdio.h>
++#include <string.h>
++#include "radio/cw_audio.h"
++#include "radio/cw_rx.h"
++
++static int checks, failures;
++#define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
++
++static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-=?.,";
++static const char *const codes[] = {
++	".-", "-...", "-.-.", "-..", ".", "..-.", "--.", "....", "..", ".---", "-.-", ".-..", "--",
++	"-.", "---", ".--.", "--.-", ".-.", "...", "-", "..-", "...-", ".--", "-..-", "-.--", "--..",
++	"-----", ".----", "..---", "...--", "....-", ".....", "-....", "--...", "---..", "----.",
++	"-..-.", "-....-", "-...-", "..--..", ".-.-.-", "--..--",
++};
++
++static struct {
++	struct cw_audio audio;
++	struct cw_rx rx;
++	char text[128];
++	unsigned len, samples, dot_samples, keyed_blocks;
++	unsigned frequency, amplitude, noise;
++	int dc;
++	uint32_t rng;
++	bool rssi_only;
++} fixture;
++
++static void reset(unsigned speed, unsigned frequency, unsigned amplitude, int dc, unsigned noise)
++{
++	memset(&fixture, 0, sizeof(fixture));
++	cw_audio_init(&fixture.audio);
++	CHECK(cw_rx_init(&fixture.rx, speed, -105));
++	fixture.dot_samples = (1200u / speed) * 8u;
++	fixture.frequency = frequency;
++	fixture.amplitude = amplitude;
++	fixture.dc = dc;
++	fixture.noise = noise;
++	fixture.rng = 0xC0DEu;
++}
++
++static void sample(int32_t value)
++{
++	if (value > INT16_MAX) value = INT16_MAX;
++	if (value < INT16_MIN) value = INT16_MIN;
++	bool keyed;
++	fixture.samples++;
++	if (!cw_audio_sample(&fixture.audio, (int16_t)value, &keyed))
++		return;
++	fixture.keyed_blocks += keyed;
++	uint32_t now_ms = fixture.samples / 8u;
++	char c = fixture.rssi_only ? cw_rx_sample(&fixture.rx, now_ms, -70, true) :
++		cw_rx_key_sample(&fixture.rx, now_ms, keyed, true);
++	if (c && fixture.len + 1 < sizeof(fixture.text)) {
++		fixture.text[fixture.len++] = c;
++		fixture.text[fixture.len] = 0;
++	}
++}
++
++static double sine(unsigned hz)
++{
++	return sin(6.28318530717958647692 * hz * fixture.samples / CW_AUDIO_RATE + 0.327);
++}
++
++static void emit(unsigned count, bool keyed)
++{
++	for (unsigned i = 0; i < count; i++) {
++		int32_t value = fixture.dc;
++		if (keyed)
++			value += (int32_t)round(fixture.amplitude * sine(fixture.frequency));
++		if (fixture.noise) {
++			fixture.rng = fixture.rng * 1664525u + 1013904223u;
++			value += (int32_t)(fixture.rng % (fixture.noise * 2u + 1u)) - (int32_t)fixture.noise;
++		}
++		sample(value);
++	}
++}
++
++static void message(const char *text, unsigned offset)
++{
++	emit(1600u + offset, false);
++	for (unsigned i = 0; text[i]; i++) {
++		if (text[i] == ' ') continue;
++		const char *entry = strchr(alphabet, text[i]);
++		CHECK(entry != NULL);
++		if (!entry) return;
++		const char *code = codes[entry - alphabet];
++		for (unsigned j = 0; code[j]; j++) {
++			emit(fixture.dot_samples * (code[j] == '-' ? 3u : 1u), true);
++			if (code[j + 1]) emit(fixture.dot_samples, false);
++		}
++		if (text[i + 1])
++			emit(fixture.dot_samples * (text[i + 1] == ' ' ? 7u : 3u), false);
++	}
++	emit(fixture.dot_samples * 10u, false);
++	while (fixture.len && fixture.text[fixture.len - 1] == ' ')
++		fixture.text[--fixture.len] = 0;
++}
++
++static void decoded(const char *text, unsigned speed, unsigned frequency, unsigned amplitude,
++		    int dc, unsigned noise, unsigned offset)
++{
++	reset(speed, frequency, amplitude, dc, noise);
++	message(text, offset);
++	if (strcmp(fixture.text, text) != 0)
++		printf("wpm=%u hz=%u amplitude=%u offset=%u got='%s' expected='%s'\n",
++			speed, frequency, amplitude, offset, fixture.text, text);
++	CHECK(strcmp(fixture.text, text) == 0);
++	CHECK(cw_rx_evidence(&fixture.rx));
++}
++
++static void messages(void)
++{
++	for (unsigned speed = 5; speed <= 40; speed++)
++		decoded("CQ XE1POC 73", speed, 700, 9000, 0, 0, 37);
++	const unsigned speeds[] = { 5, 20, 40 };
++	for (unsigned f = 400; f <= 1000; f += 25)
++		for (unsigned i = 0; i < sizeof(speeds) / sizeof(speeds[0]); i++)
++			decoded("CQ XE1POC 73", speeds[i], f, 9000, 0, 0, 53);
++	for (unsigned offset = 0; offset < CW_AUDIO_BLOCK; offset++)
++		decoded("CQ 73", 40, 625, 9000, 0, 0, offset);
++	for (unsigned i = 0; i < sizeof(speeds) / sizeof(speeds[0]); i++) {
++		decoded("ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 /-=?.,", speeds[i], 700, 9000, 0, 0, 0);
++		decoded("CQ XE1POC 73", speeds[i], 700, 128, 0, 0, 33);
++		decoded("CQ XE1POC 73", speeds[i], 700, 29000, 0, 0, 33);
++		decoded("CQ XE1POC 73", speeds[i], 700, 1500, 30000, 0, 33);
++		decoded("CQ XE1POC 73", speeds[i], 700, 1500, -30000, 0, 33);
++		decoded("CQ XE1POC 73", speeds[i], 625, 6000, 0, 2500, 33);
++	}
++	// The former RSSI-only path sees an FM carrier throughout all tone gaps.
++	reset(20, 700, 9000, 0, 0);
++	fixture.rssi_only = true;
++	message("CQ XE1POC 73", 0);
++	CHECK(fixture.text[0] == 0);
++	CHECK(!cw_rx_evidence(&fixture.rx));
++}
++
++static void rejected_signals(void)
++{
++	for (unsigned kind = 0; kind < 8; kind++) {
++		reset(20, 700, 9000, 0, 0);
++		for (unsigned i = 0; i < CW_AUDIO_RATE * 10u; i++) {
++			int32_t value = 0;
++			switch (kind) {
++			case 1: value = INT16_MAX; break;
++			case 2: value = INT16_MIN; break;
++			case 3:
++				fixture.rng = fixture.rng * 1664525u + 1013904223u;
++				value = (int32_t)(fixture.rng >> 16) - 32768;
++				break;
++			case 4: value = i & 1u ? INT16_MAX : INT16_MIN; break;
++			case 5: value = (int32_t)round(14000 * (sine(450) + sine(950))); break;
++			case 6: value = (int32_t)round(30000 * sine(150)); break;
++			case 7: value = (int32_t)round(30000 * sine(1500)); break;
++			default: break;
++			}
++			sample(value);
++		}
++		CHECK(fixture.text[0] == 0);
++		CHECK(fixture.keyed_blocks == 0);
++	}
++	reset(20, 775, 9000, 0, 0);
++	emit(1600, false);
++	emit(CW_AUDIO_RATE * 12u, true);
++	emit(CW_AUDIO_RATE, false);
++	CHECK(fixture.text[0] == 0);
++	CHECK(fixture.keyed_blocks > 0);
++	CHECK(!cw_rx_evidence(&fixture.rx));
++}
++
++int main(void)
++{
++	messages();
++	rejected_signals();
++	printf("cwAudioTest: %d checks, %d failures\n", checks, failures);
++	return failures != 0;
++}

@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from build_current import EXPERIMENTAL_MODULES
+from build_current import EXPERIMENTAL_MODULES, SIGNAL_MODULES
 
 MODES = ("p25", "nxdn", "ysf", "m17", "dstar")
 PREBUILT = {frozenset(MODES), frozenset(MODES[:3]), frozenset()}
@@ -27,14 +27,14 @@ def mode_variants():
                 continue
             if "m17" in modes and modes.isdisjoint(MODES[:3]):
                 continue
-            yield "modes-" + "-".join(selected), modes
+            yield "modes-" + "-".join(selected), modes | frozenset(SIGNAL_MODULES)
 
 
 def experimental_variants():
-    # Keep experimental artifacts off the default release matrix. Build both
-    # single-module choices and the combined choice for each standard preset.
+    # Keep the named single-tool variants for existing custom installations.
+    # Standard presets and digital-mode combinations already include both tools.
     modules = tuple(module for module in EXPERIMENTAL_MODULES if module != "satellite")
-    yield "modes-p25-nxdn-ysf-satellite", frozenset((*MODES[:3], "satellite"))
+    yield "modes-p25-nxdn-ysf-satellite", frozenset((*MODES[:3], "satellite", *SIGNAL_MODULES))
     for modes in ((), MODES[:3], MODES):
         for count in range(1, len(modules) + 1):
             for extra in itertools.combinations(modules, count):

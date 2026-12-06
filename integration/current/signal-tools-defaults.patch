@@ -1,0 +1,12 @@
+--- a/boards/dm32/config.mk
++++ b/boards/dm32/config.mk
+@@ -33,6 +33,9 @@
+ # Include the full receive table in VFO scans by default; an explicit Tools > RX past bands choice is preserved.
+ CONFIG_RX_EXT_ON ?= y
+ CONFIG_RSSI_GRAPH ?= y
++# Frequency Scan and Morse are ordinary tools; explicit build switches can omit either.
++CONFIG_MONITOR_SCAN ?= $(if $(and $(filter y,$(CONFIG_FM)),$(filter y,$(CONFIG_VFO))),y,n)
++CONFIG_CW ?= $(if $(and $(filter y,$(CONFIG_FM)),$(filter y,$(CONFIG_VFO)),$(filter y,$(CONFIG_BEEP))),y,n)
+ # Conventional P25 DES-OFB is available when both of its dependencies are enabled.
+ CONFIG_P25_DES ?= $(if $(and $(filter y,$(CONFIG_P25)),$(filter y,$(CONFIG_AIR_AES))),y,n)
+ CONFIG_NXDN_SCRAMBLER ?= $(CONFIG_NXDN)

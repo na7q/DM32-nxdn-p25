@@ -1,0 +1,651 @@
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -535,7 +535,7 @@
+ 		uint16_t pitch_hz;
+ 		int16_t rssi_dbm;
+ 		uint8_t wpm, tx_deny;
+-		bool active, preview, evidence, refused, key_armed, rf_tx;
++		bool active, preview, evidence, refused, key_armed, rf_tx, rf_envelope;
+ 	} cw;
+ #endif
+ 	// DTMF (CONFIG_DTMF; radio-features.md 3.7)
+@@ -719,7 +719,7 @@
+ enum {
+ 	CW_CONFIG, CW_RX_START, CW_RX_STOP, CW_PREVIEW_CQ, CW_PREVIEW_CALL, CW_PREVIEW_73,
+ 	CW_KEY_DOWN, CW_KEY_UP, CW_PREVIEW_TEXT, CW_CANCEL, CW_KEY_ARM,
+-	CW_SEND_CQ, CW_SEND_CALL, CW_SEND_73, CW_SEND_TEXT
++	CW_SEND_CQ, CW_SEND_CALL, CW_SEND_73, CW_SEND_TEXT, CW_RX_RF_START
+ };
+ void radio_req_cw(uint8_t action, uint8_t wpm, uint16_t pitch_hz);
+ bool radio_req_cw_text(const char *text, uint8_t len, uint8_t wpm, uint16_t pitch_hz);
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -20,6 +20,7 @@
+ #include "radio/morse.h"
+ #if CONFIG_CW
+ #include "radio/cw_rx.h"
++#include "radio/cw_audio.h"
+ #endif
+ #include "radio/radio_cwid.h"
+ #include "radio/beep.h"	// beep_seg_t
+@@ -623,6 +624,9 @@
+ #endif
+ #if CONFIG_CW
+ 	struct cw_rx cw_envelope;
++	struct cw_audio cw_detector;
++	uint32_t cw_sample_ms, cw_sample_last_ms;
++	bool cw_capture;
+ 	morse_t cw_rf;
+ 	uint32_t cw_rf_start_ms;
+ 	bool cw_rf_key;
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -920,6 +920,9 @@
+ #if RADIO_MDC_RX
+ static void mdc_rx_stop(radio_sm_t *sm);
+ #endif
++#if CONFIG_CW
++static void cw_receive_stop(radio_sm_t *sm);
++#endif
+ #if CONFIG_AIR
+ // Not inlined: tune's frame is on the radio task's deepest path
+ static void air_stop(radio_sm_t *sm) __attribute__((noinline));
+@@ -1034,6 +1037,12 @@
+ 
+ static bool tune(radio_sm_t *sm, uint32_t now_ms)
+ {
++#if CONFIG_CW
++	if (sm->view.cw.active) {
++		cw_receive_stop(sm);
++		changed(sm);
++	}
++#endif
+ #if CONFIG_SATELLITE_TLE
+ 	if ((sm->satellite_session || (sm->satellite_pending && sm->satellite_restore_config_pending)) &&
+ 	    !satellite_same_channel(sm)) {
+@@ -6836,6 +6845,10 @@
+ 
+ static bool mdc_rx_wanted(const radio_sm_t *sm)
+ {
++#if CONFIG_CW
++	if (sm->view.cw.active || sm->view.cw.preview || sm->view.cw.key_armed || sm->view.cw.rf_tx)
++		return false;
++#endif
+ 	const channel_t *ch = &sm->view.ch;
+ 	const hal_afsk_t *h = board.afsk;
+ 	if (ch->mode != RADIO_MODE_FM || ch->ani_type != CODEPLUG_ANI_MDC1200 || !(ch->ani_opts & CODEPLUG_ANI_DECODE) ||
+@@ -10334,6 +10347,25 @@
+ 
+ #if CONFIG_CW
+ #define CW_ENVELOPE_DBM (-105)
++#define CW_AUDIO_STALL_MS 160u
++
++static void cw_receive_stop(radio_sm_t *sm)
++{
++	if (sm->cw_capture) {
++		sm->cw_capture = false;
++		board.afsk->rx_stop();
++	}
++	sm->view.cw.active = false;
++	sm->view.cw.evidence = false;
++}
++
++static void cw_receive_reset(radio_sm_t *sm)
++{
++	cw_rx_init(&sm->cw_envelope, sm->view.cw.wpm, CW_ENVELOPE_DBM);
++	cw_audio_init(&sm->cw_detector);
++	sm->cw_sample_ms = 0;
++	sm->view.cw.evidence = false;
++}
+ 
+ static bool cw_tool_available(const radio_sm_t *sm)
+ {
+@@ -10375,8 +10407,8 @@
+ static void cw_tool_stop(radio_sm_t *sm, uint32_t now_ms)
+ {
+ 	cw_rf_stop(sm, now_ms);
++	cw_receive_stop(sm);
+ 	beep_morse_cancel();
+-	sm->view.cw.active = false;
+ 	sm->view.cw.preview = false;
+ 	sm->view.cw.key_armed = false;
+ 	sm->view.cw.evidence = false;
+@@ -10389,8 +10421,7 @@
+ 	uint16_t pitch = (uint16_t)(control >> 16);
+ 	if (wpm >= MORSE_WPM_MIN && wpm <= MORSE_WPM_MAX && wpm != sm->view.cw.wpm) {
+ 		sm->view.cw.wpm = wpm;
+-		cw_rx_init(&sm->cw_envelope, wpm, CW_ENVELOPE_DBM);
+-		sm->view.cw.evidence = false;
++		cw_receive_reset(sm);
+ 	}
+ 	if (pitch >= 400u && pitch <= 1000u)
+ 		sm->view.cw.pitch_hz = pitch;
+@@ -10403,6 +10434,7 @@
+ 		sm->view.cw.refused = true;
+ 		return;
+ 	}
++	cw_receive_stop(sm);
+ 	beep_morse(text, len, sm->view.cw.wpm, sm->view.cw.pitch_hz, beep_level_now(sm));
+ 	sm->view.cw.preview = beep_morse_busy();
+ 	sm->cw_audio_guard = sm->cw_audio_guard || sm->view.cw.preview;
+@@ -10442,9 +10474,8 @@
+ 		changed(sm);
+ 		return;
+ 	}
+-	// Decoding the envelope or arming a silent practice key does not own the audio path.
+-	sm->view.cw.active = false;
+-	sm->view.cw.evidence = false;
++	// Release receive capture before the modem or tone generator can enter transmit.
++	cw_receive_stop(sm);
+ 	sm->view.cw.key_armed = false;
+ 	activity(sm, now_ms);
+ 	end_reception(sm, now_ms);
+@@ -10494,9 +10525,39 @@
+ 	case CW_CONFIG:
+ 		break;
+ 	case CW_RX_START:
+-		if (cw_tool_available(sm)) {
++	case CW_RX_RF_START:
++		if (cw_tool_available(sm) && !sm->view.cw.preview && !sm->cw_audio_guard) {
++			cw_receive_stop(sm);
++			sm->view.cw.key_armed = false;
++			sm->view.cw.rf_envelope = (uint8_t)control == CW_RX_RF_START;
++			if (!sm->view.cw.rf_envelope) {
++				const hal_afsk_t *h = board.afsk;
++				if (h == NULL || h->rx_start == NULL || h->rx_read == NULL ||
++				    h->rx_stop == NULL || h->rx_rate_hz != CW_AUDIO_RATE) {
++					sm->view.cw.refused = true;
++					break;
++				}
++#if CONFIG_APRS_RX
++				aprs_rx_stop();
++#endif
++#if RADIO_MDC_RX
++				mdc_rx_stop(sm);
++#endif
++				activity(sm, now_ms);
++#if CONFIG_BATTERY_SAVE
++				if (sm->save_asleep && board.radio->rx_sleep != NULL)
++					board.radio->rx_sleep(false);
++				sm->save_on = sm->save_asleep = sm->view.rx_sleeping = false;
++#endif
++				if (!h->rx_start()) {
++					sm->view.cw.refused = true;
++					break;
++				}
++				sm->cw_capture = true;
++			}
+ 			sm->cw_hz = sm->view.ch.rx_hz;
+-			cw_rx_init(&sm->cw_envelope, sm->view.cw.wpm, CW_ENVELOPE_DBM);
++			cw_receive_reset(sm);
++			sm->cw_sample_last_ms = now_ms;
+ 			sm->view.cw.text[0] = '\0';
+ 			sm->view.cw.evidence = false;
+ 			sm->view.cw.active = true;
+@@ -10505,8 +10566,7 @@
+ 		}
+ 		break;
+ 	case CW_RX_STOP:
+-		sm->view.cw.active = false;
+-		sm->view.cw.evidence = false;
++		cw_receive_stop(sm);
+ 		break;
+ 	case CW_CANCEL:
+ 		cw_tool_stop(sm, now_ms);
+@@ -10517,6 +10577,7 @@
+ 			beep_morse_cancel();
+ 			sm->view.cw.preview = false;
+ 		} else if (cw_tool_available(sm)) {
++			cw_receive_stop(sm);
+ 			sm->view.cw.key_armed = true;
+ 		} else {
+ 			sm->view.cw.refused = true;
+@@ -10565,6 +10626,77 @@
+ 	changed(sm);
+ }
+ 
++static void cw_receive_char(radio_sm_t *sm, char c)
++{
++	bool evidence = cw_rx_evidence(&sm->cw_envelope);
++	if (sm->view.cw.evidence != evidence) {
++		sm->view.cw.evidence = evidence;
++		changed(sm);
++	}
++	if (c == 0)
++		return;
++	char *text = sm->view.cw.text;
++	unsigned len = strlen(text);
++	if (len == CW_RX_TEXT_MAX)
++		memmove(text, text + 1, --len);
++	text[len] = c;
++	text[len + 1u] = '\0';
++	changed(sm);
++}
++
++// The modem delivers 32 ms halves, unrelated to the radio task's 10 ms tick. Decode on the sample clock so
++// batching, task jitter and a slow status read cannot turn dots into dashes or join neighboring letters.
++static void cw_receive_audio(radio_sm_t *sm, uint32_t now_ms)
++{
++	const hal_afsk_t *h = board.afsk;
++	bool stalled = now_ms - sm->cw_sample_last_ms > CW_AUDIO_STALL_MS;
++	if (stalled || (h->rx_discontinuity != NULL && h->rx_discontinuity())) {
++		cw_receive_reset(sm);
++		sm->cw_sample_last_ms = now_ms;
++		if (stalled) {
++			// No hardware timestamps exist for this old queue. Reopen it to discard audio from before the gap.
++			h->rx_stop();
++			sm->cw_capture = h->rx_start();
++			if (!sm->cw_capture) {
++				sm->view.cw.active = false;
++				sm->view.cw.refused = true;
++			}
++		}
++		changed(sm);
++		if (!sm->cw_capture)
++			return;
++	}
++	int16_t samples[CW_AUDIO_BLOCK];
++	// Bound work even if a provider keeps producing samples while we drain it.
++	for (unsigned budget = 1024; budget != 0;) {
++		uint16_t max = budget < CW_AUDIO_BLOCK ? (uint16_t)budget : CW_AUDIO_BLOCK;
++		uint16_t n = h->rx_read(samples, max);
++		if (h->rx_discontinuity != NULL && h->rx_discontinuity()) {
++			cw_receive_reset(sm);
++			sm->cw_sample_last_ms = now_ms;
++			changed(sm);
++			return;
++		}
++		if (n == 0)
++			break;
++		if (n > max) {
++			cw_receive_stop(sm);
++			sm->view.cw.refused = true;
++			changed(sm);
++			return;
++		}
++		budget -= n;
++		sm->cw_sample_last_ms = now_ms;
++		for (uint16_t i = 0; i < n; i++) {
++			bool keyed;
++			if (cw_audio_sample(&sm->cw_detector, samples[i], &keyed)) {
++				sm->cw_sample_ms += CW_AUDIO_BLOCK_MS;
++				cw_receive_char(sm, cw_rx_key_sample(&sm->cw_envelope, sm->cw_sample_ms, keyed, true));
++			}
++		}
++	}
++}
++
+ static void cw_tool_tick(radio_sm_t *sm, uint32_t now_ms)
+ {
+ 	if (sm->cw_audio_guard && !permit_busy() && !beep_streaming())
+@@ -10605,20 +10737,15 @@
+ 	}
+ 	if (!sm->view.cw.active || sm->view.rx_sleeping)
+ 		return;
++	if (sm->cw_capture) {
++		cw_receive_audio(sm, now_ms);
++		return;
++	}
+ 	radio_status_t status;
+ 	board.radio->status(&status);
+ 	sm->view.cw.rssi_dbm = status.rssi_dbm;
+ 	char c = cw_rx_sample(&sm->cw_envelope, now_ms, status.rssi_dbm, status.rssi_dbm < 0);
+-	sm->view.cw.evidence = cw_rx_evidence(&sm->cw_envelope);
+-	if (c != 0) {
+-		char *text = sm->view.cw.text;
+-		unsigned len = strlen(text);
+-		if (len == CW_RX_TEXT_MAX)
+-			memmove(text, text + 1, --len);
+-		text[len] = c;
+-		text[len + 1u] = '\0';
+-		changed(sm);
+-	}
++	cw_receive_char(sm, c);
+ }
+ #endif
+ 
+diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
+--- a/core/radio/radio_task.c
++++ b/core/radio/radio_task.c
+@@ -774,7 +774,7 @@
+ 
+ void radio_req_cw(uint8_t action, uint8_t wpm, uint16_t pitch_hz)
+ {
+-	if (action != CW_PREVIEW_TEXT && action < CW_SEND_TEXT)
++	if (action != CW_PREVIEW_TEXT && action != CW_SEND_TEXT && action <= CW_RX_RF_START)
+ 		post(RREQ_CW_TOOL, cw_control(action, wpm, pitch_hz), pdMS_TO_TICKS(50));
+ }
+ 
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -7,6 +7,9 @@
+ #include "input/keyassign.h"
+ #include <stdio.h>
+ #include <string.h>
++#if CONFIG_CW
++#include <math.h>
++#endif
+ #include "board.h"
+ #include "radio/radio_sm.h"
+ #include "codeplug/codeplug_modes.h"
+@@ -200,13 +203,56 @@
+ #if CONFIG_AIR
+ static bool air_clock_handoff, air_audio_start_fail;
+ #endif
+-#if CONFIG_APRS_RX && CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF
++#if CONFIG_CW || (CONFIG_APRS_RX && CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF)
+ static bool fm_capture;
+-static bool afsk_rx_start(void) { fm_capture = true; return true; }
+-static void afsk_rx_stop(void) { fm_capture = false; }
+-static uint16_t afsk_rx_read(int16_t *buf, uint16_t n) { (void)buf; (void)n; return 0; }
++static bool fm_capture_fail, fm_lost, fm_loss_during_read;
++static int16_t fm_samples[256];
++static uint16_t fm_count, fm_pos;
++static unsigned fm_starts, fm_stops;
++static bool afsk_rx_start(void)
++{
++	if (fm_capture_fail || fm_capture)
++		return false;
++	fm_capture = true;
++	fm_count = fm_pos = 0;
++	fm_lost = false;
++	fm_starts++;
++	return true;
++}
++static void afsk_rx_stop(void)
++{
++	if (fm_capture)
++		fm_stops++;
++	fm_capture = false;
++	fm_count = fm_pos = 0;
++}
++static uint16_t afsk_rx_read(int16_t *buf, uint16_t n)
++{
++	if (!fm_capture)
++		return 0;
++	uint16_t left = fm_count - fm_pos;
++	if (n > left)
++		n = left;
++	memcpy(buf, fm_samples + fm_pos, n * sizeof *buf);
++	fm_pos += n;
++	if (fm_loss_during_read) {
++		fm_loss_during_read = false;
++		fm_lost = true;
++	}
++	return n;
++}
++static bool afsk_rx_discontinuity(void)
++{
++	bool lost = fm_lost;
++	if (lost) {
++		fm_count = fm_pos = 0;
++		fm_lost = false;
++	}
++	return lost;
++}
+ static const hal_afsk_t fake_afsk = {
+ 	.rx_start = afsk_rx_start, .rx_stop = afsk_rx_stop, .rx_read = afsk_rx_read, .rx_rate_hz = 8000,
++	.rx_discontinuity = afsk_rx_discontinuity,
+ };
+ #endif
+ static bool a_start(audio_block_cb_t cb, void *ctx)
+@@ -611,7 +657,7 @@
+ #if CONFIG_DMR_REPLAY
+ 	.dmr_replay = replay_storage,
+ #endif
+-#if CONFIG_APRS_RX && CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF
++#if CONFIG_CW || (CONFIG_APRS_RX && CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF)
+ 	.afsk = &fake_afsk,
+ #endif
+ #if CONFIG_AIR
+@@ -1056,6 +1102,11 @@
+ 
+ static void start(void)
+ {
++#if CONFIG_CW || (CONFIG_APRS_RX && CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF)
++	fm_capture = fm_capture_fail = fm_lost = fm_loss_during_read = false;
++	fm_count = fm_pos = 0;
++	fm_starts = fm_stops = 0;
++#endif
+ 	settings_init();	// nothing saved: the defaults
+ 	ambeVoiceStop();	// a stream left from the last test
+ 	memset(&aud, 0, sizeof(aud));
+@@ -13764,7 +13815,7 @@
+ 		uint8_t wpm = speeds[i];
+ 		req(RREQ_BANDWIDTH, i == 1 ? RADIO_BW_25K : RADIO_BW_12K5);
+ 		CHECK(hw.rx_bw == (i == 1 ? RADIO_BW_25K : RADIO_BW_12K5));
+-		req(RREQ_CW_TOOL, (int32_t)cw_control_arg(wpm, 650, CW_RX_START));
++		req(RREQ_CW_TOOL, (int32_t)cw_control_arg(wpm, 650, CW_RX_RF_START));
+ 		CHECK(sm.view.cw.active && sm.view.cw.wpm == wpm && sm.view.cw.pitch_hz == 650);
+ 		morse_t sender;
+ 		morse_start(&sender, message, sizeof message - 1u, wpm, now + 300);
+@@ -13781,7 +13832,7 @@
+ 	}
+ 
+ 	// A carrier which never keys off does not yield Morse evidence. PTT exits the receive tool.
+-	req(RREQ_CW_TOOL, CW_RX_START);
++	req(RREQ_CW_TOOL, CW_RX_RF_START);
+ 	hw.st.rssi_dbm = -70;
+ 	run(2000);
+ 	CHECK(sm.view.cw.active && !sm.view.cw.evidence && sm.view.cw.text[0] == '\0');
+@@ -13826,6 +13877,130 @@
+ 	req(RREQ_PTT, 1);
+ 	CHECK(hw.tx_calls == tx_calls + 1 && hw.keyed);
+ 	req(RREQ_PTT, 0);
++}
++
++static void cw_audio_message(const char *message, unsigned wpm, unsigned hz)
++{
++	// The same 256-sample halves as the hardware, drained with alternating task delays. The RF carrier
++	// never changes and the speaker squelch stays shut; only the received PCM carries the Morse.
++	morse_t sender;
++	unsigned len = (unsigned)strlen(message);
++	morse_start(&sender, message, (uint8_t)len, (uint8_t)wpm, 200);
++	uint32_t end = (300u + (morse_units(message, (uint8_t)len) + 8u) * sender.dot_ms) * 8u;
++	uint32_t sample = 0, batch = 0;
++	hw.st.rssi_dbm = -65;
++	hw.st.noise = 255;
++	while (sample < end) {
++		fm_pos = fm_count = 0;
++		while (fm_count < 256u && sample < end) {
++			bool keyed = morse_poll(&sender, sample / 8u);
++			fm_samples[fm_count++] = keyed ?
++				(int16_t)(12000.0 * sin(6.283185307179586 * hz * sample / 8000.0)) : 0;
++			sample++;
++		}
++		now += (batch++ & 1u) ? 24u : 40u;
++		radio_sm_poll(&sm, now);
++		radio_sm_tick(&sm, now);
++	}
++	// run() resumes its ordinary five-millisecond grid after this deliberately jittered sample source.
++	now = (now + 4u) / 5u * 5u;
++}
++
++static void test_cw_audio_receive(void)
++{
++	static const uint8_t speeds[] = { 5, 20, 40 };
++	for (unsigned i = 0; i < sizeof speeds; i++) {
++		setup_codeplug();
++		start();
++		req(RREQ_BANDWIDTH, i == 1 ? RADIO_BW_25K : RADIO_BW_12K5);
++		uint32_t hz = hw.rx_hz;
++		int tx_calls = hw.tx_calls;
++		req(RREQ_CW_TOOL, (int32_t)cw_control_arg(speeds[i], 650, CW_RX_START));
++		CHECK(sm.view.cw.active && sm.cw_capture && fm_capture && !sm.view.cw.rf_envelope);
++		cw_audio_message("CQ 73", speeds[i], i == 0 ? 425 : i == 1 ? 650 : 975);
++		CHECK(strncmp(sm.view.cw.text, "CQ 73", 5) == 0);
++		CHECK(sm.view.cw.evidence && hw.rx_hz == hz && hw.tx_calls == tx_calls && !hw.keyed);
++		CHECK(!hw.audio);
++		req(RREQ_CW_TOOL, CW_RX_STOP);
++		CHECK(!sm.view.cw.active && !sm.cw_capture && !fm_capture && fm_starts == fm_stops);
++	}
++
++	setup_codeplug();
++	start();
++	fm_capture_fail = true;
++	req(RREQ_CW_TOOL, CW_RX_START);
++	CHECK(sm.view.cw.refused && !sm.view.cw.active && !fm_capture && hw.tx_calls == 0);
++	fm_capture_fail = false;
++	req(RREQ_CW_TOOL, CW_RX_START);
++	CHECK(sm.cw_capture && fm_capture);
++	req(RREQ_CW_TOOL, CW_RX_RF_START);
++	CHECK(sm.view.cw.active && sm.view.cw.rf_envelope && !sm.cw_capture && !fm_capture);
++	req(RREQ_CW_TOOL, CW_RX_START);
++	CHECK(sm.cw_capture && fm_capture && !sm.view.cw.rf_envelope);
++	unsigned starts = fm_starts;
++	now += 200u;
++	radio_sm_tick(&sm, now);
++	CHECK(sm.view.cw.active && fm_capture && fm_starts == starts + 1u);
++	CHECK(sm.cw_sample_ms == 0 && !sm.view.cw.evidence);
++	// A gap noticed after a read must not decode the just-read stale samples.
++	fm_count = 256;
++	fm_pos = 0;
++	memset(fm_samples, 0, sizeof fm_samples);
++	fm_loss_during_read = true;
++	now += 10u;
++	radio_sm_tick(&sm, now);
++	CHECK(sm.cw_sample_ms == 0 && fm_pos == fm_count && sm.view.cw.text[0] == '\0');
++	cw_audio_message("CQ", sm.view.cw.wpm, 650);
++	CHECK(strncmp(sm.view.cw.text, "CQ", 2) == 0 && sm.view.cw.evidence);
++	req(RREQ_PTT, 1);
++	req(RREQ_PTT, 0);
++	CHECK(!fm_capture && !sm.view.cw.active && hw.tx_calls == 0);
++	req(RREQ_CW_TOOL, CW_RX_START);
++	req(RREQ_CH_STEP, 1);
++	CHECK(!fm_capture && !sm.view.cw.active && hw.tx_calls == 0);
++
++#if CONFIG_APRS_RX
++	setup_codeplug();
++	start();
++	aprs_cfg_t cfg;
++	aprs_get_cfg(&cfg);
++	cfg.region = APRS_REGION_CUSTOM;
++	cfg.freq_hz = hw.rx_hz;
++	cfg.rx_on = true;
++	aprs_set_cfg(&cfg, now);
++	run(100);
++	CHECK(fm_capture && aprs_rx_listening());
++	req(RREQ_CW_TOOL, (int32_t)cw_control_arg(20, 650, CW_RX_START));
++	CHECK(fm_capture && sm.cw_capture && !aprs_rx_listening());
++	cw_audio_message("CQ", 20, 650);
++	CHECK(strncmp(sm.view.cw.text, "CQ", 2) == 0 && !aprs_rx_listening());
++	req(RREQ_CW_TOOL, CW_CANCEL);
++	run(100);
++	CHECK(!sm.cw_capture && fm_capture && aprs_rx_listening());
++	cfg.rx_on = false;
++	aprs_set_cfg(&cfg, now);
++	run(100);
++	CHECK(!fm_capture);
++#endif
++#if RADIO_MDC_RX
++	setup_codeplug();
++	chans[1].ani_type = CODEPLUG_ANI_MDC1200;
++	chans[1].ani_opts = CODEPLUG_ANI_DECODE;
++	start();
++	run(100);
++	CHECK(fm_capture && sm.mdc_rx);
++	req(RREQ_CW_TOOL, (int32_t)cw_control_arg(20, 650, CW_RX_START));
++	CHECK(fm_capture && sm.cw_capture && !sm.mdc_rx);
++	cw_audio_message("73", 20, 650);
++	CHECK(strncmp(sm.view.cw.text, "73", 2) == 0 && !sm.mdc_rx);
++	req(RREQ_CW_TOOL, CW_CANCEL);
++	run(100);
++	CHECK(fm_capture && sm.mdc_rx && !sm.cw_capture);
++	chans[1].ani_opts = 0;
++	req(RREQ_RELOAD, 0);
++	run(100);
++	CHECK(!fm_capture && !sm.mdc_rx);
++#endif
+ }
+ 
+ static void test_cw_rf(void)
+@@ -13954,6 +14129,7 @@
+ #if CONFIG_CW
+ 	test_cw_rssi_edges();
+ 	test_cw_tool();
++	test_cw_audio_receive();
+ 	test_cw_rf();
+ #endif
+ #if (CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF) || CONFIG_M17 || CONFIG_DSTAR
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -399,7 +399,7 @@
+ endif
+ 
+ TESTS += radioCoreTestCw
+-RCCW := $(RCORE) $(CORE)/radio/cw_rx.c
++RCCW := $(RCORE) $(CORE)/radio/cw_rx.c $(CORE)/radio/cw_audio.c
+ radioCoreTestCw: $(RCCW) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(CORE)/ui/ui_svc.h
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 \
+ 		-DCONFIG_CW=1 -o $@ $(RCCW) -lm
+@@ -408,6 +408,11 @@
+ radioCoreTestMonitorCw: $(RCCW) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(CORE)/ui/ui_svc.h
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 \
+ 		-DCONFIG_MONITOR_SCAN=1 -DCONFIG_CW=1 -o $@ $(RCCW) -lm
++
++# Demodulated FM tone detection and character timing, independent of the radio task and PCM batching.
++TESTS += cwAudioTest
++cwAudioTest: cwAudioTest.c $(CORE)/radio/cw_audio.c $(CORE)/radio/cw_rx.c $(CORE)/radio/morse.c
++	$(CC) $(CFLAGS) -DCONFIG_CW=1 -o $@ $^ -lm
+ 
+ # The same with the DMR VFO off (CONFIG_VFO_DMR=0): the VFO stays analog and nothing about it changes
+ TESTS   += radioCoreTestNoVfoDmr
+@@ -505,6 +510,13 @@
+ radioCoreTestAprs: $(RCAPRS) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(CORE)/dmr/dmrDataService.h \
+                    $(CORE)/ui/ui_svc.h $(wildcard $(CORE)/aprs/*.h)
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -o $@ $(RCAPRS) -lm
++
++# CW must take and return the same sample capture used by APRS and MDC-1200.
++TESTS += radioCoreTestCwAprs
++RCCWAPRS := $(RCAPRS) $(CORE)/radio/cw_rx.c $(CORE)/radio/cw_audio.c $(CORE)/mdc/mdc1200.c
++radioCoreTestCwAprs: $(RCCWAPRS) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/aprs/*.h)
++	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 \
++		-DCONFIG_APRS=1 -DCONFIG_MDC1200=1 -DCONFIG_CW=1 -o $@ $(RCCWAPRS) -lm
+ 
+ # The three digital modes on one modem, with APRS and MDC-1200 using the shared FM sample capture.
+ TESTS += radioCoreTestAirInterop
+@@ -654,8 +666,9 @@
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -o $@ boardBandTest.c
+ 
+ run: run-core
+-run-core: radioCoreTest radioCoreTestNoVfoDmr radioCoreTestP25 radioCoreTestP25T radioCoreTestNxdn radioCoreTestNxdnScrambler radioCoreTestP25Nxdn radioCoreTestYsf radioCoreTestM17 radioCoreTestM17Up radioCoreTestAprs radioCoreTestAprsDmr radioFeaturesTest radioFeaturesTestNoDual roamTest radioListenBandsTest radioListenBandsTestMonitor inputTest switchFollowTest aprsRadioTest aprsRadioMdcTest quadratureTest serialmicTest miclevelTest resampleTest \
++run-core: cwAudioTest radioCoreTest radioCoreTestNoVfoDmr radioCoreTestP25 radioCoreTestP25T radioCoreTestNxdn radioCoreTestNxdnScrambler radioCoreTestP25Nxdn radioCoreTestYsf radioCoreTestM17 radioCoreTestM17Up radioCoreTestAprs radioCoreTestAprsDmr radioFeaturesTest radioFeaturesTestNoDual roamTest radioListenBandsTest radioListenBandsTestMonitor inputTest switchFollowTest aprsRadioTest aprsRadioMdcTest quadratureTest serialmicTest miclevelTest resampleTest \
+           rx2LinkTest keyassignTest powerSwitchTest powerKeyTest boardBandTest batteryTest aesTest voiceCipherTest
++	./cwAudioTest
+ 	./aprsRadioTest
+ 	./aprsRadioMdcTest
+ 	./radioCoreTest
+@@ -2089,7 +2102,7 @@
+ # The added modes use the portable providers and do not need a radio.
+ run: run-digital-extras
+ run-digital-extras: p25EngineTestDes ambeVoiceReplayTest gfxSplashTest radioCoreTestAirInterop \
+-                    radioCoreTestMonitor radioCoreTestCw radioCoreTestMonitorCw radioFeaturesReplayTest uiFlowTestReplay
++                    radioCoreTestMonitor radioCoreTestCw radioCoreTestMonitorCw radioCoreTestCwAprs radioFeaturesReplayTest uiFlowTestReplay
+ 	./p25EngineTestDes
+ 	./ambeVoiceReplayTest
+ 	./gfxSplashTest
+@@ -2097,6 +2110,7 @@
+ 	./radioCoreTestMonitor
+ 	./radioCoreTestCw
+ 	./radioCoreTestMonitorCw
++	./radioCoreTestCwAprs
+ 	./radioFeaturesReplayTest
+ 	./uiFlowTestReplay
+ .PHONY: run-digital-extras
+diff --git a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -160,7 +160,7 @@
+ endif
+ endif
+ ifneq ($(CONFIG_CW),y)
+-APP_SRC := $(filter-out core/radio/cw_rx.c,$(APP_SRC))
++APP_SRC := $(filter-out core/radio/cw_rx.c core/radio/cw_audio.c,$(APP_SRC))
+ endif
+ ifeq ($(filter y,$(CONFIG_HOTSPOT) $(CONFIG_SFR_CWID) $(CONFIG_CW)),)
+ APP_SRC := $(filter-out core/radio/morse.c,$(APP_SRC))
