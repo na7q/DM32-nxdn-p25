@@ -1,0 +1,57 @@
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -2912,13 +2912,13 @@
+ 	return (uint16_t)(codeplug_channel_count() + CHLIST_NEW);
+ }
+ 
+-// A channel row's label, "12 Name": a search finds it by number and name
++// A channel row's label, "12. Name": a search finds it by number and name
+ static void ch_label(uint16_t num, const char *name, char *buf, uint8_t len)
+ {
+ 	sbuf_t b;
+ 	sb_init(&b, buf, len);
+ 	sb_u32(&b, num, 1);
+-	sb_chr(&b, ' ');
++	sb_str(&b, ". ");
+ 	sb_str(&b, name);
+ }
+ 
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -627,7 +627,7 @@
+ 	  "dual=1 azone=1 bzone=0", 1, false },
+ #if CONFIG_CHANNEL_LIST
+ 	// task-flows.md 12 says 3: the VFO row is first but Channels opens on the current zone (flow 2), so one Up
+-	{ "C channels: every channel", "", "ok 5", "screen=channels focus=3_", 2, false },
++	{ "C channels: every channel", "", "ok 5", "screen=channels focus=3._", 2, false },
+ 	{ "C a channel's settings", "", "ok 5 ok", "screen=channel", 3, false },
+ 	// The channel's last rows are Tune to this ch, Share channel to... (with zone sharing) and Save as new channel: Ups from
+ 	// the first row (lists wrap)
+@@ -845,7 +845,7 @@
+ 	{ "E saved: Back leaves without asking", "ok 5 ok down down ok", "long:ok back", "screen=channels writes=1", 2,
+ 	  true },
+ 	{ "E save as new takes the next free number", "ok 5 ok up ok", "ok", "toast=Saved_as_channel_42 writes=2", 1, true },
+-	{ "E the new channel is in the list", "ok 5 up up up ok long:ok", "back up", "focus=41_COUNTY_DMR_2", 2, true },
++	{ "E the new channel is in the list", "ok 5 up up up ok long:ok", "back up", "focus=41._COUNTY_DMR_2", 2, true },
+ 	{ "E new from the VFO is named by its frequency", "ok 4 up ok", "ok 5 ok", "shows=146.520 shows=41", 3, false },
+ #endif
+ #if CONFIG_CHANNEL_LIST
+@@ -1639,14 +1639,14 @@
+ 	{ "C a long list rebuilt past the kept rows", "contacts:full ok 1 up", "cpwrite wait:1000",
+ 	  "screen=contacts focus=Long_1024", 0, false },
+ 	// The same for channels (696 with gaps), whose list reads the names a block at a time and steps over the in-use map
+-	{ "C a long channel list reaches its end", "channels:full ok 5", "up up up up", "screen=channels focus=1024_Far_1024",
++	{ "C a long channel list reaches its end", "channels:full ok 5", "up up up up", "screen=channels focus=1024._Far_1024",
+ 	  4, false },
+-	{ "C a long channel list steps back past a gap", "channels:full ok 5 up up up up", "up", "focus=1022_Far_1022", 1,
++	{ "C a long channel list steps back past a gap", "channels:full ok 5 up up up up", "up", "focus=1022._Far_1022", 1,
+ 	  false },
+ 	{ "C a long channel list finds one far down", "channels:full ok 5", "1 0 0 0", "screen=channels count=1", 4, false },
+ 	{ "C a long channel list keeps the first matches", "channels:full ok 5", "3 2 7",
+-	  "screen=channels count=128 focus=41_Far_41", 3, false },
+-	{ "25 add channel: a long list to its end", "channels:full ok 4 ctx 2", "ok up", "screen=zpick focus=1024_Far_1024", 2,
++	  "screen=channels count=128 focus=41._Far_41", 3, false },
++	{ "25 add channel: a long list to its end", "channels:full ok 4 ctx 2", "ok up", "screen=zpick focus=1024._Far_1024", 2,
+ 	  false },
+ 	{ "K monitor key on DMR: digital monitor", "", "mon", "hearall=1 toast=Digital_monitor_on", 1, false },
+ 	{ "K DMR monitor shows received slot and color code", "mon wait:4000 rx:9991234,3100,g",
