@@ -389,6 +389,11 @@ def prepare(tree, dstar=False):
 	run('git', 'apply', '--binary', PATCH_DIR / 'tier3-access-alignment.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'tier3-send-completion.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-saver-listen.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-quick-power-all.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-power-labels.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-battery-display.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-dtmf-original-generator.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-dtmf-fd6818-ctcss.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 

@@ -1,0 +1,29 @@
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -638,12 +638,16 @@
+ 			fd6818_fm_tx_cal(&fd, bf_cal_tx_byte(hz, BF_ROW_REG40));
+ 		}
+ 		tx_wide = bw == RADIO_BW_25K;
+-		hrc7000_set_subtone(&modem, true, c7_tone(tone != NULL ? tone->type : TONE_NONE),
+-			tone != NULL ? tone->value : 0);	// before FM_PTT: the modem takes the DCS code then
++		// The RF chip supplies CTCSS throughout this transmission, independently of modem DTMF.
++		bool rf_ctcss = tone != NULL && tone->type == TONE_CTCSS;
++		hrc7000_set_subtone(&modem, true, c7_tone(tone != NULL && !rf_ctcss ? tone->type : TONE_NONE),
++			tone != NULL && !rf_ctcss ? tone->value : 0);	// before FM_PTT: the modem takes the DCS code then
+ 		hrc7000_fm_tx(&modem, tx_wide);
+ 		hrc_pin_write(PIN_MIC_PATH, true);
+ 		fd6818_set_bandwidth(&fd, fm_bw_reg(bw));
+ 		fd6818_set_state(&fd, FD6818_STATE_TX);
++		if (rf_ctcss)
++			fd6818_set_tx_ctcss(&fd, tone->value);
+ 		fd6818_tx_audio(&fd, true);
+ 		if (rf_b) {
+ 			hal_delay_ms(1);
+@@ -670,6 +674,7 @@
+ 	}
+ #endif
+ 	if (mode == RADIO_MODE_FM) {
++		fd6818_set_tx_ctcss(&fd, 0);
+ 		hrc7000_fm_idle(&modem);
+ #if CONFIG_DTMF
+ 		if (dtmf_mic_muted) {

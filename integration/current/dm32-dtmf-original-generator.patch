@@ -1,0 +1,50 @@
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -759,38 +759,18 @@
+ }
+ 
+ #if CONFIG_DTMF
+-// DTMF uses prompt PCM when available, or the modem tone sender and its sidetone.
++// Original DM32 hardware DTMF transmit path.
+ static bool tx_dtmf(char digit)
+ {
+ 	if (!transmitting || mode != RADIO_MODE_FM) {
+ 		return false;
+ 	}
+-#if CONFIG_APRS_AFSK
+-	if (digit == 0) {
+-		amp(AMP_SIDE, false);
+-		hrc_afsk_dtmf_stop();
+-		return true;
+-	}
+-	uint16_t low_hz, high_hz;
+-	if (!dtmf_pair(digit, &low_hz, &high_hz) || !hrc_afsk_dtmf_start(low_hz, high_hz, tx_wide)) {
+-		return false;
+-	}
+-	speaker_source();
+-	amp(AMP_SIDE, true);
+-	return true;
+-#else
+ 	uint16_t low = 0, high = 0;
+ 	if (digit != 0 && !dtmf_pair(digit, &low, &high))
+ 		return false;
+ 	if (digit != 0 && !dtmf_mic_muted) {
+ 		dtmf_mic_muted = true;
+ 		fm_signal_mic_route();
+-	}
+-	if (digit == 0) {
+-		tx_tone_side(false);
+-	} else {
+-		speaker_source();
+-		tx_tone_side(true);
+ 	}
+ 	hrc7000_tx_pair(&modem, low, high, hrc7000_dtmf_dev(tx_hz, tx_wide));
+ 	if (digit == 0 && dtmf_mic_muted) {
+@@ -798,7 +778,6 @@
+ 		fm_signal_mic_route();
+ 	}
+ 	return true;
+-#endif
+ }
+ #endif
+ 

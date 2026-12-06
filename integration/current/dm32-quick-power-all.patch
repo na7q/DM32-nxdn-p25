@@ -1,0 +1,31 @@
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -2171,12 +2171,10 @@
+ 		break;
+ #endif
+ 	case QT_POWER: {
+-		// A cycle tile over three steps, low / the board's default / high, each press the next one up, wrapping
+-		// (information-architecture.md 5). Other levels come from the channel
+-		uint8_t hi = board.power_count ? (uint8_t)(board.power_count - 1u) : 0;
+-		uint8_t next = view->power < board.power_default ? board.power_default : view->power < hi ? hi : 0;
+-		for (int n = next - view->power; n != 0; n += n > 0 ? -1 : 1)
+-			radio_req_power(n > 0 ? 1 : -1);
++		if (board.power_count == 0)
++			break;
++		uint8_t next = (uint8_t)((view->power + 1u) % board.power_count);
++		radio_req_power(1);
+ 		static char msg[16];
+ 		sbuf_t b;
+ 		sb_init(&b, msg, sizeof msg);
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -321,7 +321,8 @@
+ #endif
+ 	{ "8 radio check last caller", CALLER, "ctx 4", "checks=1", 2, false },
+ 	{ "8 radio check by name", "", "5 6 3 ctx 4", "checks=1", 5, false },
+-	{ "9 power one step", "", "quick 1 back", "power=8 screen=home", 3, false },
++	{ "9 power one step", "", "quick 1 back", "power=5 screen=home", 3, false },
++	{ "9 power wraps through all levels", "", "quick 1 1 1 1 1 back", "power=0 screen=home", 7, false },
+ 	{ "9 squelch 2 steps (FM)", "down", "quick 2 up up back", "sq=7 screen=home", 5, false },
+ 	{ "10 privacy", "", "quick 6 back", "privacy=1 screen=home", 3, false },
+ 	{ "Clear DMR voice is marked on Home", "", "", "markafter=DMR", 0, false },
