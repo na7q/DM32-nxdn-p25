@@ -5,7 +5,7 @@
  enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_BATTERY, T_ZONE_OFFER,
         T_ZONE_SCAN, T_RX_EXT, T_VFO_SCAN_LOW, T_VFO_SCAN_HIGH, T_TONE_SCAN, T_RSSI_GRAPH, T_MONITOR_SCAN, T_CW,
 -       T_SATELLITE, T_NXDN_CHMAP, T_COUNT };
-+       T_SATELLITE, T_NXDN_CHMAP, T_FALLING_BLOCKS, T_COUNT };
++       T_SATELLITE, T_NXDN_CHMAP, T_GAMES, T_COUNT };
  
  // Defined with the generic settings groups below; appended to Tools so every existing tool keeps its number
  #if CONFIG_SCAN && CONFIG_UI_SETTINGS
@@ -13,7 +13,7 @@
  #if UI_CHMAP
  		[T_NXDN_CHMAP] = TRN(CHMAP_TITLE, "Trunk table"),
  #endif
-+		[T_FALLING_BLOCKS] = TRN(FALLING_BLOCKS_TITLE, "Tetris"),
++		[T_GAMES] = TRN(GAMES_TITLE, "Games"),
  	};
  	uint16_t i = tools_row(row);
  	if (i >= T_COUNT)
@@ -21,11 +21,11 @@
  	case T_USB_NET: ui_push(SCR_INFO, INFO_USB_NET); break;
  	case T_SFR: ui_push(SCR_INFO, INFO_SFR); break;
  	case T_BATTERY: ui_push(SCR_INFO, INFO_BATTERY); break;
-+	case T_FALLING_BLOCKS: ui_push(SCR_FALLING_BLOCKS, 0); break;
++	case T_GAMES: ui_push(SCR_GAMES, 0); break;
  #if CONFIG_DIAG
  	case T_DIAG: ui_push(SCR_DIAG, 0); break;
  #endif
-@@ -8276,6 +8278,176 @@
+@@ -8276,6 +8278,199 @@
  	}
  }
  
@@ -199,14 +199,38 @@
 +	.draw = falling_blocks_draw, .enter = falling_blocks_enter,
 +};
 +
++static uint16_t games_count(void)
++{
++	return 1;
++}
++
++static void games_item(uint16_t i, ui_item_t *it)
++{
++	(void)i;
++	str_copy(it->label, sizeof it->label, TR(FALLING_BLOCKS_TITLE, "Tetris"));
++}
++
++static void games_select(uint16_t i, bool hold)
++{
++	(void)i;
++	(void)hold;
++	ui_push(SCR_FALLING_BLOCKS, 0);
++}
++
++static const ui_scr_def_t games_screen = {
++	.name = "games", .flags = SF_LIST | SF_FIELD, .prefix = TRN(GAMES_TITLE, "Games"),
++	.hint = TRN(HINT_BACK, "Back"), .count = games_count, .item = games_item, .select = games_select,
++};
++
  static const ui_scr_def_t tools_screen = {
  	.name = "tools", .flags = SF_LIST | SF_NUMBERED | SF_FIELD | SF_HINT_FN, .prefix = TRN(TITLE_TOOLS, "Tools"),
  	.hint_fn = tools_hint,
-@@ -11225,6 +11397,7 @@
+@@ -11225,6 +11420,8 @@
  	#if CONFIG_MONITOR_SCAN
  	[SCR_AUTO_SITE] = &auto_site_screen,
  #endif
 +	[SCR_FALLING_BLOCKS] = &falling_blocks_screen,
++	[SCR_GAMES] = &games_screen,
  	[SCR_TOOLS] = &tools_screen, [SCR_SETTINGS] = &settings_screen, [SCR_GROUP] = &group_screen,
  	[SCR_PICKER] = &picker_screen, [SCR_INFO] = &info_screen, [SCR_CONFIRM] = &confirm_screen,
  #if CONFIG_DIAG
@@ -241,15 +265,16 @@
  		ui_rssi_tick(v, now_ms);
 --- a/core/ui/ui_nav.h
 +++ b/core/ui/ui_nav.h
-@@ -89,6 +89,7 @@
+@@ -89,6 +89,8 @@
  	SCR_AUTO_SITE,
  #endif
  	SCR_GROUP_DIAL,
 +	SCR_FALLING_BLOCKS,
++	SCR_GAMES,
  	SCR_COUNT
  } ui_scr_t;
  
-@@ -197,6 +198,8 @@
+@@ -197,6 +199,8 @@
  // Save temporary channel changes and tell the user why a save cannot start
  bool ui_try_save_channel(void);
  void ui_dirty(void);
