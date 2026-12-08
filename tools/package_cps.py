@@ -44,6 +44,7 @@ def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "b
         git("fetch", "-q", "--depth=1", str(source), BASE)
         git("checkout", "-q", "--detach", BASE)
         git("apply", str(ASSETS / "editor.patch"))
+        git("apply", str(ASSETS / "auto-digital.patch"))
         git("apply", str(ASSETS / "m17-destinations.patch"))
         git("apply", str(ASSETS / "authorized-cps-key-read.patch"))
         git("apply", str(ASSETS / "channel-transfer.patch"))
@@ -82,13 +83,15 @@ def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "b
         test_path.write_text(suite)
         write_test = tree / "tests/release-file-write.test.mjs"
         write_test.write_bytes((ASSETS / "file-write.test.mjs").read_bytes())
+        auto_test = tree / "tests/auto-digital.test.mjs"
+        auto_test.write_bytes((ASSETS / auto_test.name).read_bytes())
         transfer_test = tree / "tests/channel-transfer.test.mjs"
         transfer_test.write_bytes((ASSETS / transfer_test.name).read_bytes())
         tools_test = tree / "tests/signal-tools.test.mjs"
         tools_test.write_bytes((ASSETS / tools_test.name).read_bytes())
         ysf_test = tree / "tests/ysf-deviation.test.mjs"
         ysf_test.write_bytes((firmware_tree / "site/tests" / ysf_test.name).read_bytes())
-        subprocess.run(["node", "--test", str(test_path), str(write_test), str(transfer_test), str(ysf_test), str(tools_test),
+        subprocess.run(["node", "--test", str(test_path), str(write_test), str(auto_test), str(transfer_test), str(ysf_test), str(tools_test),
                         str(tree / "generator/optional-read-pin.test.mjs"),
                         str(tree / "tests/dm32-expanded.test.mjs")], check=True)
         paths = ["LICENSE", "NOTICE", "codeplug/index.html", "en/codeplug/index.html", "manifest.webmanifest"]
