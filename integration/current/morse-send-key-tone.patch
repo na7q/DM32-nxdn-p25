@@ -1,0 +1,99 @@
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -2906,7 +2906,12 @@
+ 	// may be typing a frequency or a filter
+ 	if (ptt_held && view->state == RS_TX && ev->action >= ACT_DIGIT_0 && ev->action <= ACT_DIGIT_9)
+ 		return;
+-	if (ev->gesture == GESTURE_PRESS || ev->gesture == GESTURE_LONG)
++	if ((ev->gesture == GESTURE_PRESS || ev->gesture == GESTURE_LONG)
++#if CONFIG_CW
++	    // The confirmation keys share audio with the FM transmitter. A key beep here blocks the send request.
++	    && (ev->action != ACT_SELECT || !ui_morse_tx_confirm(stack[sp].scr, stack[sp].focus))
++#endif
++	    )
+ 		ui_svc_beep(UI_BEEP_KEY);
+ 	if (emergency_key(ev))
+ 		return;
+diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -238,6 +238,9 @@
+ #if CONFIG_ZONE_EDIT
+ // A list shows again, or the codeplug changed under it (ui_menus.c): the zone editor's focus follows its change
+ void ui_menus_resume(void);
++#if CONFIG_CW
++bool ui_morse_tx_confirm(uint8_t screen, uint16_t focus);
++#endif
+ // The codeplug changed and no zone change of ours is queued: the editor's screens read their zone again
+ void ui_menus_codeplug(void);
+ #endif
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8825,6 +8825,15 @@
+ 		ui_toast(TR(MORSE_TOOL_SEND_FAILED, "Couldn't send Morse message"));
+ }
+ #endif
++
++bool ui_morse_tx_confirm(uint8_t screen, uint16_t focus)
++{
++#if CONFIG_CHANNEL_EDIT
++	if (screen == SCR_TEXT && text_done == morse_send_text)
++		return true;
++#endif
++	return screen == SCR_MORSE && morse_edit == 0 && focus >= MORSE_SEND_CQ && focus <= MORSE_SEND_73;
++}
+ 
+ static void morse_select(uint16_t i, bool hold)
+ {
+diff --git a/tests/host/uiSignalToolsTest.c b/tests/host/uiSignalToolsTest.c
+--- a/tests/host/uiSignalToolsTest.c
++++ b/tests/host/uiSignalToolsTest.c
+@@ -6,6 +6,7 @@
+ #include "radio/monitor_cw.h"
+ #include "radio/radio_am.h"
+ #include "ui/ui_nav.h"
++#include "ui/ui_app.h"
+ // The simulator owns a writable descriptor, as in sim/ui_sim.c.
+ #define board board_as_declared
+ #include "board.h"
+@@ -233,6 +234,20 @@
+ 	CHECK(!sim_view()->cw.active && !sim_view()->cw.preview && !sim_view()->cw.key_armed);
+ }
+ 
++static void morse_send_test(const sim_geom_t *screen)
++{
++	sim_reset(screen, SIM_MAP_K);
++	if (!run("vfokey dlmode:fm quick 8 ctx down ok expect:screen=morse"))
++		return;
++	const ui_scr_def_t *morse = ui_scr[SCR_MORSE];
++	for (uint16_t i = 0; i < morse->count() && strcmp(ui_app_focus_label(), "Send CQ (FM)") != 0; i++)
++		CHECK(run("down"));
++	CHECK(strcmp(ui_app_focus_label(), "Send CQ (FM)") == 0);
++	unsigned before = sim_rec.beeps;
++	CHECK(run("ok"));
++	CHECK(sim_view()->cw.rf_tx && sim_rec.beeps == before);
++}
++
+ static void signal_tools_access_test(const sim_geom_t *screen)
+ {
+ 	sim_reset(screen, SIM_MAP_K);
+@@ -267,6 +282,7 @@
+ 	monitor_test(screen);
+ 	morse_source_test(screen);
+ 	morse_test(screen);
++	morse_send_test(screen);
+ 	if (failures)
+ 		return 1;
+ 	puts("Frequency Scan and Morse UI flows passed");
+diff --git a/docs/user/12-scan.md b/docs/user/12-scan.md
+--- a/docs/user/12-scan.md
++++ b/docs/user/12-scan.md
+@@ -278,4 +278,5 @@
+ 
+ Turning decoding off preserves the received text. Leaving the page stops decoding, and the first PTT press stops
+ it without transmitting. **Play** and **Practice key** use the local speaker. The explicit **Send ... (FM)** actions
+-transmit Morse tones only where the channel and radio permit transmission.
++transmit Morse tones only where the channel and radio permit transmission. Confirming a send leaves the
++confirmation key silent so its tone cannot delay the transmission.

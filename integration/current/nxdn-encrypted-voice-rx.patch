@@ -1,0 +1,270 @@
+diff --git a/core/debuglink/debuglink_view_nxdn.c b/core/debuglink/debuglink_view_nxdn.c
+index f438c97..61ca62c 100644
+--- a/core/debuglink/debuglink_view_nxdn.c
++++ b/core/debuglink/debuglink_view_nxdn.c
+@@ -22,6 +22,8 @@ void debuglink_view_nxdn(const radio_view_t *v, dl_text_t *t)
+ 		(n->flags & RADIO_NXDN_ENC) != 0, (n->flags & RADIO_NXDN_UNIT) != 0, (n->flags & RADIO_NXDN_LATE) != 0);
+ 	dl_text(t, "nxdn.ran=%u\nnxdn.src=%u\nnxdn.dst=%u\nnxdn.emergency=%u\nnxdn.tx=%u\nnxdn.deny=%u\n", n->ran, n->src,
+ 		n->dst, n->emergency, n->tx, v->tx_deny);
++	if (n->have_vcall)
++		dl_text(t, "nxdn.rx_cipher=%u\nnxdn.rx_key_id=%u\n", n->rx_cipher, n->rx_key_id);
+ 	// What the board's provider gives the rate in force (AIR_FIT_*: 1 receive, 2 transmit, 4 soft values, 32 rate
+ 	// doubled, 32768 untested), each rate's too
+ 	dl_text(t, "nxdn.fit=%u\nnxdn.fit4800=%u\nnxdn.fit9600=%u\n", n->fit, (unsigned)radio_nxdn_fit(false),
+diff --git a/core/nxdn/nxdn.h b/core/nxdn/nxdn.h
+index 025d8d6..a226156 100644
+--- a/core/nxdn/nxdn.h
++++ b/core/nxdn/nxdn.h
+@@ -240,6 +240,7 @@ typedef struct {
+ 	nxdn_call_stats_t stats;
+ #if CONFIG_NXDN_SCRAMBLER
+ 	uint16_t scramble_key;	// the seed of this call; 0 means unavailable
++	int8_t scramble_part;	// previous conventional voice frame's checked SACCH position, -1 if unknown
+ #endif
+ #if CONFIG_AIR_AES
+ 	const uint8_t *aes_key;		// the AES-256 key of calls with aes_kid (32 octets), NULL: none
+diff --git a/core/nxdn/nxdn_call.c b/core/nxdn/nxdn_call.c
+index 39a65a6..f35fa52 100644
+--- a/core/nxdn/nxdn_call.c
++++ b/core/nxdn/nxdn_call.c
+@@ -37,6 +37,7 @@ static void call_start(nxdn_call_rx_t *c, const nxdn_rx_frame_t *f, bool late)
+ 	c->active = true;
+ #if CONFIG_NXDN_SCRAMBLER
+ 	c->scramble_key = 0;
++	c->scramble_part = -1;
+ #endif
+ #if CONFIG_AIR_AES
+ 	c->anchored = c->next_iv_valid = c->sync_next = false;
+@@ -189,13 +190,15 @@ static void on_frame(const nxdn_rx_frame_t *f, void *ctx)
+ 	int16_t lich = f->lich >= 0 ? f->lich : NXDN_LICH(NXDN_RF_RDCH, NXDN_USC_SACCH_SF, NXDN_STEAL_NONE, 0);
+ 	uint8_t usc = NXDN_LICH_USC(lich), opt = NXDN_LICH_OPT(lich), msg[NXDN_FACCH1_BYTES];
+ 	bool sf = usc == NXDN_USC_SACCH_SF || usc == NXDN_USC_SACCH_SF_IDLE;
++	bool sacch_ok = f->sacch_errs >= 0;
++	uint8_t part = NXDN_SR_PART(f->sacch[0]);
+ 
+ 	c->stats.frames++;
+ 	if (f->lich < 0)
+ 		c->stats.lich_fail++;
+ 	if (f->rssi_dbm)
+ 		c->call.rssi_dbm = f->rssi_dbm;
+-	if (f->sacch_errs < 0) {
++	if (!sacch_ok) {
+ 		c->stats.sacch_fail++;
+ 		c->sf_parts = 0;
+ 		c->sf_next = -1;
+@@ -217,7 +220,7 @@ static void on_frame(const nxdn_rx_frame_t *f, void *ctx)
+ 
+ 		if (opt == NXDN_STEAL_NONE || (opt == NXDN_STEAL_FIRST && h == 1) || (opt == NXDN_STEAL_SECOND && h == 0))
+ 			continue;
+-		if (usc == NXDN_USC_SACCH_SF_IDLE && opt == NXDN_STEAL_BOTH)
++		if (usc == NXDN_USC_SACCH_SF_IDLE)
+ 			continue;
+ 		errs = nxdn_facch1_get(f->hard, f->soft, h, &c->rx.work, msg);
+ 		if (errs < 0) {
+@@ -228,6 +231,22 @@ static void on_frame(const nxdn_rx_frame_t *f, void *ctx)
+ 		// (both halves are read: an encrypted call's header carries its VCALL_IV in the second, TS 1-B 4.1.5)
+ 		on_msg(c, f, msg, !sf, false);
+ 	}
++	// Idle payload is not voice. Even with a damaged LICH, the SACCH position identifies
++	// 9600 EHR's fixed FACCH1 slots (TS 1-B 4.1.2.1).
++	if (usc == NXDN_USC_SACCH_SF_IDLE || (f->lich < 0 && c->call.have_vcall &&
++	    (c->call.vcall.voice_opt & 7) == NXDN_VOICE_9600_EHR && (!sacch_ok || (part & 1u))))
++		opt = NXDN_STEAL_BOTH;
++#if CONFIG_NXDN_SCRAMBLER
++	int8_t scramble_part = sf && sacch_ok ? (int8_t)part : -1;
++	bool conventional = NXDN_LICH_RF(lich) == NXDN_RF_RDCH;
++	// If the FSW and LICH are intact, the preceding checked position can bridge one SACCH loss.
++	// Never use an inferred position to reassemble VCALL or to bridge a second loss.
++	if (sf && !sacch_ok && conventional && f->lich >= 0 && !(f->flags & AIR_FRAME_NO_SYNC) &&
++	    c->scramble_part >= 0)
++		scramble_part = (int8_t)((c->scramble_part + 1) & 3);
++	c->scramble_part = sf && sacch_ok && conventional && c->active && NXDN_SR_RAN(f->sacch[0]) == c->call.ran ?
++		(int8_t)part : -1;
++#endif
+ 	// Voice in the halves not taken
+ 	for (uint8_t n = 0; n < NXDN_VOICE_FRAMES; n++) {
+ 		uint8_t ehr[NXDN_EHR_BYTES];
+@@ -241,7 +260,7 @@ static void on_frame(const nxdn_rx_frame_t *f, void *ctx)
+ 		nxdn_vch_get(f->hard, n, ehr);
+ #if CONFIG_NXDN_SCRAMBLER
+ 		if (c->call.vcall.cipher == NXDN_CIPHER_SCRAMBLE &&
+-		    (!sf || f->sacch_errs < 0 || !nxdn_scramble_vch(c->scramble_key, NXDN_SR_PART(f->sacch[0]), n, ehr))) {
++		    (scramble_part < 0 || !nxdn_scramble_vch(c->scramble_key, (uint8_t)scramble_part, n, ehr))) {
+ 			c->stats.voice_held++;
+ 			continue;
+ 		}
+diff --git a/core/radio/radio_nxdn.c b/core/radio/radio_nxdn.c
+index 7e21943..9cc0424 100644
+--- a/core/radio/radio_nxdn.c
++++ b/core/radio/radio_nxdn.c
+@@ -804,6 +804,11 @@ bool radio_nxdn_poll(radio_nxdn_view_t *v)
+ 			n.flags |= RADIO_NXDN_UNIT;
+ 		n.tx = ev.tx;
+ 		n.ran = ev.rx.ran;
++		n.have_vcall = ev.rx.have_vcall;
++		if (n.have_vcall) {
++			n.rx_cipher = ev.rx.vcall.cipher;
++			n.rx_key_id = ev.rx.vcall.key_id;
++		}
+ 		n.src = ev.rx.have_vcall ? ev.rx.vcall.src : 0;
+ 		n.dst = ev.rx.have_vcall ? ev.rx.vcall.dst : 0;
+ 		n.emergency = ev.rx_active && ev.rx.have_vcall && (ev.rx.vcall.cc_opt & NXDN_CC_EMERGENCY) != 0;
+diff --git a/core/radio/radio_nxdn.h b/core/radio/radio_nxdn.h
+index da8af79..0a04123 100644
+--- a/core/radio/radio_nxdn.h
++++ b/core/radio/radio_nxdn.h
+@@ -54,6 +54,8 @@ typedef struct {
+ 	uint8_t ran;		// the RAN of the call heard
+ 	uint8_t rx_ran;		// the settings' (0: any)
+ 	uint8_t tx_ran;
++	bool have_vcall;	// the received call's voice fields are known
++	uint8_t rx_cipher, rx_key_id;	// received VCALL's algorithm and key ID, never the encryption key
+ 	bool emergency;		// the call heard has the emergency bit
+ 	uint16_t fit;		// what the board's provider gives this rate (AIR_FIT_*), 0: nothing
+ 	uint16_t src;		// the caller's unit ID, 0 not known yet
+diff --git a/docs/spec/debuglink.md b/docs/spec/debuglink.md
+index 7f74a1b..b2b626f 100644
+--- a/docs/spec/debuglink.md
++++ b/docs/spec/debuglink.md
+@@ -374,6 +374,9 @@ short. View 5: the `cps.*` and `cpsf.*` keys moved from `storage` to `cps` (27),
+ | 41 | `m17` | M17 on the channel ([m17.md](m17.md) 6, 8): `m17.built` (0 without `CONFIG_M17`) `m17.on rx played late slow can tx_can tx fit src dst talk`, the Codec 2 voice path `m17.enc_t10 dec_t10 rx_slow tx_slow rx_in rx_frames rx_calls rx_underruns rx_overflows tx_frames tx_encoded tx_dropped arena_used alloc_fails create_us enc_us enc_us_max dec_us dec_us_max`; the MMDVM hotspot's M17 mode ([hotspot-m17.md](hotspot-m17.md) 8): `hsm17.built` (0 without `CONFIG_HOTSPOT_M17`) `hsm17.avail on tx rx space` and its counters since boot `hsm17.net_frames net_refused tx_keyups tx_frames tx_fill tx_preambles rx_frames rx_flywheel rx_eot rx_lost rx_dropped opens open_fails takes gives` |
+ | 42 | `hotspot_m17` | The MMDVM hotspot's M17 mode as the hotspot screen shows it ([hotspot-m17.md](hotspot-m17.md) 7, 8): `hs.m17_built` (0 without `CONFIG_HOTSPOT_M17`, and nothing else) `hs.m17` (1: the M17 mode holds the radio, the screen shows M17), the last M17 call from its LSF `hs.m17_call` (1: one was noted since boot) `hs.m17_from_net m17_can m17_src m17_dst` (call signs as text, empty when not spelled; `m17_can` the call's channel access number), counters since boot `hs.m17_lsf_ok m17_lsf_bad` (LSFs decoded for the screen, either direction: CRC good, failed) `hs.m17_rx_unconfirmed` (late entries on a stream sync the next frame didn't confirm: dropped, nothing sent up) |
+ 
++When a VCALL has been decoded, `nxdn` also reports `nxdn.rx_cipher` (0 clear, 1 scrambler, 2 DES, 3 AES)
++and `nxdn.rx_key_id` (0–63). These diagnostics report the received identifiers without key material.
++
+ With `CONFIG_KEY_ASSIGN` and at least one assignable key, `link` also reports `key.first.bit` (the first
+ `board.side_keys` entry, for KEY kind 1) and `key.first.press` (its saved `keyfn_t`, [ui.md](ui.md#31-key-assignment)).
+ The saved value changes after the Settings write completes; it lets a test restore the assignment through the UI.
+diff --git a/docs/spec/nxdn.md b/docs/spec/nxdn.md
+index 848420a..6e2efa8 100644
+--- a/docs/spec/nxdn.md
++++ b/docs/spec/nxdn.md
+@@ -131,8 +131,10 @@ Receive:
+ | Header VCALL with other fields during a call | the old call ended unseen: a new one starts |
+ | TX_REL, or the signal lost | the call ends |
+ 
+-Voice is handed on only once the VCALL is in, the cipher is none, no VCALL_IV was seen and the voice option is half
+-rate (4800 or 9600 EHR). Everything else is counted (`voice_held`), not played.
++Voice is handed on once the VCALL is in, the half-rate mode is known and the call is clear or has a usable key and
++cipher position. A conventional 15-bit scrambler call can use the next position after a CRC-checked SACCH for one
++frame with a damaged SACCH if its sync and LICH are present. A guessed position never supplies call signaling.
++The receiver ignores idle payload and does not play a 9600 EHR control slot as voice when its LICH is unreadable.
+ 
+ Transmit (TS 1-B 4.1.3): preamble, a header frame (SACCH IDLE, VCALL in both FACCH1), superframe frames (SACCH VCALL
+ part 1/4 to 4/4, four VCH), and a release frame (SACCH IDLE, TX_REL in both FACCH1). Frames go out symbol by symbol:
+diff --git a/tests/host/nxdnEngineTest.c b/tests/host/nxdnEngineTest.c
+index e21b459..d50a142 100644
+--- a/tests/host/nxdnEngineTest.c
++++ b/tests/host/nxdnEngineTest.c
+@@ -18,6 +18,9 @@
+ #if CONFIG_AIR_AES
+ #include "dmr/ambe/ambeFec.h"
+ #endif
++#if CONFIG_NXDN_SCRAMBLER
++#include "nxdn/nxdn_scramble.h"
++#endif
+ 
+ static int failures, checks;
+ #define CHECK(c, ...) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+@@ -900,6 +903,68 @@ static uint16_t h_scramble_key(uint8_t id, void *ctx)
+ 	return id == 6 ? 12345u : 0;
+ }
+ 
++static void feed_scrambled_frame(nxdn_call_tx_t *tx, bool bad_sacch, bool bad_lich)
++{
++	uint8_t frame[NXDN_FRAME_BYTES];
++	uint16_t first, n = nxdn_call_tx_ready(tx, &first);
++	CHECK(first == 0 && n != 0, "fixture provides an entire frame or preamble");
++	memcpy(frame, nxdn_call_tx_syms(tx), n / 4);
++	if (bad_sacch) {
++		nxdn_fec_work_t work;
++		uint8_t sacch[NXDN_SACCH_BYTES];
++		for (uint16_t i = NXDN_SACCH_SYM; i < NXDN_VCH_SYM(0); i++)
++			air_sym_put(frame, i, (uint8_t)(rng() & 3u));
++		CHECK(nxdn_sacch_get(frame, NULL, &work, sacch) < 0, "damaged SACCH fails CRC");
++	}
++	if (bad_lich) {
++		// Idle FACCH payload is unspecified. Even plausible vocoder bits must be ignored in this slot.
++		nxdn_frame_begin(frame, NXDN_LICH(NXDN_RF_RDCH, NXDN_USC_SACCH_SF_IDLE, NXDN_STEAL_BOTH, NXDN_DIR_INBOUND));
++		uint16_t last = NXDN_LICH_SYM + 7u;
++		air_sym_put(frame, last, (uint8_t)(air_sym_get(frame, last) ^ 2u));
++		for (uint8_t i = 0; i < NXDN_VOICE_FRAMES; i++) {
++			uint8_t ehr[NXDN_EHR_BYTES];
++			memcpy(ehr, silence, sizeof ehr);
++			CHECK(nxdn_scramble_vch(tx->scramble_key, tx->sf_frame, i, ehr), "prepare plausible idle-slot payload");
++			nxdn_vch_put(frame, i, ehr);
++		}
++		CHECK(nxdn_lich_get(frame, NULL) < 0, "damaged LICH fails parity");
++	}
++	for (uint16_t i = 0; i < n; i += 48u) {
++		uint16_t count = n - i < 48 ? (uint16_t)(n - i) : 48u;
++		deliver(&prov[1], frame + i / 4, count);
++		prov[1].now_us += count * 1000000u / (tx->rate9600 ? 4800u : 2400u);
++	}
++	nxdn_call_tx_sent(tx, n);
++}
++
++static void testScrambleRxControl(bool rate9600)
++{
++	static const uint8_t expected[2][4] = { { 4, 8, 8, 12 }, { 4, 4, 8, 8 } };
++	nxdn_engine_hooks_t has_key = hooks;
++	nxdn_engine_cfg_t rx = base_cfg(rate9600);
++	nxdn_vcall_t v = { .msg = NXDN_MSG_VCALL, .call_type = NXDN_CALL_GROUP,
++		.voice_opt = rate9600 ? NXDN_VOICE_9600_EHR : NXDN_VOICE_4800_EHR, .src = 1001, .dst = rx.tx_dst,
++		.cipher = NXDN_CIPHER_SCRAMBLE, .key_id = 6 };
++	nxdn_call_tx_t tx;
++
++	has_key.scramble_key = h_scramble_key;
++	begin(1, &rx, &has_key);
++	nxdn_call_tx_begin(&tx, &v, rx.tx_ran, NXDN_DIR_INBOUND, rate9600);
++	tx.scramble_key = h_scramble_key(v.key_id, NULL);
++	feed_scrambled_frame(&tx, false, false);
++	feed_scrambled_frame(&tx, false, false);
++	for (unsigned part = 0; part < 4; part++) {
++		while (nxdn_call_tx_wants_voice(&tx))
++			CHECK(nxdn_call_tx_voice(&tx, silence), "fill a scrambled voice frame");
++		feed_scrambled_frame(&tx, part == 2 || (!rate9600 && part == 1), rate9600 && part == 1);
++		CHECK(r[1].nvoice == expected[rate9600][part], "rate %u part %u: heard %u expected %u",
++		      rate9600 ? 9600u : 4800u, part, r[1].nvoice, expected[rate9600][part]);
++	}
++	for (uint16_t i = 0; i < r[1].nvoice; i++)
++		CHECK(!memcmp(r[1].voice[i], silence, sizeof silence), "voice still uses the actual superframe position");
++	nxdn_engine_end(&r[1].e);
++}
++
+ static void testScramble(bool rate9600)
+ {
+ 	nxdn_engine_hooks_t has_key = hooks;
+@@ -1047,6 +1112,8 @@ int main(int argc, char **argv)
+ #if CONFIG_NXDN_SCRAMBLER
+ 	testScramble(false);
+ 	testScramble(true);
++	testScrambleRxControl(false);
++	testScrambleRxControl(true);
+ #endif
+ 	testRetunedEndsCall();
+ 	testSquelch();
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 5f9e09b..78adfaf 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -10454,6 +10454,9 @@ static void test_nxdn_scrambler(void)
+ 		nfar_tx = true;
+ 		run(1100);
+ 		CHECK((sm.view.nxdn.flags & (RADIO_NXDN_ENC | RADIO_NXDN_PLAYED)) == (RADIO_NXDN_ENC | RADIO_NXDN_PLAYED));
++		char buf[1400];
++		nxdn_view_text(buf, sizeof buf);
++		CHECK(strstr(buf, "nxdn.rx_cipher=1\n") && strstr(buf, "nxdn.rx_key_id=7\n"));
+ 		nxdn_engine_tx_stop(&nfar);
+ 		run(550);
+ #if CONFIG_DMR_REPLAY
+@@ -10465,6 +10468,8 @@ static void test_nxdn_scrambler(void)
+ 		nfar_tx = true;
+ 		run(1100);
+ 		CHECK((sm.view.nxdn.flags & (RADIO_NXDN_ENC | RADIO_NXDN_PLAYED)) == RADIO_NXDN_ENC);
++		nxdn_view_text(buf, sizeof buf);
++		CHECK(strstr(buf, "nxdn.rx_cipher=1\n") && strstr(buf, "nxdn.rx_key_id=8\n"));
+ 		nxdn_engine_tx_stop(&nfar);
+ 		run(550);
+ 		nfar_scramble_tx = false;

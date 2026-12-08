@@ -1,0 +1,61 @@
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -486,9 +486,14 @@
+ 
+ // The channel's stored FM squelch, or the radio default where it has none. The codeplug's 1-21 scale is qdmr's
+ // 1-10 doubled; this radio's control stops at 9. CODEPLUG_SQUELCH_OPEN is deliberately level 0, not the default.
++static bool squelch_inherits_default(const radio_sm_t *sm, const channel_t *ch)
++{
++	return sm->view.vfo || ch->mode != RADIO_MODE_FM || ch->squelch == CODEPLUG_SQUELCH_DEFAULT;
++}
++
+ static uint8_t channel_squelch(const radio_sm_t *sm, const channel_t *ch)
+ {
+-	if (sm->view.vfo || ch->mode != RADIO_MODE_FM || ch->squelch == CODEPLUG_SQUELCH_DEFAULT) {
++	if (squelch_inherits_default(sm, ch)) {
+ 		return sm->base_squelch;
+ 	}
+ 	if (ch->squelch == CODEPLUG_SQUELCH_OPEN) {
+@@ -8690,8 +8695,10 @@
+ 	sm->vol_step = radio_volume_step(st->volume);
+ 	if (st->squelch <= RADIO_SQUELCH_MAX && sm->base_squelch != st->squelch) {
+ 		sm->base_squelch = st->squelch;
+-		if (!sm->temp_squelch) {
++		if (!sm->temp_squelch || squelch_inherits_default(sm, &sm->view.ch)) {
++			sm->temp_squelch = false;
+ 			sm->view.squelch = channel_squelch(sm, &sm->view.ch);
++			set_temporary(sm);
+ 		}
+ 	}
+ 	if (!sm->temp_power) {
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -2480,6 +2480,13 @@
+ 	settings_end(now);
+ 	req(RREQ_VFO, 0);			// a channel: squelch is radio-wide, so the new default applies there too
+ 	CHECK(!sm.view.vfo && sm.view.squelch == sq2 && !sm.view.temporary);
++	req(RREQ_SQUELCH, sq2 > 0 ? -1 : 1);
++	CHECK(sm.view.temp & RADIO_TEMP_SQUELCH);
++	CHECK(ui_svc_setting_set(UI_SET_SQUELCH, 7));
++	run(100);
++	CHECK(sm.view.squelch == 7 && !(sm.view.temp & RADIO_TEMP_SQUELCH));
++	CHECK(ui_svc_setting_set(UI_SET_SQUELCH, sq2));
++	run(100);
+ 	req(RREQ_VFO, 1);			// back in the VFO: both kept
+ 	CHECK(sm.view.vfo && sm.view.power == p && sm.view.squelch == sq2 && !sm.view.temporary);
+ 	boot();					// and across a restart
+diff --git a/docs/user/08-fm.md b/docs/user/08-fm.md
+--- a/docs/user/08-fm.md
++++ b/docs/user/08-fm.md
+@@ -36,7 +36,8 @@
+ 3. Press **OK**, **\*** or **Back** to close.
+ 
+ The squelch level shows on Home as "SQ" and a number. The radio-wide default is in **Settings > Talk & listen >
+-Default squelch** (5 unless changed).
++Default squelch** (5 unless changed). Changing the default updates the VFO and the
++Quick menu for channels that inherit it. Channels with their own stored squelch use that value.
+ 
+ Use **1** for weak signals and **0** to keep the carrier squelch open. A configured RX tone still applies.
+ 

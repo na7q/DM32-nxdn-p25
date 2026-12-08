@@ -81,7 +81,7 @@ jobs:
           tests="sigToneTest ambeVoiceTest radioFeaturesTest radioFeaturesTestNoDual roamTest radioCoreTestNxdn radioListenBandsTest aprsTest aprsRadioTest aprsRadioMdcTest rda5807mTest voiceCipherTest dmrAesTest dmrPrivacyTest dmrCallTest dmrCallTestAes hrc7000DmrTest hrc7000AirTest p25Test p25TrunkTest p25EngineTest p25EngineTestAes p25VoiceTest
             dmrFecTest dmrRxChainTest dmrDataTest dmrDataServiceTest dmrDataServiceTestNoTms
             radioCoreTest t3CodeplugTest t3PduTest t3MsTest t3AccessTest t3ViewTest
-            nxdnTest nxdnCodeplugTest nxdnEngineTest nxdnEngineTestAes radioCoreTestNxdnScrambler ambeVoiceReplayTest radioFeaturesReplayTest
+            nxdnTest nxdnCodeplugTest nxdnScrambleTest nxdnEngineTest nxdnEngineTestAes nxdnEngineTestScramble radioCoreTestNxdnScrambler ambeVoiceReplayTest radioFeaturesReplayTest
             aesTest ysfTest ysfEngineTest radioCoreTestYsf
             cpsFastTest radioCoreTestP25T radioCoreTestP25Nxdn radioCoreTestAirInterop fd6818Test m17Test m17VoiceTest radioCoreTestM17 radioCoreTestDstar dstarTxEqTest
             ambeVoiceRxTrimTest p25CodeplugTest satelliteStoreTest satelliteChannelsTest satelliteOrbitTest satelliteServiceTest
@@ -159,7 +159,7 @@ jobs:
           make -C build/current/tests/host cpsSim gfxSplashTest
           (cd build/current/tests/host && ./gfxSplashTest)
           build/current/tests/host/cpsSim --populate --dump "$RFOUNDRY_SITE_FIXTURES/codeplug_sim.bin" </dev/null
-          node --test build/current/site/tests/{modes,csv,channel-aes,bootimage,p25-lists}.test.mjs
+          node --test build/current/site/tests/{modes,editor,csv,channel-aes,bootimage,p25-lists,protected-backup}.test.mjs
 
       - name: Check the P25 and NXDN bench tools
         run: |

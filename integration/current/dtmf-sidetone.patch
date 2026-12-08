@@ -1,0 +1,187 @@
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -6667,6 +6667,9 @@
+ 	if (!board.radio->tx_dtmf(digit)) {
+ 		return;
+ 	}
++	if (!sm->view.ch.no_beep && board.radio->tx_tone_side != NULL) {
++		board.radio->tx_tone_side(true);
++	}
+ 	sm->view.dtmf = digit;
+ 	sm->dtmf_held = held;
+ 	sm->dtmf_on_ms = now_ms;
+@@ -6681,9 +6684,12 @@
+ 	changed(sm);
+ }
+ 
+-// The digit sounding off, the microphone back
++// Stop the speaker copy before restoring the microphone.
+ static void dtmf_end(radio_sm_t *sm, uint32_t now_ms)
+ {
++	if (board.radio->tx_tone_side != NULL) {
++		board.radio->tx_tone_side(false);
++	}
+ 	board.radio->tx_dtmf(0);
+ 	sm->view.dtmf = 0;
+ 	sm->dtmf_held = false;
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -475,6 +475,7 @@
+ 	batt_t batt;
+ 	uint32_t batt_ms;		// last battery reading
+ 	uint32_t tx_end_ms;		// end of the last transmission (battery readings wait)
++	bool fm_end_tone_pending;	// the user released PTT; play after the carrier drops
+ #if CONFIG_BEEP
+ 	uint8_t beep_due;		// a beep asked for later (RREQ_BEEP arg2), BEEP_NONE = none
+ 	uint32_t beep_due_ms;		// when it plays
+@@ -485,7 +486,6 @@
+ 	uint32_t burst_ms;		// start of the side-key burst
+ 	bool burst_keyed;		// the 1750 Hz burst keyed the transmitter (not PTT)
+ 	uint32_t burst_end_ms;		// the burst ends by itself at this time (RREQ_TONE_BURST arg2), 0 = no limit
+-	bool fm_end_tone_pending;	// the user released PTT; play after the carrier drops
+ 	uint32_t roger_ms;		// start of the roger beep's current step (the end tone's, sigtone.h), 0 = none
+ #if CONFIG_SIG_TONES
+ 	uint8_t roger_n, roger_i;	// its steps and the one sounding
+--- a/hal/hal_radio.h
++++ b/hal/hal_radio.h
+@@ -59,9 +59,9 @@
+ 	// CW ID): false = a silent carrier, true = the tone again. Only while a tone set with tx_tone runs. Without it the
+ 	// core keys with tx_tone(hz) / tx_tone(0), which lets the microphone through in the gaps
+ 	bool (*tx_tone_key)(bool down);
+-	// Optional, with tx_tone: the tone being sent is also heard on the speaker (the modem's sidetone) while on is true.
+-	// The core turns it on with the FM start tone on air, off when that tone ends or the transmission does. A board
+-	// without it plays the start tone's speaker copy with the beep engine
++	// Optional, with tx_tone or tx_dtmf: the tone being sent is also heard on the speaker (the modem's sidetone).
++	// The core switches it with the on-air FM start tone or a DTMF digit. A board without it plays the start
++	// tone's speaker copy with the beep engine
+ 	void (*tx_tone_side)(bool on);
+ 	// Optional (CONFIG_DTMF): during FM TX, send the DTMF pair of digit ('0'-'9', '*', '#', 'A'-'D'; hal_dtmf.h)
+ 	// instead of the microphone until called again; 0 = the microphone again. A new digit replaces the one sounding.
+--- a/tests/host/radioFeaturesTest.c
++++ b/tests/host/radioFeaturesTest.c
+@@ -4989,13 +4989,16 @@
+ 
+ static void test_dtmf(void)
+ {
++	hal_radio_t radio_side = fake_radio;
++	radio_side.tx_tone_side = r_tx_tone_side;
++	board.radio = &radio_side;
+ 	start();
+ 	// Not transmitting: not ready, a key sends nothing
+ 	CHECK(!sm.view.dtmf_ready);
+ 	dtmf('5', true);
+ 	dtmf('5', false);
+ 	run(100);
+-	CHECK(hw.dtmf_calls == 0 && sm.view.dtmf_sent == 0);
++	CHECK(hw.dtmf_calls == 0 && sm.view.dtmf_sent == 0 && !hw.side && hw.side_calls == 0);
+ 	// PTT held on FM: ready at the next poll
+ 	req(RREQ_PTT, 1);
+ 	run(50);
+@@ -5003,12 +5006,14 @@
+ 	// A tap: the tone at once, held to the shortest length
+ 	dtmf('5', true);
+ 	CHECK(hw.dtmf == '5' && sm.view.dtmf == '5' && strcmp(sm.view.dtmf_digits, "5") == 0 && sm.view.dtmf_sent == 1);
++	CHECK(hw.side && hw.side_calls == 1);
+ 	dtmf('5', false);
+ 	run(RADIO_DTMF_MIN_MS - 30);
+-	CHECK(hw.dtmf == '5');
++	CHECK(hw.dtmf == '5' && hw.side);
+ 	run(30);
+ 	CHECK(hw.dtmf == 0 && sm.view.dtmf == 0 && hw.dtmf_off[0] - hw.dtmf_on[0] >= RADIO_DTMF_MIN_MS &&
+ 	      hw.dtmf_off[0] - hw.dtmf_on[0] < RADIO_DTMF_MIN_MS + RADIO_POLL_MS);
++	CHECK(!hw.side && hw.side_calls == 2);
+ 	CHECK(sm.view.state == RS_TX);
+ 	// Held: as long as the key, ending with its release
+ 	run(200);
+@@ -5019,10 +5024,11 @@
+ 	CHECK(hw.dtmf == 0 && hw.dtmf_off[1] - hw.dtmf_on[1] == 400);
+ 	// The same digit again at once: it waits for the gap, so it decodes as two
+ 	dtmf('1', true);
+-	CHECK(hw.dtmf == 0);
++	CHECK(hw.dtmf == 0 && !hw.side);
+ 	dtmf('1', false);
+ 	run(RADIO_DTMF_GAP_MS + RADIO_POLL_MS);
+ 	CHECK(hw.dtmf_n == 3 && hw.dtmf_log[2] == '1' && hw.dtmf_on[2] - hw.dtmf_off[1] >= RADIO_DTMF_GAP_MS);
++	CHECK(hw.side);
+ 	run(200);
+ 	CHECK(hw.dtmf == 0);
+ 	// Rollover: a second key ends the first (after its shortest length) and follows after the gap; a third is dropped
+@@ -5055,9 +5061,9 @@
+ 	CHECK(strcmp(sm.view.dtmf_digits, "*#ABCD07") == 0 && sm.view.dtmf_sent == 13);
+ 	// PTT released with a key held: the tone stops with the transmission, the digits go
+ 	dtmf('9', true);
+-	CHECK(hw.dtmf == '9');
+-	req(RREQ_PTT, 0);
+-	CHECK(hw.dtmf == 0 && !sm.view.dtmf_ready && sm.view.dtmf_digits[0] == 0);
++	CHECK(hw.dtmf == '9' && hw.side);
++	req(RREQ_PTT, 0);
++	CHECK(hw.dtmf == 0 && !hw.side && !sm.view.dtmf_ready && sm.view.dtmf_digits[0] == 0);
+ 	dtmf('9', false);
+ 	run(300);
+ 	CHECK(sm.view.state == RS_IDLE && hw.dtmf == 0);
+@@ -5068,7 +5074,7 @@
+ 	dtmf('2', true);
+ 	CHECK(hw.dtmf == '2');
+ 	req(RREQ_TONE_BURST, 1);
+-	CHECK(hw.dtmf == 0 && hw.tone_hz == RADIO_BURST_HZ);
++	CHECK(hw.dtmf == 0 && !hw.side && hw.tone_hz == RADIO_BURST_HZ);
+ 	run(50);
+ 	CHECK(!sm.view.dtmf_ready);
+ 	dtmf('2', false);
+@@ -5088,7 +5094,7 @@
+ 	run(50);
+ 	dtmf('8', true);
+ 	run(5200);
+-	CHECK(sm.view.state == RS_TX_DENIED && hw.dtmf == 0 && !sm.view.dtmf_ready);
++	CHECK(sm.view.state == RS_TX_DENIED && hw.dtmf == 0 && !hw.side && !sm.view.dtmf_ready);
+ 	dtmf('8', false);
+ 	req(RREQ_PTT, 0);
+ 	run(300);
+@@ -5107,6 +5113,20 @@
+ 	dtmf('1', false);
+ 	req(RREQ_PTT, 0);
+ 	run(300);
++
++	// A channel with beeps disabled still sends the digit on air.
++	start();
++	chans[1].no_beep = true;
++	req(RREQ_ZONE_POS, 0);
++	run(50);
++	CHECK(sm.view.ch.no_beep);
++	req(RREQ_PTT, 1);
++	run(50);
++	dtmf('7', true);
++	CHECK(hw.dtmf == '7' && !hw.side);
++	req(RREQ_PTT, 0);
++	run(300);
++	chans[1].no_beep = false;
+ 
+ 	// A board without tx_dtmf: never ready
+ 	board.radio = &fake_radio_no_dtmf;
+--- a/docs/spec/radio-features.md
++++ b/docs/spec/radio-features.md
+@@ -451,9 +451,9 @@
+ | A key pressed while a tone sounds or within the gap | waits (one digit); the sounding tone ends once it has had its shortest length, the next starts after the gap | rollover from a fast thumb |
+ | PTT released, time-out, any end of TX | the tone stops with the transmitter | no tone outlives the transmission |
+ 
+-The microphone is muted while a tone sounds and comes back between digits. Boards with DTMF sidetone also play the
+-tone on the speaker. The TX screen's second line shows "DTMF" and the last digits sent in this transmission instead
+-of the time left.
++The microphone is muted while a tone sounds and comes back between digits. The DM-32UV plays each digit using
++its local speaker PCM path. Other boards with `tx_tone_side` play it unless channel beeps are suppressed.
++The TX screen's second line shows "DTMF" and the last digits sent in this transmission instead of the time left.
+ 
+ **View** (debug link `features` section): `dtmf_ready` and, only while they are not at rest (the view is near the reply's size cap), `dtmf` (the digit
+ sounding), `dtmf_sent` (digits sent since start-up) and `dtmf_digits` (the last 8 of this transmission). The RADIO op `DTMF` (`docs/spec/debuglink.md`
+--- a/docs/user/08-fm.md
++++ b/docs/user/08-fm.md
+@@ -110,7 +110,8 @@
+ Hold **PTT** on an FM channel and press **0** to **9**, **\*** or **#**: the radio sends that key's touch tone for as
+ long as you hold the key, and at least 0.1 s for a quick tap. The microphone is muted while a tone plays. Keys pressed
+ quickly one after another each send their own tone with a short pause between them. The second line of the transmit
+-screen shows "DTMF" and the last digits sent.
++screen shows "DTMF" and the last digits sent. Radios with a tone sidetone, including the DM-32UV, also play each
++digit on the speaker. Other boards may follow the channel beep setting.
+ 
+ - A radio with extra keypad keys can send A to D ([Radio reference](23-radios.md)).
+ - Locked keys send nothing.

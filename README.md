@@ -118,10 +118,10 @@ Para C4FM o FM, cambia `dmr` por `ysf` o `fm`. El archivo conserva la revisión 
 La comunidad comparte un controlador beta para [PocketCHIRP](https://pocketchirp.com)
 y [CHIRP de escritorio](https://chirpmyradio.com).
 
-- **Driver más reciente (29 de noviembre de 2026):** [`pc_dm32uv_multimode.py`](https://github.com/user-attachments/files/35578823/pc_dm32uv_multimode.py), publicado por @mjwgeek en el [issue #152](https://github.com/donttellmeimcute/DM32-nxdn-p25/issues/152). La actualización de PocketCHIRP está pendiente de publicación por su autor.
+- **Driver más reciente (6 de diciembre de 2026):** [`pc_dm32uv_multimode.py`](https://github.com/user-attachments/files/35927113/pc_dm32uv_multimode.py), publicado por @mjwgeek en el [issue #152](https://github.com/donttellmeimcute/DM32-nxdn-p25/issues/269). Corrige la lectura de los bytes del codeplug con el API actual de CHIRP de escritorio. La actualización de PocketCHIRP está pendiente de publicación por su autor.
 - **Versión anterior:** [driver con la corrección de nombres](https://github.com/donttellmeimcute/DM32-nxdn-p25/issues/116#issuecomment-7207860534), preparado con el firmware `8ec4a85d`.
 
-En CHIRP de escritorio, habilita el modo de desarrollador (Help → Developer Mode) y carga el archivo Python con File → Load Module. Busca el modelo **PC-DM-32UV Multimode**. El driver actualizado es una contribución externa y todavía no se ha validado en este repositorio con el firmware actual. Conserva una copia del codeplug y prueba primero la lectura, antes de escribir en la radio.
+En CHIRP de escritorio, habilita el modo de desarrollador (Help → Developer Mode) y carga el archivo Python con File → Load Module. Busca el modelo **PC-DM-32UV Multimode**. Se verificó la lectura de bytes del driver con CHIRP de escritorio 6d04bd6. La prueba no incluyó lectura ni escritura en una radio física. Conserva una copia del codeplug y prueba primero la lectura, antes de escribir en la radio.
 
 ## Seguimiento de satélites
 

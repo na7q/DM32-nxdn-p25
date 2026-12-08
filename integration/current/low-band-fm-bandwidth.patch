@@ -243,7 +243,7 @@ index da601ae..c488e99 100644
 +	CHECK(sm.view.tx_deny == TXDENY_RX_ONLY && hw.tx_calls == 0);
 +	ptt(false);
 +
- 	add(5, "Split to low band", 146520000, 70125000, RADIO_MODE_FM);
+ 	add(5, "Split to low bnd", 146520000, 70125000, RADIO_MODE_FM);
  	req(RREQ_ZONE_POS, 4);
  	ptt(true);
 @@ -835,7 +856,7 @@ int main(void)

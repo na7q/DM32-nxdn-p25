@@ -36,6 +36,7 @@ def write_static_file(archive, name, data):
 
 def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "build/current"):
     strings = json.loads((ASSETS / "strings.json").read_text())
+    editor_source = firmware_tree / "site"
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp)
         def git(*args):
@@ -54,6 +55,9 @@ def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "b
         git("apply", str(ASSETS / "ysf-auto-deviation.patch"))
         git("apply", str(ASSETS / "p25-csv-clone-theme.patch"))
         git("apply", str(ASSETS / "dm32-expanded.patch"))
+        git("apply", str(ASSETS / "privacy-workflow.patch"))
+        for name in ("static/js/codeplug/protected-backup.js", "static/js/editor/protectedpart.js"):
+            shutil.copyfile(editor_source / name, tree / name)
         # The matching package uses the same default signal tools as this firmware.
         shutil.copyfile(ASSETS / "signal-tools-custommodes.js", tree / "static/js/flasher/custommodes.js")
         # The pinned editor predates the DM-36. Its offline catalog drives serial identification.
@@ -74,11 +78,15 @@ def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "b
                 raise ValueError(f"Missing editor translations in {name}")
             labels = json.loads(mark[2])
             labels.update(strings[lang])
+            privacy_labels = json.loads((editor_source / f"i18n/{lang}.json").read_text())
+            labels.update({key: value for key, value in privacy_labels.items()
+                           if key.startswith(("editor.protected.", "editor.bulk_", "editor.keys.bulk_arc4",
+                                              "editor.csv.err.privacy_")) or key == "editor.csv.save_privacy"})
             html = html[:mark.start(2)] + json.dumps(labels, ensure_ascii=False) + html[mark.end(2):]
             html = re.sub(r'<script[^>]*src="[^"]*/(?:pwa|kofi-supporters|visit-counter)\.js[^"]*"[^>]*></script>', "", html)
             p.write_text(html)
         # Test the actual modules shipped to users as well as their firmware-source equivalents.
-        suite = (firmware_tree / "site/tests/p25-lists.test.mjs").read_text()
+        suite = (editor_source / "tests/p25-lists.test.mjs").read_text()
         test_path = tree / "tests/release-lists.test.mjs"
         test_path.write_text(suite)
         write_test = tree / "tests/release-file-write.test.mjs"
@@ -90,10 +98,17 @@ def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "b
         tools_test = tree / "tests/signal-tools.test.mjs"
         tools_test.write_bytes((ASSETS / tools_test.name).read_bytes())
         ysf_test = tree / "tests/ysf-deviation.test.mjs"
-        ysf_test.write_bytes((firmware_tree / "site/tests" / ysf_test.name).read_bytes())
+        ysf_test.write_bytes((editor_source / "tests" / ysf_test.name).read_bytes())
         subprocess.run(["node", "--test", str(test_path), str(write_test), str(auto_test), str(transfer_test), str(ysf_test), str(tools_test),
                         str(tree / "generator/optional-read-pin.test.mjs"),
                         str(tree / "tests/dm32-expanded.test.mjs")], check=True)
+        privacy_tests = []
+        for name in ("editor", "csv", "protected-backup"):
+            test_path = tree / "tests" / f"privacy-{name}.test.mjs"
+            shutil.copyfile(editor_source / "tests" / f"{name}.test.mjs", test_path)
+            privacy_tests.append(str(test_path))
+        subprocess.run(["node", "--test", "--test-name-pattern", "protected CPS|bulk ARC4|DMR privacy",
+                        *privacy_tests], check=True)
         paths = ["LICENSE", "NOTICE", "codeplug/index.html", "en/codeplug/index.html", "manifest.webmanifest"]
         for directory in ("static", "data"):
             paths.extend(p.relative_to(tree).as_posix() for p in sorted((tree / directory).rglob("*")) if p.is_file())

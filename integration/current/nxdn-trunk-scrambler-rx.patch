@@ -1,0 +1,60 @@
+diff --git a/core/nxdn/nxdn_engine.c b/core/nxdn/nxdn_engine.c
+--- a/core/nxdn/nxdn_engine.c
++++ b/core/nxdn/nxdn_engine.c
+@@ -61,7 +61,7 @@
+ {
+ 	bool readable = clear(c);
+ #if CONFIG_NXDN_SCRAMBLER
+-	if (!e->cfg.trunk && c->have_vcall && c->vcall.cipher == NXDN_CIPHER_SCRAMBLE && !c->iv) {
++	if (c->have_vcall && c->vcall.cipher == NXDN_CIPHER_SCRAMBLE && !c->iv) {
+ 		if (start || !e->view.rx.have_vcall || c->vcall.cipher != e->view.rx.vcall.cipher ||
+ 		    c->vcall.key_id != e->view.rx.vcall.key_id)
+ 			e->rx.scramble_key = scramble_key(e, c->vcall.key_id);
+diff --git a/tests/host/nxdnEngineTest.c b/tests/host/nxdnEngineTest.c
+--- a/tests/host/nxdnEngineTest.c
++++ b/tests/host/nxdnEngineTest.c
+@@ -938,6 +938,33 @@
+ 	CHECK(!nxdn_engine_tx_prepare(&r[0].e), "ambiguous AES and scrambler selection is refused");
+ #endif
+ }
++static void testTrunkScramble(bool rate9600)
++{
++	nxdn_engine_hooks_t has_key = hooks;
++	nxdn_engine_cfg_t tx = base_cfg(rate9600), rx = base_cfg(rate9600);
++	uint16_t first;
++
++	has_key.scramble_key = h_scramble_key;
++	tx.scramble_tx = true;
++	tx.scramble_kid = 6;
++	rx.trunk = true;
++	rx.unit_id = 2002;
++
++	// The traffic-frequency receiver has already followed the Type-C grant.
++	begin(0, &tx, &has_key);
++	begin(1, &rx, &has_key);
++	over(80, 10, 22);
++	CHECK(r[1].starts == 1 && r[1].nvoice >= 40 && check_order(&r[1], &r[0], &first) == 0 && first == 0,
++	      "trunk voice: the call's key ID selects the receive scrambler key");
++
++	begin(0, &tx, &has_key);
++	begin(1, &rx, &hooks);
++	over(40, 0, 0);
++	nxdn_engine_view_t v;
++	nxdn_engine_view(&r[1].e, &v);
++	CHECK(v.rx.vcall.cipher == NXDN_CIPHER_SCRAMBLE && r[1].starts == 0 && r[1].nvoice == 0,
++	      "no receive key on Type-C: call is visible without audio");
++}
+ #endif
+ 
+ static void testMmdvmEcho(const char *path)
+@@ -1025,6 +1052,10 @@
+ 	testSquelch();
+ 	testAllCall();
+ 	testSoftModem();
++#if CONFIG_NXDN_SCRAMBLER
++	testTrunkScramble(false);
++	testTrunkScramble(true);
++#endif
+ 	printf("nxdnEngineTest: %d checks, %d failed\n", checks, failures);
+ 	return failures ? 1 : 0;
+ }

@@ -65,6 +65,18 @@
  			dtmf_mic_muted = false;
  			fm_signal_mic_route();
  		}
+@@ -790,6 +790,11 @@
+ // The sidetone: the codec plays the modem's tone, the speaker listens to the codec (speaker_source: not receiving)
+ static void tx_tone_side(bool on)
+ {
++#if CONFIG_DTMF && CONFIG_APRS_AFSK
++	// The DTMF speaker buffer is already playing this digit.
++	if (dtmf_mic_muted)
++		return;
++#endif
+ 	if (on && (!transmitting || mode != RADIO_MODE_FM)) {
+ 		return;
+ 	}
 @@ -772,7 +816,15 @@
  		dtmf_mic_muted = true;
  		fm_signal_mic_route();
