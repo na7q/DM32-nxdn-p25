@@ -1,0 +1,171 @@
+--- a/core/air/air_framer.c
++++ b/core/air/air_framer.c
+@@ -285,13 +285,16 @@
+ {
+ 	const air_mode_t *m = fr->mode;
+ 
+-	while (fr->head_at && fr->upos >= fr->head_at) {
++	while (fr->head_at && fr->upos >= fr->head_at)
+ 		deliver(fr, AIR_FRAME_HEAD);
+-		if (fr->unit == UINT16_MAX) {
+-			// Symbols after the pattern that locked us are searched again (need: lock_syms kept in ring_at)
+-			replay(fr, fr->ring_at);
++	if (fr->unit == UINT16_MAX) {
++		// A rejected head at the expected position can still be padding before an actual sync.
++		if (!fr->sync_seen && fr->confirmed && m->late_sync_syms && fr->bpos < fr->buf_syms &&
++		    fr->upos < m->head_syms + m->late_sync_syms)
+ 			return;
+-		}
++		// Symbols after the pattern that locked us are searched again (need: lock_syms kept in ring_at).
++		replay(fr, fr->ring_at);
++		return;
+ 	}
+ 	if (fr->unit && fr->upos >= fr->unit) {
+ 		deliver(fr, 0);
+@@ -306,7 +309,7 @@
+ }
+ 
+ // A frame starts need symbols back from the newest: take them from the register (or the ring) and go on from there
+-static bool lock(air_framer_t *fr, const air_sync_t *s, uint8_t errs)
++static bool lock(air_framer_t *fr, const air_sync_t *s, uint8_t errs, bool keep_confirmed)
+ {
+ 	const air_mode_t *m = fr->mode;
+ 	int16_t need = sync_need(s);
+@@ -343,7 +346,7 @@
+ 	fr->t_frame = fr->t_sym - syms_us(fr, (uint16_t)(n - 1));
+ 	fr->head_at = m->head ? m->head_syms : 0;
+ 	fr->unit = fr->head_at ? 0 : m->frame_syms;
+-	fr->confirmed = !fr->head_at;
++	fr->confirmed = keep_confirmed || !fr->head_at;
+ 	fr->stats.locks++;
+ 	fr->stats.syncs++;
+ 	progress(fr);
+@@ -379,7 +382,7 @@
+ 		for (uint8_t i = 0; search && i < p->nsyncs; i++) {
+ 			if (!sync_match(fr, &p->sync[i], false, &errs))
+ 				continue;
+-			if (lock(fr, &p->sync[i], errs))
++			if (lock(fr, &p->sync[i], errs, false))
+ 				return;
+ 			search_start(fr);	// the levels it set are no use without the lock
+ 		}
+@@ -426,9 +429,13 @@
+ 			if (fr->upos == (uint16_t)sync_need(s) || !sync_match(fr, s, false, &errs))
+ 				continue;
+ 			if (sync_need(s) <= AIR_SYNC_SYMS_MAX && !fr->ring) {
+-				if (fr->confirmed && fr->mode->rx_lost)
++				// A mode can preserve the call across padding in an uninterrupted symbol stream.
++				// Keep confirmation until the head hook validates the re-aligned frame or drops the lock.
++				bool keep_lock = fr->confirmed && fr->misses == 1 && fr->upos > due &&
++						 fr->upos - due <= fr->mode->late_sync_syms;
++				if (!keep_lock && fr->confirmed && fr->mode->rx_lost)
+ 					fr->mode->rx_lost(fr->ctx);
+-				if (lock(fr, s, errs))
++				if (lock(fr, s, errs, keep_lock))
+ 					return;
+ 			}
+ 			fr->lvl = lvl;
+--- a/core/air/air_framer.h
++++ b/core/air/air_framer.h
+@@ -46,6 +46,7 @@
+ 	// turns up inside payload and noise) from the fields behind it and gives the unit's length where units differ
+ 	uint16_t head_syms;
+ 	uint8_t lost_frames;		// frames in a row without a sync before the signal counts as lost (1 or more)
++	uint8_t late_sync_syms;		// keep a confirmed lock across this much padding before a detected sync (0 = off)
+ 	uint16_t (*head)(const air_frame_t *f, void *ctx);
+ 	void (*rx_frame)(const air_frame_t *f, void *ctx);
+ 	// The signal is gone (no syncs, a gap in the symbols, the head hook's 0 on a unit behind one it took): searching
+--- a/core/p25/p25_rx.c
++++ b/core/p25/p25_rx.c
+@@ -146,6 +146,7 @@
+ 	.frame_syms = P25_LDU_SYMS,
+ 	.head_syms = P25_HEAD_SYMS,
+ 	.lost_frames = 2,
++	.late_sync_syms = 240,	// 50 ms of hotspot padding before the next data unit
+ 	.head = rx_head,
+ 	.rx_frame = rx_frame,
+ 	.rx_lost = rx_lost,
+--- a/tests/host/p25Test.c
++++ b/tests/host/p25Test.c
+@@ -465,6 +465,60 @@
+ 		}
+ 	}
+ 	CHECK(p25_call_tx_done(t), "the transmission ended");
++}
++
++static void testHotspotPadding(void)
++{
++	static uint8_t fbuf[P25_UNIT_BYTES_MAX];
++	static p25_call_tx_t t;
++	static const uint16_t gaps[] = { 2, 20, 240, 300 };
++	p25_lc_t lc = { .lcf = P25_LCF_GROUP, .tgid = 4321, .src = 7654321 };
++
++	for (size_t i = 0; i < sizeof gaps / sizeof gaps[0]; i++) {
++		p25_call_rx_t c;
++		air_framer_t fr;
++		unsigned gap = gaps[i];
++		unsigned calls = gap <= p25_air_mode.late_sync_syms ? 1 : 2;
++
++		air_n = 0;
++		transmit(&t, &lc, 27);
++		// Insert padding just before the first LDU2, without dropping the carrier or a symbol chunk.
++		uint32_t at = tx_at[2];
++		memmove(air + at + gap, air + at, air_n - at);
++		memset(air + at, 0, gap);
++		air_n += gap;
++		air_noise(200);
++		memset(&cs, 0, sizeof(cs));
++		p25_call_rx_init(&c, 0x293, &cs_sink, &c);
++		air_framer_init(&fr, &p25_air_mode, &c.rx, fbuf, NULL, P25_UNIT_SYMS_MAX);
++		run(&fr, 100, 0, 0);
++		CHECK(cs.starts == calls && cs.ends == calls, "padding %u: starts %u ends %u", gap, cs.starts, cs.ends);
++		CHECK(cs.nvoice == 27 && cs.worst == 0 && !c.active, "padding %u: voice %u worst %u", gap, cs.nvoice, cs.worst);
++		for (uint8_t n = 0; n < cs.nvoice && n < 27; n++)
++			CHECK(same_voice(cs.voice[n], tx_voice[n]), "padding %u voice %u", gap, n);
++	}
++
++	// A synchronized unit after padding must still be rejected if it belongs to a different NAC.
++	uint8_t unit[P25_UNIT_BYTES_MAX], es[P25_ES_BYTES] = { 0 };
++	p25_call_rx_t c;
++	air_framer_t fr;
++	air_n = 0;
++	transmit(&t, &lc, 27);
++	uint32_t at = tx_at[2];
++	memmove(air + at + 20, air + at, air_n - at);
++	memset(air + at, 0, 20);
++	air_n += 20;
++	p25_unit_begin(unit, P25_LDU_SYMS, 0x555, P25_DUID_LDU2, P25_SS_UNKNOWN);
++	es[9] = P25_ALGID_CLEAR;
++	p25_ldu_es_put(unit, es);
++	for (uint16_t i = 0; i < P25_LDU_SYMS; i++)
++		air[at + 20 + i] = air_sym_get(unit, i);
++	memset(&cs, 0, sizeof(cs));
++	p25_call_rx_init(&c, 0x293, &cs_sink, &c);
++	air_framer_init(&fr, &p25_air_mode, &c.rx, fbuf, NULL, P25_UNIT_SYMS_MAX);
++	run(&fr, 100, 0, 0);
++	CHECK(cs.starts == 2 && cs.ends == 2 && cs.nvoice == 18 && !c.active,
++	      "foreign NAC: starts %u ends %u voice %u", cs.starts, cs.ends, cs.nvoice);
+ }
+ 
+ static void testCallLayer(void)
+@@ -567,6 +621,7 @@
+ 	testVoice();
+ 	testCall();
+ 	testCallLayer();
++	testHotspotPadding();
+ 	printf("p25Test: %d checks, %d failed\n", checks, failures);
+ 	return failures ? 1 : 0;
+ }
+--- a/docs/spec/p25.md
++++ b/docs/spec/p25.md
+@@ -65,7 +65,9 @@
+ 
+ ## 3. Receive (`core/p25/p25_rx.c`)
+ 
+-The framer finds the frame sync; the head hook reads the NID behind it.
++The framer finds the frame sync and the head hook reads the NID behind it. A continuous stream may contain up to
++50 ms of hotspot padding between units. A late sync in that window realigns the next unit without ending the
++call. The head hook still checks the NAC and data unit type. A gap in the symbol stream ends the lock.
+ 
+ | Case | Result |
+ |---|---|

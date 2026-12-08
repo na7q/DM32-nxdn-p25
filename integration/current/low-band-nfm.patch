@@ -467,7 +467,7 @@ index c2e8799..7083ab5 100644
 +	ptt(false);
 +	CHECK(chans[3].kind == CODEPLUG_KIND_AM && chans[3].tx_hz == 146520000);
 +
-+	add(5, "Split to low band", 146520000, 70125000, RADIO_MODE_FM);
++	add(5, "Split to low bnd", 146520000, 70125000, RADIO_MODE_FM);
 +	req(RREQ_ZONE_POS, 4);
 +	ptt(true);
 +	CHECK(sm.view.tx_deny == TXDENY_RX_ONLY && hw.tx_calls == 0);

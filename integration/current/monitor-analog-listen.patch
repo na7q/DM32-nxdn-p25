@@ -1,0 +1,205 @@
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -457,7 +457,7 @@
+ 	uint16_t id;		// NAC, RAN, DG-ID or CAN; UINT16_MAX when unavailable
+ 	uint8_t state, mode;	// MC_* scan state and evidence
+ 	uint8_t cc, ts;		// CC = UINT8_MAX, TS = 0 when unavailable
+-	bool restore_fault, auto_digital, control;
++	bool restore_fault, auto_digital, control, manual_audio;
+ 	uint32_t voice_hz, network, source_id;
+ 	uint16_t system_id, site, missing;
+ 	uint8_t dmr_control;	// CRC-verified control block or Tier III control-channel signalling
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -10276,8 +10276,17 @@
+ 	return action == MC_TUNE;
+ }
+ 
++static void monitor_close_audio(radio_sm_t *sm)
++{
++	if (sm->view.monitor_scan.manual_audio) {
++		sm->view.monitor_scan.manual_audio = false;
++		monitor_audio(sm, false);
++	}
++}
++
+ static bool monitor_stop(radio_sm_t *sm, uint32_t now_ms)
+ {
++	monitor_close_audio(sm);
+ 	sm->monitor_clock = now_ms;
+ 	bool ok = mc_session_stop(&sm->monitor_session, &monitor_ops, sm);
+ 	if (ok) active_auto_maps = NULL;
+@@ -10297,13 +10306,48 @@
+ 		return;
+ 	sm->monitor_clock = now_ms;
+ 	if (cmd == RADIO_MONITOR_PAUSE) {
++		monitor_close_audio(sm);
+ 		mc_session_pause(s);
+ 		monitor_audio(sm, false);
+ 		dmr_end(sm);
+ 	} else if (cmd == RADIO_MONITOR_SKIP || cmd == RADIO_MONITOR_RESUME) {
+-		if (cmd == RADIO_MONITOR_SKIP)
++		if (sm->view.monitor_scan.manual_audio || cmd == RADIO_MONITOR_SKIP)
+ 			mc_session_pause(s);
++		monitor_close_audio(sm);
+ 		(void)mc_session_resume(s, now_ms, &monitor_ops, sm);
++	}
++	monitor_view_update(sm);
++}
++
++static void monitor_listen_key(radio_sm_t *sm, bool down, uint32_t now_ms)
++{
++	struct mc_session *s = &sm->monitor_session;
++	struct mc_scan *scan = &s->scan;
++	if (s->restore_fault || scan->cfg.auto_digital)
++		return;
++	bool listening = sm->view.monitor_scan.manual_audio;
++	if (down == listening)
++		return;
++	sm->monitor_clock = now_ms;
++	if (down) {
++		if (scan->state != MC_VERIFY && (scan->state != MC_HELD || scan->mode != MC_UNKNOWN))
++			return;
++		if (!monitor_tune_profile(sm, scan->hz, NULL)) {
++			(void)monitor_stop(sm, now_ms);
++			return;
++		}
++		sm->view.monitor_scan.manual_audio = true;
++		monitor_audio(sm, !sm->view.am_unavailable && !sm->view.bcast_fault);
++	} else {
++		monitor_close_audio(sm);
++		if (scan->state == MC_VERIFY) {
++			if (!monitor_pick_probe(sm)) {
++				(void)monitor_stop(sm, now_ms);
++				return;
++			}
++			scan->since = now_ms;
++		}
++		sm->monitor_hold_clear_ms = 0;
+ 	}
+ 	monitor_view_update(sm);
+ }
+@@ -10479,7 +10523,7 @@
+ {
+ 	struct mc_session *session = &sm->monitor_session;
+ 	struct mc_scan *scan = &session->scan;
+-	if (session->restore_fault || scan->state == MC_PAUSED)
++	if (session->restore_fault || scan->state == MC_PAUSED || sm->view.monitor_scan.manual_audio)
+ 		return;
+ #if CONFIG_DMR
+ 	if (sm->dmr_running)
+@@ -10991,6 +11035,10 @@
+ 		return;
+ 	}
+ 	if (sm->monitor_session.owns_rx) {
++		if (req->type == RREQ_MONITOR) {
++			monitor_listen_key(sm, req->arg == 1, now_ms);
++			return;
++		}
+ 		bool navigate = sm->view.monitor_scan.auto_digital && radio_auto_navigation(req->type);
+ 		if (!navigate && req->type != RREQ_POWER_OFF && req->type != RREQ_STANDBY)
+ 			return; // discard retunes and every pending TX producer under RX ownership
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8313,6 +8313,8 @@
+ 	const radio_monitor_view_t *m = &ui_view()->monitor_scan;
+ 	if (m->restore_fault)
+ 		return TR(MSCAN_RESTORE_FAULT, "Restore failed. TX locked.");
++	if (m->manual_audio)
++		return TR(MSCAN_MANUAL_FM, "Listening in analog");
+ 	switch (m->state) {
+ 	case MC_HELD: return TR(MSCAN_RECEIVING, "Listening. TX locked.");
+ 	case MC_PAUSED: return TR(MSCAN_PAUSED, "Paused. TX locked.");
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -13826,6 +13826,14 @@
+ 	hw.st.rssi_dbm = -71;
+ 	run(90);
+ 	CHECK(sm.view.monitor_scan.state == MC_VERIFY && sm.view.monitor_scan.mode == MC_UNKNOWN);
++	req(RREQ_MONITOR, 1);
++	CHECK(sm.view.monitor_scan.manual_audio && sm.view.ch.mode == RADIO_MODE_FM && hw.audio);
++	req(RREQ_PTT, 1);
++	run(500);
++	CHECK(sm.view.monitor_scan.state == MC_VERIFY && hw.rx_hz == cfg.lo && scan_hw_rx_only &&
++	      hw.tx_calls == 0 && !hw.keyed);
++	req(RREQ_MONITOR, 0);
++	CHECK(!sm.view.monitor_scan.manual_audio && !hw.audio && sm.view.ch.mode == RADIO_MODE_DMR);
+ 	uint8_t lc[9];
+ 	mk_lc(lc, true, 334, 334001);
+ 	burst_lc(lc, 7, false);
+diff --git a/docs/user/12-scan.md b/docs/user/12-scan.md
+--- a/docs/user/12-scan.md
++++ b/docs/user/12-scan.md
+@@ -257,6 +257,8 @@
+ frequency counter or a distance meter. For nearby transmissions, choose a smaller band or custom range and raise
+ the RSSI threshold if weak signals cause unwanted stops. A higher threshold can also miss a nearby weak transmitter.
+ Use **Continue** to resume, **Skip frequency** to ignore a result, and **Save RX Only** to retain a useful channel.
++Hold the **Monitor** key while the scanner is checking a carrier or has stopped on an unknown signal to
++hear its analog audio. Release the key to return to the same frequency and scanner state.
+ 
+ Frequency Scan and **Tools > Morse** are also in **Quick > Signals**. The home screen's T9 search recognizes
+ Frequency Scan, monitor, nearby, sweep, Morse, CW and practice when those tools are built in.
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -4118,6 +4118,11 @@
+ msgstr "Error al volver. TX bloqueado."
+ 
+ #: core/ui/ui_menus.c
++msgctxt "MSCAN_MANUAL_FM"
++msgid "Listening in analog"
++msgstr "Escucha analógica"
++
++#: core/ui/ui_menus.c
+ msgctxt "MSCAN_RECEIVING"
+ msgid "Listening. TX locked."
+ msgstr "Escuchando. TX bloqueado."
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -4118,6 +4118,11 @@
+ msgstr "Restauration échouée. TX bloquée."
+ 
+ #: core/ui/ui_menus.c
++msgctxt "MSCAN_MANUAL_FM"
++msgid "Listening in analog"
++msgstr "Écoute analogique"
++
++#: core/ui/ui_menus.c
+ msgctxt "MSCAN_RECEIVING"
+ msgid "Listening. TX locked."
+ msgstr "Écoute. TX bloquée."
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -4118,6 +4118,11 @@
+ msgstr "Ripristino fallito. TX bloccata."
+ 
+ #: core/ui/ui_menus.c
++msgctxt "MSCAN_MANUAL_FM"
++msgid "Listening in analog"
++msgstr "Ascolto analogico"
++
++#: core/ui/ui_menus.c
+ msgctxt "MSCAN_RECEIVING"
+ msgid "Listening. TX locked."
+ msgstr "In ascolto. TX bloccata."
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -4120,6 +4120,11 @@
+ msgstr "恢复失败，发射锁定"
+ 
+ #: core/ui/ui_menus.c
++msgctxt "MSCAN_MANUAL_FM"
++msgid "Listening in analog"
++msgstr "正在收听"
++
++#: core/ui/ui_menus.c
+ msgctxt "MSCAN_RECEIVING"
+ msgid "Listening. TX locked."
+ msgstr "接收中，发射锁定"

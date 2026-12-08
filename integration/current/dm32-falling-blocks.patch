@@ -1,6 +1,6 @@
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
-@@ -8000,7 +8000,7 @@
+@@ -8005,7 +8005,7 @@
  // Internal tool IDs stay independent of the shortcuts assigned to visible rows.
  enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_BATTERY, T_ZONE_OFFER,
         T_ZONE_SCAN, T_RX_EXT, T_VFO_SCAN_LOW, T_VFO_SCAN_HIGH, T_TONE_SCAN, T_RSSI_GRAPH, T_MONITOR_SCAN, T_CW,
@@ -9,15 +9,15 @@
  
  // Defined with the generic settings groups below; appended to Tools so every existing tool keeps its number
  #if CONFIG_SCAN && CONFIG_UI_SETTINGS
-@@ -8109,6 +8109,7 @@
+@@ -8114,6 +8114,7 @@
  #if UI_CHMAP
  		[T_NXDN_CHMAP] = TRN(CHMAP_TITLE, "Trunk table"),
  #endif
-+		[T_FALLING_BLOCKS] = TRN(FALLING_BLOCKS_TITLE, "Falling Blocks"),
++		[T_FALLING_BLOCKS] = TRN(FALLING_BLOCKS_TITLE, "Tetris"),
  	};
  	uint16_t i = tools_row(row);
  	if (i >= T_COUNT)
-@@ -8258,6 +8259,7 @@
+@@ -8263,6 +8264,7 @@
  	case T_USB_NET: ui_push(SCR_INFO, INFO_USB_NET); break;
  	case T_SFR: ui_push(SCR_INFO, INFO_SFR); break;
  	case T_BATTERY: ui_push(SCR_INFO, INFO_BATTERY); break;
@@ -25,11 +25,10 @@
  #if CONFIG_DIAG
  	case T_DIAG: ui_push(SCR_DIAG, 0); break;
  #endif
-@@ -8270,6 +8272,176 @@
- 	default: break;
+@@ -8276,6 +8278,176 @@
  	}
  }
-+
+ 
 +enum { BLOCK_COLS = 10, BLOCK_ROWS = 18 };
 +
 +// A mix of small polyominoes, each stored in a 4-by-4 mask.
@@ -165,7 +164,7 @@
 +	gfx_clear(ui_col.bg);
 +	const font_t *f = ui_layout.small;
 +	int width = gfx_width();
-+	int y = ui_draw_top(ui_view(), &ui_st, TR(FALLING_BLOCKS_TITLE, "Falling Blocks"), NULL) + 2;
++	int y = ui_draw_top(ui_view(), &ui_st, TR(FALLING_BLOCKS_TITLE, "Tetris"), NULL) + 2;
 +	char text[20];
 +	sbuf_t b;
 +	sb_init(&b, text, sizeof text);
@@ -196,23 +195,24 @@
 +}
 +
 +static const ui_scr_def_t falling_blocks_screen = {
-+	.name = "falling-blocks", .flags = SF_FIELD, .prefix = TRN(FALLING_BLOCKS_TITLE, "Falling Blocks"),
++	.name = "falling-blocks", .flags = SF_FIELD, .prefix = TRN(FALLING_BLOCKS_TITLE, "Tetris"),
 +	.draw = falling_blocks_draw, .enter = falling_blocks_enter,
 +};
- 
++
  static const ui_scr_def_t tools_screen = {
  	.name = "tools", .flags = SF_LIST | SF_NUMBERED | SF_FIELD | SF_HINT_FN, .prefix = TRN(TITLE_TOOLS, "Tools"),
-@@ -11119,6 +11291,7 @@
- 	[SCR_GROUP_DIAL] = &group_dial_screen,
+ 	.hint_fn = tools_hint,
+@@ -11225,6 +11397,7 @@
+ 	#if CONFIG_MONITOR_SCAN
+ 	[SCR_AUTO_SITE] = &auto_site_screen,
  #endif
- 	[SCR_RECENT] = &recent_screen, [SCR_ZONES] = &channels_screen, [SCR_ZONE] = &zone_screen,
 +	[SCR_FALLING_BLOCKS] = &falling_blocks_screen,
  	[SCR_TOOLS] = &tools_screen, [SCR_SETTINGS] = &settings_screen, [SCR_GROUP] = &group_screen,
  	[SCR_PICKER] = &picker_screen, [SCR_INFO] = &info_screen, [SCR_CONFIRM] = &confirm_screen,
  #if CONFIG_DIAG
 --- a/core/ui/ui_app.c
 +++ b/core/ui/ui_app.c
-@@ -2983,6 +2983,8 @@
+@@ -2986,6 +2986,8 @@
  	if (ev->gesture == GESTURE_LONG && ev->value != 0 && !digital_monitor_mode(view->ch.mode) &&
  	    ev->action != ACT_MONITOR_TOGGLE && ev->action != ACT_SCAN_SKIP)
  		return;
@@ -221,7 +221,7 @@
  	if (ev->action == ACT_PTT)
  		ptt_held = ev->gesture == GESTURE_DOWN;	// PTT sends only DOWN and UP (raw edges)
  	if (ev->action == ACT_PTT || ev->action == ACT_MONITOR || ev->action == ACT_TONE_BURST)
-@@ -3052,6 +3054,8 @@
+@@ -3060,6 +3062,8 @@
  		return;
  	}
  #endif
@@ -230,7 +230,7 @@
  	// Long Back toggles scan on Home, or returns to Home from a menu or frequency entry.
  	if (ev->action == ACT_BACK && ev->gesture == GESTURE_LONG) {
  		if (CONFIG_SCAN && sp == 0 && !ui_st.entry && view->state != RS_TX)
-@@ -3371,6 +3375,8 @@
+@@ -3379,6 +3383,8 @@
  #endif
  	now = now_ms;
  	ui_st.now_ms = now_ms;
@@ -241,15 +241,15 @@
  		ui_rssi_tick(v, now_ms);
 --- a/core/ui/ui_nav.h
 +++ b/core/ui/ui_nav.h
-@@ -86,6 +86,7 @@
- 	SCR_NXDN_CHMAP,			// Tools, Trunk table: an NXDN trunked channel's voice channel table
+@@ -89,6 +89,7 @@
+ 	SCR_AUTO_SITE,
  #endif
  	SCR_GROUP_DIAL,
 +	SCR_FALLING_BLOCKS,
  	SCR_COUNT
  } ui_scr_t;
  
-@@ -194,6 +195,8 @@
+@@ -197,6 +198,8 @@
  // Save temporary channel changes and tell the user why a save cannot start
  bool ui_try_save_channel(void);
  void ui_dirty(void);

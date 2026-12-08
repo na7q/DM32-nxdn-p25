@@ -1,0 +1,456 @@
+--- a/site/static/js/editor/files.js
++++ b/site/static/js/editor/files.js
+@@ -15,6 +15,7 @@
+ import { DM32_STOCK, importStock as importDm32 } from "../codeplug/stock_baofeng.js";
+ import { empty, encode } from "../codeplug/model.js";
+ import { KEY_BASE, KEY_MAX, withoutSecrets } from "../codeplug/channelmodes.js";
++import { isProtectedBackup } from "../codeplug/protected-backup.js";
+ import { areaForWrite, decodeArea, putArea, KV_ADDR, KV_SIZE } from "../codeplug/kv.js";
+ 
+ // code: the editor.err.* text; params: what the file was, for the error report (never its contents)
+@@ -56,9 +57,11 @@
+ 	return { kind: "foreign", format: layout, board };
+ }
+ 
+-// {kind: "image" | "converted" | "foreign" | "yaml" | "csv" | "csv-set", ...} from a file the user picked (fromBytes
++// {kind: "image" | "converted" | "foreign" | "yaml" | "csv" | "csv-set" | "protected", ...} from a file the user picked (fromBytes
+ // for the first three)
+ export async function openFile(name, bytes) {
++	if (isProtectedBackup(bytes)) return { kind: "protected", bytes };
++	if (/\.rfcps$/i.test(name)) throw new FileError("unknown_file", { ext: "rfcps", size: bytes.length });
+ 	if (startsWith(bytes, "PK\u0003\u0004")) {
+ 		// a radio backup, or the editor's own .zip of CSV tables
+ 		const entries = await unzip(bytes);
+--- a/site/static/js/editor/app.js
++++ b/site/static/js/editor/app.js
+@@ -161,7 +161,7 @@
+ 	save.addEventListener("click", (e) => {
+ 		if (e.target.closest(".ed-menu-list button")) save.open = false;
+ 	});
+-	const input = h("input", { type: "file", accept: ".bin,.data,.zip,.yaml,.yml,.csv,.txt", hidden: true, onchange: async () => {
++	const input = h("input", { type: "file", accept: ".bin,.data,.zip,.yaml,.yml,.csv,.txt,.rfcps", hidden: true, onchange: async () => {
+ 		const f = input.files?.[0];
+ 		input.value = "";
+ 		if (f) await openPicked(f.name, new Uint8Array(await f.arrayBuffer()));
+--- a/site/static/js/editor/parts.js
++++ b/site/static/js/editor/parts.js
+@@ -5,3 +5,7 @@
+ import "./csvpart.js";
+ import "./qdmrpart.js";
+ import "./contactspart.js";
++import { register } from "./extensions.js";
++import { protectedPart } from "./protectedpart.js";
++
++register(protectedPart);
+--- a/site/static/js/editor/modesview.js
++++ b/site/static/js/editor/modesview.js
+@@ -11,6 +11,7 @@
+ import { SYSTEM_TYPES, typeRow, typeName, offeredTypes, offeredKinds } from "../codeplug/modes.js";
+ import { newSystem, syncModes, SHARE, MODE_LIMITS, KEY_ALGS, KEY_MAX, keyAlg, keyBytes, validKeyHex, newKey, scramblerSeed, scramblerKeyHex } from "../codeplug/channelmodes.js";
+ import { remove, assignNumbers } from "../codeplug/model.js";
++import { DMR_PRIV } from "../codeplug/records.js";
+ 
+ const SHARE_LEVELS = [SHARE.off, SHARE.identity, SHARE.whole];
+ 
+@@ -278,7 +279,73 @@
+ 
+ // The keyring (docs/spec/air-encryption.md 4) in the Radio tab: traffic keys of the air modes the radio runs, or the
+ // codeplug holds. A channel names a key by its algorithm and key id; the key itself never goes in a shared zone and
+-// is left out of exported codeplugs. Each key is a row: its ID, masked key and delete.
++// is left out of ordinary exports. Each key is a row with its ID, masked key and delete action.
++const arc4 = KEY_ALGS.find((a) => a.token === "arc4");
++
++export function applyArc4KeyEdits(model, rows, t) {
++	const ring = model.keyring ?? [];
++	const replacements = new Map();
++	const added = [];
++	for (const { original, id: idInput, key: keyInput } of rows) {
++		if (!original && !idInput.trim() && !keyInput.trim()) continue;
++		const id = Number(idInput.trim());
++		if (!/^\d+$/.test(idInput.trim()) || id < arc4.idMin || id > arc4.idMax)
++			return t("editor.err.range", { min: arc4.idMin, max: arc4.idMax });
++		const typed = keyInput.trim();
++		const replacement = typed ? typed.replace(/[\s:-]/g, "").toUpperCase() : (original?.key ?? "");
++		if (!validKeyHex(arc4.alg, replacement)) return t("editor.keys.bad", { n: 2 * keyBytes(arc4.alg) });
++		if (original && original.id === id && original.key === replacement) continue;
++		const key = { ...(original ?? newKey(arc4.alg)), id, key: replacement };
++		if (original) replacements.set(original, key);
++		else added.push(key);
++	}
++	const next = ring.map((key) => replacements.get(key) ?? key).concat(added);
++	if (next.length > KEY_MAX) return t("editor.err.range", { min: 0, max: KEY_MAX });
++	const ids = next.filter((k) => k.alg === arc4.alg).map((k) => k.id);
++	if (new Set(ids).size !== ids.length) return t("editor.keys.bulk_arc4_duplicate");
++	const previous = ring.filter((k) => k.alg === arc4.alg);
++	const previousIds = previous.map((k) => k.id);
++	const renames = new Map(previous.filter((key) => replacements.has(key) && previousIds.indexOf(key.id) === previousIds.lastIndexOf(key.id))
++		.map((key) => [key.id, replacements.get(key).id]));
++	model.keyring = next;
++	for (const channel of model.channels) {
++		if (channel.mode === "dmr" && !channel.kind && channel.dmrPrivacy === DMR_PRIV.enhanced && renames.has(channel.dmrPrivacyKey))
++			channel.dmrPrivacyKey = renames.get(channel.dmrPrivacyKey);
++	}
++}
++
++function bulkArc4Dialog(api) {
++	const { h, t, button, model } = api;
++	const ring = model.keyring ?? [];
++	const rows = [];
++	const fields = h("div", { class: "form-grid form-list" });
++	const error = h("p", { class: "ed-err", "aria-live": "polite" });
++	const add = (original = null) => {
++		const i = rows.length;
++		const id = h("input", { id: `bulk-arc4-id-${i}`, type: "text", inputmode: "numeric", value: String(original?.id ?? "") });
++		const key = h("input", { id: `bulk-arc4-key-${i}`, type: "password", autocomplete: "off", spellcheck: "false" });
++		rows.push({ original, id, key });
++		fields.append(h("div", { class: "form-row" }, h("label", { for: id.id }, t("editor.keys.id")), id,
++			h("label", { for: key.id }, t("editor.keys.key")), key));
++	};
++	for (const key of ring) if (key.alg === arc4.alg) add(key);
++	if (!rows.length) add();
++	const addRow = button(t("editor.keys.add"), () => {
++		add();
++		addRow.disabled = rows.length >= arc4.idMax;
++	}, { disabled: rows.length >= arc4.idMax });
++	api.dialog(t("editor.keys.bulk_arc4"), [h("p", {}, t("editor.keys.bulk_arc4_help")), fields, addRow, error],
++		t("editor.apply"), (close) => {
++			let failure;
++			api.change(t("editor.undo.edit"), () => {
++				failure = applyArc4KeyEdits(model, rows.map(({ original, id, key }) => ({ original, id: id.value, key: key.value })), t);
++				if (failure) return false;
++			});
++			if (failure) error.textContent = failure;
++			else close();
++		}, () => { for (const { key } of rows) key.value = ""; });
++}
++
+ export function keyringPart(api, features) {
+ 	const { model: m, t, h, button } = api;
+ 	const ring = m.keyring ?? [];
+@@ -319,7 +386,9 @@
+ 		h("h3", {}, t("editor.keys.title")),
+ 		h("p", { class: "small muted" }, t("editor.keys.intro")),
+ 		...rows,
+-		h("div", { class: "ed-actions" }, pick, button(t("editor.keys.add"), () => api.change(t("editor.undo.add"), () => (m.keyring = [...(m.keyring ?? []), newKey(Number(pick.value))])), { disabled: ring.length >= KEY_MAX })),
++		h("div", { class: "ed-actions" }, pick, button(t("editor.keys.add"), () => api.change(t("editor.undo.add"), () => (m.keyring = [...(m.keyring ?? []), newKey(Number(pick.value))])), { disabled: ring.length >= KEY_MAX }),
++			algs.includes(arc4) || ring.some((key) => key.alg === arc4.alg)
++				? button(t("editor.keys.bulk_arc4"), () => bulkArc4Dialog(api)) : null),
+ 	];
+ }
+ 
+--- a/docs/user/04-programming.md
++++ b/docs/user/04-programming.md
+@@ -96,6 +96,15 @@
+ this file stay in the codeplug. Use `0` in Key ID to clear the key while retaining the algorithm. The file carries
+ key references only.
+ 
++**Save > Save passphrase-protected backup** creates an `.rfcps` file with the codeplug and any traffic keys that
++are present in the editor. The browser encrypts the file locally. Use **Open File** and enter the same passphrase
++to restore it into the editor. If a radio omitted traffic keys during readback, those keys are absent from the
++backup too. Ordinary codeplug downloads and drafts continue to omit traffic keys.
++
++In **Radio > Keys**, **Edit ARC4 keys together** applies multiple edits in one step. Leave an existing key
++field empty to keep its current value. Renumbering an ARC4 key updates the conventional DMR channels using it.
++Motorola Basic Privacy uses fixed indices from 1 to 255, selected in the channel's privacy field.
++
+ **ARS server** is the DMR ID of the presence server the radio registers with
+ ([ARS](10-messages-and-signaling.md#registration-ars-and-location-lrrp)). **IP gateway** is the DMR ID of the radio
+ that takes the computer's packets to other networks ([USB network](15-usb-network.md#other-networks-through-a-gateway-radio)).
+--- a/site/i18n/en.json
++++ b/site/i18n/en.json
+@@ -1546,6 +1546,20 @@
+  "editor.move_up": "Move Up",
+  "editor.move_down": "Move Down",
+  "editor.renumber": "Renumber",
++ "editor.protected.save": "Save passphrase-protected backup",
++ "editor.protected.open": "Open protected backup",
++ "editor.protected.save_help": "This file includes the configuration and the keys present in the editor. Keep the passphrase with your records.",
++ "editor.protected.open_help": "Enter the passphrase used to create this backup.",
++ "editor.protected.password": "Passphrase",
++ "editor.protected.confirm": "Confirm passphrase",
++ "editor.protected.mismatch": "Enter a matching passphrase in both fields.",
++ "editor.protected.password_required": "Enter the passphrase.",
++ "editor.protected.save_error": "The backup could not be created.",
++ "editor.protected.open_error": "Could not decrypt the backup. Check the passphrase and the file.",
++ "editor.protected.unavailable": "Local encryption is unavailable in this browser context.",
++ "editor.keys.bulk_arc4": "Edit ARC4 keys together",
++ "editor.keys.bulk_arc4_help": "Add or replace several ARC4 keys in one change. Leave an existing key field empty to keep its value.",
++ "editor.keys.bulk_arc4_duplicate": "Each ARC4 key ID must be unique.",
+  "editor.bulk_edit": "Bulk Edit",
+  "editor.bulk_edit_n": "Bulk Edit ({n})",
+  "editor.bulk_mixed_privacy": "Mixed privacy settings",
+--- a/site/i18n/es.json
++++ b/site/i18n/es.json
+@@ -1546,6 +1546,20 @@
+  "editor.move_up": "Subir",
+  "editor.move_down": "Bajar",
+  "editor.renumber": "Renumerar",
++ "editor.protected.save": "Guardar respaldo protegido con frase de contraseña",
++ "editor.protected.open": "Abrir respaldo protegido",
++ "editor.protected.save_help": "El archivo incluye la configuración y las claves presentes en el editor. Conserva la frase de contraseña con tus registros.",
++ "editor.protected.open_help": "Escribe la frase de contraseña que usaste al crear el respaldo.",
++ "editor.protected.password": "Frase de contraseña",
++ "editor.protected.confirm": "Confirma la frase de contraseña",
++ "editor.protected.mismatch": "Escribe la misma frase de contraseña en ambos campos.",
++ "editor.protected.password_required": "Escribe la frase de contraseña.",
++ "editor.protected.save_error": "No se pudo crear el respaldo.",
++ "editor.protected.open_error": "No se pudo descifrar el respaldo. Revisa la frase de contraseña y el archivo.",
++ "editor.protected.unavailable": "El cifrado local no está disponible en este contexto del navegador.",
++ "editor.keys.bulk_arc4": "Editar claves ARC4 en grupo",
++ "editor.keys.bulk_arc4_help": "Agrega o reemplaza varias claves ARC4 en una sola operación. Deja el campo de una clave existente vacío para conservar su valor.",
++ "editor.keys.bulk_arc4_duplicate": "Cada ID de clave ARC4 debe ser único.",
+  "editor.bulk_edit": "Edición masiva",
+  "editor.bulk_edit_n": "Edición masiva ({n})",
+  "editor.bulk_mixed_privacy": "Ajustes de privacidad distintos",
+--- a/site/i18n/it.json
++++ b/site/i18n/it.json
+@@ -1546,6 +1546,20 @@
+  "editor.move_up": "Sposta su",
+  "editor.move_down": "Sposta giù",
+  "editor.renumber": "Rinumera",
++ "editor.protected.save": "Salva backup protetto con passphrase",
++ "editor.protected.open": "Apri backup protetto",
++ "editor.protected.save_help": "Il file contiene la configurazione e le chiavi presenti nell’editor. Conserva la passphrase con i tuoi documenti.",
++ "editor.protected.open_help": "Digita la passphrase usata per creare il backup.",
++ "editor.protected.password": "Passphrase",
++ "editor.protected.confirm": "Conferma la passphrase",
++ "editor.protected.mismatch": "Digita la stessa passphrase in entrambi i campi.",
++ "editor.protected.password_required": "Digita la passphrase.",
++ "editor.protected.save_error": "Impossibile creare il backup.",
++ "editor.protected.open_error": "Impossibile decifrare il backup. Controlla la passphrase e il file.",
++ "editor.protected.unavailable": "La cifratura locale non è disponibile in questo contesto del browser.",
++ "editor.keys.bulk_arc4": "Modifica più chiavi ARC4",
++ "editor.keys.bulk_arc4_help": "Aggiungi o sostituisci più chiavi ARC4 con una sola operazione. Lascia vuoto il campo di una chiave esistente per conservarne il valore.",
++ "editor.keys.bulk_arc4_duplicate": "Ogni ID della chiave ARC4 deve essere univoco.",
+  "editor.bulk_edit": "Modifica multipla",
+  "editor.bulk_edit_n": "Modifica multipla ({n})",
+  "editor.bulk_mixed_privacy": "Impostazioni di privacy diverse",
+--- a/site/i18n/zh.json
++++ b/site/i18n/zh.json
+@@ -1546,6 +1546,20 @@
+  "editor.move_up": "上移",
+  "editor.move_down": "下移",
+  "editor.renumber": "重新编号",
++ "editor.protected.save": "保存口令加密备份",
++ "editor.protected.open": "打开加密备份",
++ "editor.protected.save_help": "此文件包含配置和编辑器中已有的密钥。请妥善保管口令。",
++ "editor.protected.open_help": "请输入创建该备份时使用的口令。",
++ "editor.protected.password": "口令",
++ "editor.protected.confirm": "确认口令",
++ "editor.protected.mismatch": "请在两个字段中输入相同的口令。",
++ "editor.protected.password_required": "请输入口令。",
++ "editor.protected.save_error": "无法创建备份。",
++ "editor.protected.open_error": "无法解密备份。请检查口令和文件。",
++ "editor.protected.unavailable": "此浏览器环境无法使用本地加密。",
++ "editor.keys.bulk_arc4": "批量编辑 ARC4 密钥",
++ "editor.keys.bulk_arc4_help": "可在一次操作中添加或替换多条 ARC4 密钥。已有密钥的输入框留空时保留原值。",
++ "editor.keys.bulk_arc4_duplicate": "每个 ARC4 密钥 ID 必须唯一。",
+  "editor.bulk_edit": "批量编辑",
+  "editor.bulk_edit_n": "批量编辑（{n}）",
+  "editor.bulk_mixed_privacy": "隐私设置不一致",
+--- /dev/null
++++ b/site/static/js/codeplug/protected-backup.js
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 lyra XE1POC
++
++// RFCPS v1 uses a fixed header with a 16-byte salt and 12-byte IV. The header is authenticated with the image.
++const magic = new TextEncoder().encode("RFCPS\x01");
++const saltEnd = magic.length + 16;
++const headerSize = saltEnd + 12;
++const tagSize = 16;
++
++export function isProtectedBackup(bytes) {
++	return bytes.length > headerSize + tagSize && magic.every((value, i) => bytes[i] === value);
++}
++
++async function keyFor(header, passphrase, usage) {
++	const password = new TextEncoder().encode(passphrase);
++	let material;
++	try {
++		material = await crypto.subtle.importKey("raw", password, "PBKDF2", false, ["deriveKey"]);
++	} finally {
++		password.fill(0);
++	}
++	return crypto.subtle.deriveKey({ name: "PBKDF2", salt: header.subarray(magic.length, saltEnd),
++		iterations: 600000, hash: "SHA-256" }, material, { name: "AES-GCM", length: 256 }, false, [usage]);
++}
++
++function cipherParams(header) {
++	return { name: "AES-GCM", iv: header.subarray(saltEnd), additionalData: header, tagLength: 128 };
++}
++
++export async function encryptBackup(image, passphrase) {
++	if (!passphrase || !image.length) throw new Error("Missing image or passphrase");
++	const header = new Uint8Array(headerSize);
++	header.set(magic);
++	crypto.getRandomValues(header.subarray(magic.length));
++	const key = await keyFor(header, passphrase, "encrypt");
++	const encrypted = new Uint8Array(await crypto.subtle.encrypt(cipherParams(header), key, image));
++	const output = new Uint8Array(headerSize + encrypted.length);
++	output.set(header);
++	output.set(encrypted, headerSize);
++	return output;
++}
++
++export async function decryptBackup(bytes, passphrase) {
++	if (!passphrase || !isProtectedBackup(bytes)) throw new Error("Invalid backup or missing passphrase");
++	const header = bytes.subarray(0, headerSize);
++	const key = await keyFor(header, passphrase, "decrypt");
++	return new Uint8Array(await crypto.subtle.decrypt(cipherParams(header), key, bytes.subarray(headerSize)));
++}
+--- /dev/null
++++ b/site/static/js/editor/protectedpart.js
+@@ -0,0 +1,84 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 lyra XE1POC
++
++import { datedName, fromBytes, saveBytes } from "./files.js";
++import { validate } from "../codeplug/model.js";
++import { decryptBackup, encryptBackup } from "../codeplug/protected-backup.js";
++
++const available = () => Boolean(globalThis.crypto?.subtle);
++
++export const protectedPart = {
++	saveItems(api) {
++		if (!available()) return [];
++		return [[api.t("editor.protected.save"), () => {
++			const errors = validate(api.model).filter((p) => p.level === "error");
++			if (errors.length) return api.say(api.t("editor.err.fix_first", { n: errors.length }), "bad");
++			passwordDialog(api, true, async (password) => {
++				const image = api.encode();
++				try {
++					const bytes = await encryptBackup(saveBytes(image), password);
++					return () => api.download(`${datedName(api.fileName)}.rfcps`, bytes);
++				} finally {
++					image.bytes.fill(0);
++				}
++			});
++		}]];
++	},
++	async openText(file, name, api) {
++		if (file.kind !== "protected") return false;
++		if (!available()) {
++			api.say(api.t("editor.protected.unavailable"), "bad");
++			return true;
++		}
++		passwordDialog(api, false, async (password) => {
++			const bytes = await decryptBackup(file.bytes, password);
++			try {
++				const parsed = fromBytes(bytes);
++				if (parsed.kind !== "image") throw new Error("Invalid codeplug image");
++				const model = api.decode(parsed.image);
++				return () => {
++					api.load(model, name.replace(/\.rfcps$/i, ""));
++					api.say(api.t("editor.opened", { name }), "ok");
++				};
++			} finally {
++				bytes.fill(0);
++			}
++		});
++		return true;
++	},
++};
++
++function passwordDialog(api, writing, execute) {
++	const { h, t } = api;
++	const input = h("input", { type: "password", id: "backup-password", autocomplete: "new-password" });
++	const confirm = writing ? h("input", { type: "password", id: "backup-confirm", autocomplete: "new-password" }) : null;
++	const error = h("p", { class: "ed-err", "aria-live": "polite" });
++	const row = (field, label) => h("div", { class: "form-row" }, h("label", { for: field.id }, t(label)), field);
++	const body = [h("p", {}, t(writing ? "editor.protected.save_help" : "editor.protected.open_help")),
++		row(input, "editor.protected.password"), ...(confirm ? [row(confirm, "editor.protected.confirm")] : []), error];
++	let pending = false;
++	const modal = api.dialog(t(writing ? "editor.protected.save" : "editor.protected.open"), body,
++		t(writing ? "editor.save" : "editor.protected.open"), async (close) => {
++			if (pending) return;
++			if (!input.value || (confirm && input.value !== confirm.value)) {
++				error.textContent = t(writing ? "editor.protected.mismatch" : "editor.protected.password_required");
++				return;
++			}
++			pending = true;
++			error.textContent = "";
++			try {
++				const apply = await execute(input.value);
++				if (modal.open) {
++					close();
++					apply();
++				}
++			} catch {
++				if (modal.open) error.textContent = t(writing ? "editor.protected.save_error" : "editor.protected.open_error");
++			} finally {
++				pending = false;
++			}
++		}, () => {
++			input.value = "";
++			if (confirm) confirm.value = "";
++		});
++}
+--- /dev/null
++++ b/site/tests/protected-backup.test.mjs
+@@ -0,0 +1,65 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 lyra XE1POC
++
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { decryptBackup, encryptBackup } from "../static/js/codeplug/protected-backup.js";
++import { decode, empty, encode, newChannel } from "../static/js/codeplug/model.js";
++import { DMR_PRIV } from "../static/js/codeplug/records.js";
++import { fromBytes, openFile, saveBytes, secretFreeBytes } from "../static/js/editor/files.js";
++import { applyArc4KeyEdits } from "../static/js/editor/modesview.js";
++
++test("protected CPS backup authenticates and restores channels and keys", async () => {
++	const model = empty();
++	model.channels = [newChannel({ mode: "dmr", name: "Privacy test", rxHz: 438000000, txHz: 438000000,
++		dmrPrivacy: DMR_PRIV.enhanced, dmrPrivacyKey: 7 })];
++	model.keyring = [{ alg: 0x21, id: 7, key: "AABBCCDDEE" }];
++	const image = encode(model);
++	const passphrase = "Correct sample passphrase";
++	const first = await encryptBackup(saveBytes(image), passphrase);
++	const second = await encryptBackup(saveBytes(image), passphrase);
++	assert.notDeepEqual(first, second);
++	const parsed = await openFile("backup.rfcps", first);
++	assert.equal(parsed.kind, "protected");
++	const reopened = decode(fromBytes(await decryptBackup(parsed.bytes, passphrase)).image);
++	assert.equal(reopened.channels[0].name, model.channels[0].name);
++	assert.equal(reopened.channels[0].dmrPrivacy, DMR_PRIV.enhanced);
++	assert.equal(reopened.channels[0].dmrPrivacyKey, 7);
++	assert.equal(reopened.keyring[0].key, model.keyring[0].key);
++	assert.deepEqual(decode(fromBytes(secretFreeBytes(image)).image).keyring, []);
++	assert.ok(!Buffer.from(first).includes(Buffer.from(passphrase)));
++	await assert.rejects(decryptBackup(first, "Wrong passphrase"));
++	for (const byte of [10, first.length - 1]) {
++		const modified = first.slice();
++		modified[byte] ^= 1;
++		await assert.rejects(decryptBackup(modified, passphrase));
++	}
++	await assert.rejects(openFile("backup.rfcps", first.subarray(0, 24)));
++});
++
++test("bulk ARC4 changes validate together and remap only Enhanced Privacy references", () => {
++	const model = empty();
++	const a = { alg: 0x21, slot: 0, flags: 0, id: 7, key: "AABBCCDDEE" };
++	const b = { alg: 0x21, slot: 1, flags: 0, id: 9, key: "1122334455" };
++	const aes = { alg: 0x24, slot: 2, flags: 0, id: 9, key: "AB".repeat(16) };
++	model.keyring = [a, b, aes];
++	model.channels = [
++		newChannel({ mode: "dmr", dmrPrivacy: DMR_PRIV.enhanced, dmrPrivacyKey: 7 }),
++		newChannel({ mode: "dmr", dmrPrivacy: DMR_PRIV.enhanced, dmrPrivacyKey: 9 }),
++		newChannel({ mode: "dmr", dmrPrivacy: DMR_PRIV.basic, dmrPrivacyKey: 7 }),
++	];
++	const t = (key) => key;
++	const invalid = [{ original: a, id: "9", key: "" }];
++	assert.equal(applyArc4KeyEdits(model, invalid, t), "editor.keys.bulk_arc4_duplicate");
++	assert.equal(applyArc4KeyEdits(model, [{ original: a, id: "8", key: ":" }], t), "editor.keys.bad");
++	assert.deepEqual(model.keyring, [a, b, aes]);
++	assert.deepEqual(model.channels.map((r) => r.dmrPrivacyKey), [7, 9, 7]);
++	const changes = [
++		{ original: a, id: "9", key: "" }, { original: b, id: "7", key: "aa-bb-cc-dd-ff" },
++		{ original: null, id: "15", key: "ABABABABAB" },
++	];
++	assert.equal(applyArc4KeyEdits(model, changes, t), undefined);
++	assert.deepEqual(model.keyring.map(({ id, key }) => [id, key]),
++		[[9, "AABBCCDDEE"], [7, "AABBCCDDFF"], [9, aes.key], [15, "ABABABABAB"]]);
++	assert.deepEqual(model.channels.map((r) => r.dmrPrivacyKey), [9, 7, 7]);
++});

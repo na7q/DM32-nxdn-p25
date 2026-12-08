@@ -1,0 +1,888 @@
+diff --git a/core/aprs/aprs.c b/core/aprs/aprs.c
+index 1cdaa43..a66697f 100644
+--- a/core/aprs/aprs.c
++++ b/core/aprs/aprs.c
+@@ -66,7 +66,8 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
+ 	c->region = s->aprs_region < APRS_REGION_COUNT ? s->aprs_region : APRS_REGION_NA;
+ 	c->ssid = s->aprs_ssid <= 15 ? s->aprs_ssid : APRS_SSID_DEFAULT;
+ 	c->freq_hz = s->aprs_freq_hz;
+-	c->dmr_dst = s->aprs_dmr_dst != 0 && s->aprs_dmr_dst <= 0xFFFFFFu ? s->aprs_dmr_dst : APRS_DMR_DST_DEFAULT;
++	c->dmr_dst = s->aprs_dmr_dst != 0 && s->aprs_dmr_dst <= APRS_DMR_DST_MAX ?
++		s->aprs_dmr_dst : APRS_DMR_DST_DEFAULT;
+ 	c->interval_s = s->aprs_interval_s;
+ 	c->distance_m = s->aprs_distance_m;
+ 	if (s->aprs_symbol[1] >= '!' && s->aprs_symbol[1] <= '~') {
+@@ -178,7 +179,7 @@ static bool beacon(uint8_t why, const position_fix_t *f)
+ 	uint8_t via = via_now();
+ 	bool any = aprs_ax25_beacon(f, via != APRS_VIA_DMR);
+ #if CONFIG_APRS_DMR
+-	if (via != APRS_VIA_RF) {
++	if (via != APRS_VIA_RF && aprs_s.v.dmr_ready) {
+ 		aprs_s.dmr_due = true;
+ 		any = true;
+ 	}
+@@ -233,6 +234,13 @@ void aprs_tick(const aprs_radio_t *r, uint32_t now_ms)
+ 	LOCK();
+ 	aprs_s.now = now_ms;
+ 	aprs_ax25_tick(now_ms);
++#if CONFIG_APRS_DMR
++	bool dmr_ready = r->on_dmr && r->own_dmr_id != 0;
++	if (aprs_s.v.dmr_ready != dmr_ready) {
++		aprs_s.v.dmr_ready = dmr_ready;
++		aprs_changed();
++	}
++#endif
+ 	// The position in use (position.h), exact: the beacon formats apply the ambiguity
+ 	position_fix_t fx;
+ 	uint8_t src = position_fix(&fx, now_ms);
+@@ -293,7 +301,7 @@ void aprs_tick(const aprs_radio_t *r, uint32_t now_ms)
+ 
+ #if CONFIG_APRS_DMR
+ 	if (dmr_due) {
+-		bool ok = r->on_dmr && aprs_dmr_send(udt, dst, r->own_dmr_id, &dp);
++		bool ok = aprs_dmr_send(udt, dst, r->own_dmr_id, &dp);
+ 		LOCK();
+ 		if (ok) {
+ 			aprs_s.v.dmr_sent++;
+@@ -362,8 +370,10 @@ bool aprs_send_now(void)
+ {
+ 	LOCK();
+ 	position_fix_t fix;
+-	bool ok = (via_now() != APRS_VIA_RF || aprs_ax25_can_send()) &&
+-		  position_fix(&fix, aprs_s.now) != POSITION_SRC_NONE;
++	uint8_t via = via_now();
++	bool dmr = via != APRS_VIA_RF && aprs_s.v.dmr_ready;
++	bool ax25 = via != APRS_VIA_DMR ? aprs_ax25_can_send() : aprs_ax25_can_send_is();
++	bool ok = (dmr || ax25) && position_fix(&fix, aprs_s.now) != POSITION_SRC_NONE;
+ 	if (ok) {
+ 		aprs_beacon_manual(&aprs_s.bc, aprs_s.now);
+ 	}
+diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
+index 9b7dc6f..f7d9402 100644
+--- a/core/aprs/aprs.h
++++ b/core/aprs/aprs.h
+@@ -24,6 +24,7 @@
+ #define APRS_TOCALL		"APZRDF"	// destination: the experimental APZ block (docs/spec/aprs.md 4.2)
+ #define APRS_SSID_DEFAULT	7		// handheld
+ #define APRS_DMR_DST_DEFAULT	310999u		// BrandMeister's APRS gateway, <master MCC>999 (310999 for US masters); 5057 retired 2019-03-01
++#define APRS_DMR_DST_MAX		0xFFFFFFu
+ #define APRS_LEVEL_DEFAULT	50
+ #define APRS_TXDELAY_DEFAULT	30		// 300 ms of flags
+ #define APRS_INTERVAL_DEFAULT	600		// s, when automatic beacons are turned on without SmartBeaconing
+@@ -100,6 +101,7 @@ typedef struct {
+ 	uint32_t freq_hz;
+ 	uint8_t pos_src;	// position_src_t in use
+ 	bool pos_valid;
++	bool dmr_ready;		// a DMR transmit channel and own DMR ID are available
+ 	int32_t lat, lon;
+ 	uint16_t speed_kmh;	// 0xFFFF unknown
+ 	uint16_t course;	// 0xFFFF unknown
+@@ -147,7 +149,6 @@ typedef struct {
+ // --- The radio task ---
+ 
+ typedef struct {
+-	bool can_rf;		// an FM APRS transmission could start now (nothing else on the air, no PTT, no scan ...)
+ 	bool fm_rx;		// receiving FM (the receive path's audio is worth demodulating)
+ 	uint32_t rx_hz;		// on this frequency: APRS receive runs only on the APRS frequency
+ 	bool sonde_rx;		// receive-only FM memory in the meteorological band
+diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
+index b0e3422..5f834a9 100644
+--- a/core/aprs/aprs_ax25.c
++++ b/core/aprs/aprs_ax25.c
+@@ -461,7 +461,7 @@ bool aprs_ax25_beacon(const position_fix_t *f, bool rf)
+ 	if (rf && aprs_s.block == APRS_OK && queue_frame(K_BEACON, aprs_path_text(aprs_s.cfg.path), aprs_s.info, n)) {
+ 		any = true;
+ 	}
+-	if (aprs_s.cfg.to_is && aprs_s.cfg.kiss && aprs_s.me_ok) {
++	if (aprs_ax25_can_send_is()) {
+ 		own_to_is(aprs_s.info, n);
+ 		any = true;
+ 	}
+@@ -473,6 +473,11 @@ bool aprs_ax25_can_send(void)
+ 	return aprs_s.block == APRS_OK || (aprs_s.cfg.to_is && aprs_s.cfg.kiss);
+ }
+ 
++bool aprs_ax25_can_send_is(void)
++{
++	return aprs_s.cfg.to_is && aprs_s.cfg.kiss && aprs_s.me_ok;
++}
++
+ void aprs_ax25_view(aprs_view_t *v)
+ {
+ 	v->block = aprs_s.block;
+diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
+index 67bc56c..848ea4a 100644
+--- a/core/aprs/aprs_int.h
++++ b/core/aprs/aprs_int.h
+@@ -133,6 +133,7 @@ void aprs_ax25_tick(uint32_t now_ms);
+ // A beacon is due (lock held): the packet is built, queued for RF when rf says so and RF isn't blocked, and sent to
+ // APRS-IS when that is on. True when it went anywhere
+ bool aprs_ax25_beacon(const position_fix_t *f, bool rf);
++bool aprs_ax25_can_send_is(void);
+ // Every tick, lock held, after the beacon triggers: the message waiting for its ack, and this half's view fields
+ void aprs_ax25_service(void);
+ // "Send now" has somewhere to go on this half (lock held)
+@@ -149,6 +150,7 @@ static inline void aprs_ax25_identity(void) {}
+ static inline void aprs_ax25_poll(uint32_t now_ms) { (void)now_ms; }
+ static inline void aprs_ax25_tick(uint32_t now_ms) { (void)now_ms; }
+ static inline bool aprs_ax25_beacon(const position_fix_t *f, bool rf) { (void)f; (void)rf; return false; }
++static inline bool aprs_ax25_can_send_is(void) { return false; }
+ static inline void aprs_ax25_service(void) {}
+ static inline bool aprs_ax25_can_send(void) { return false; }
+ static inline void aprs_ax25_view(aprs_view_t *v) { (void)v; }
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 9a65356..921d7c2 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -6616,24 +6616,22 @@ static void aprs_poll(radio_sm_t *sm, uint32_t now_ms)
+ 	aprs_radio_t r;
+ 	memset(&r, 0, sizeof(r));
+ #if CONFIG_APRS_AFSK
+-	r.can_rf = aprs_can_start(sm);
+ 	r.fm_rx = sm->aprs_phase == APRS_RF_OFF && sm->view.ch.mode == RADIO_MODE_FM && !sm->hotspot &&
+ 		  !sm->view.am && !sm->view.bcast && sm->view.state != RS_TX;
+ 	r.rx_hz = sm->view.ch.rx_hz;
+ #if CONFIG_APRS_RX
+ 	r.sonde_rx = r.fm_rx && sm->view.ch.rx_only && !sm->view.scan &&
+ 		r.rx_hz >= 400150000u && r.rx_hz <= 406000000u;
+-	if (r.sonde_rx)
+-		r.can_rf = false;	// do not interrupt the sonde with an automatic APRS beacon
+ #endif
+ #endif
+-#if CONFIG_DMR
+-	r.on_dmr = sm->dmr_running && !sm->hotspot;
+-	r.own_dmr_id = sm->own_id;
++#if CONFIG_APRS_DMR
++	r.on_dmr = data_can_send(sm);
++	r.own_dmr_id = sm->view.dmr.own_id;
+ #endif
+ 	aprs_tick(&r, now_ms);
+ #if CONFIG_APRS_AFSK
+-	if (r.can_rf && aprs_rf_pending()
++	// Both may have queued a DMR report above. Let the data service finish before tuning to FM.
++	if (!r.sonde_rx && aprs_can_start(sm) && aprs_rf_pending()
+ #if CONFIG_APRS_RX && CONFIG_DUAL_WATCH
+ 	    && aprs_dual_packet(sm, now_ms) == APRS_RX_PACKET_NONE
+ #endif
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index 924041c..46583b6 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -942,6 +942,31 @@ msgctxt "APRS_BODY_SENT"
+ msgid "  Sent "
+ msgstr "  Env. "
+ 
++#: core/ui/ui_aprs.c core/ui/ui_menus.c
++msgctxt "HINT_TYPE_OK_EDIT_SAVE_BACK"
++msgid "0-9 type  OK edit/save  Back"
++msgstr "0-9  OK guardar  Atrás"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_HINT_REGION_CUSTOM"
++msgid "OK region  Hold custom"
++msgstr "OK región  Mantén: pers."
++
++#: core/ui/ui_aprs.c core/ui/ui_menus.c
++msgctxt "HINT_OK_EDIT_BACK"
++msgid "OK edit  Back"
++msgstr "OK editar  Atrás"
++
++#: core/ui/ui_aprs.c
++msgctxt "HINT_0_9_PICK_BACK"
++msgid "0-9 pick  Back"
++msgstr "0-9 elegir  Atrás"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_TOAST_INVALID_DMR_DST"
++msgid "Invalid DMR destination"
++msgstr "Destino DMR inválido"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_ROW_SEND_NOW"
+ msgid "Send position now"
+@@ -997,6 +1022,11 @@ msgctxt "APRS_LABEL_RX_MUTE"
+ msgid "Mute APRS audio"
+ msgstr "Silenciar audio APRS"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_LABEL_DMR_DST"
++msgid "DMR destination"
++msgstr "Destino DMR"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_LABEL_NMEA_ON_USB"
+ msgid "NMEA on USB"
+@@ -1022,6 +1052,11 @@ msgctxt "APRS_TOAST_SET_CALLSIGN_FIRST"
+ msgid "Set your callsign first"
+ msgstr "Define tu indicativo"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_TOAST_DMR_UNAVAILABLE"
++msgid "DMR TX channel and ID required"
++msgstr "Requiere canal e ID DMR"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_TOAST_CANT_SEND_NOW"
+ msgid "Can't send now"
+@@ -1042,11 +1077,6 @@ msgctxt "APRS_WHY_CANT_RECEIVE"
+ msgid "This radio can't receive APRS"
+ msgstr "Esta radio no recibe APRS"
+ 
+-#: core/ui/ui_aprs.c
+-msgctxt "HINT_0_9_PICK_BACK"
+-msgid "0-9 pick  Back"
+-msgstr "0-9 elegir  Atrás"
+-
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_DIAG_REFRESH"
+ msgid "Refresh"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index 209aa7a..1bdb174 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -942,6 +942,31 @@ msgctxt "APRS_BODY_SENT"
+ msgid "  Sent "
+ msgstr "  Envoyé "
+ 
++#: core/ui/ui_aprs.c core/ui/ui_menus.c
++msgctxt "HINT_TYPE_OK_EDIT_SAVE_BACK"
++msgid "0-9 type  OK edit/save  Back"
++msgstr "0-9 tape OK mod/sauv"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_HINT_REGION_CUSTOM"
++msgid "OK region  Hold custom"
++msgstr "OK région  Long: perso."
++
++#: core/ui/ui_aprs.c core/ui/ui_menus.c
++msgctxt "HINT_OK_EDIT_BACK"
++msgid "OK edit  Back"
++msgstr "OK modif  Retour"
++
++#: core/ui/ui_aprs.c
++msgctxt "HINT_0_9_PICK_BACK"
++msgid "0-9 pick  Back"
++msgstr "0-9 choix  Retour"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_TOAST_INVALID_DMR_DST"
++msgid "Invalid DMR destination"
++msgstr "Destination DMR invalide"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_ROW_SEND_NOW"
+ msgid "Send position now"
+@@ -997,6 +1022,11 @@ msgctxt "APRS_LABEL_RX_MUTE"
+ msgid "Mute APRS audio"
+ msgstr "Couper le son APRS"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_LABEL_DMR_DST"
++msgid "DMR destination"
++msgstr "Destination DMR"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_LABEL_NMEA_ON_USB"
+ msgid "NMEA on USB"
+@@ -1022,6 +1052,11 @@ msgctxt "APRS_TOAST_SET_CALLSIGN_FIRST"
+ msgid "Set your callsign first"
+ msgstr "Fixer indicatif d'ab"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_TOAST_DMR_UNAVAILABLE"
++msgid "DMR TX channel and ID required"
++msgstr "Canal TX et ID DMR requis"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_TOAST_CANT_SEND_NOW"
+ msgid "Can't send now"
+@@ -1042,11 +1077,6 @@ msgctxt "APRS_WHY_CANT_RECEIVE"
+ msgid "This radio can't receive APRS"
+ msgstr "Pas de RX APRS"
+ 
+-#: core/ui/ui_aprs.c
+-msgctxt "HINT_0_9_PICK_BACK"
+-msgid "0-9 pick  Back"
+-msgstr "0-9 choix  Retour"
+-
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_DIAG_REFRESH"
+ msgid "Refresh"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index 93a3b0c..0cb9ac8 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -942,6 +942,31 @@ msgctxt "APRS_BODY_SENT"
+ msgid "  Sent "
+ msgstr "  Inviato "
+ 
++#: core/ui/ui_aprs.c core/ui/ui_menus.c
++msgctxt "HINT_TYPE_OK_EDIT_SAVE_BACK"
++msgid "0-9 type  OK edit/save  Back"
++msgstr "0-9 digita  OK salva  Indietro"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_HINT_REGION_CUSTOM"
++msgid "OK region  Hold custom"
++msgstr "OK regione  Tieni: pers."
++
++#: core/ui/ui_aprs.c core/ui/ui_menus.c
++msgctxt "HINT_OK_EDIT_BACK"
++msgid "OK edit  Back"
++msgstr "OK modifica  Indietro"
++
++#: core/ui/ui_aprs.c
++msgctxt "HINT_0_9_PICK_BACK"
++msgid "0-9 pick  Back"
++msgstr "0-9 scegli  Indietro"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_TOAST_INVALID_DMR_DST"
++msgid "Invalid DMR destination"
++msgstr "Destinazione DMR non valida"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_ROW_SEND_NOW"
+ msgid "Send position now"
+@@ -997,6 +1022,11 @@ msgctxt "APRS_LABEL_RX_MUTE"
+ msgid "Mute APRS audio"
+ msgstr "Silenzia audio APRS"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_LABEL_DMR_DST"
++msgid "DMR destination"
++msgstr "Destinazione DMR"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_LABEL_NMEA_ON_USB"
+ msgid "NMEA on USB"
+@@ -1022,6 +1052,11 @@ msgctxt "APRS_TOAST_SET_CALLSIGN_FIRST"
+ msgid "Set your callsign first"
+ msgstr "Imposta prima il nominativo"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_TOAST_DMR_UNAVAILABLE"
++msgid "DMR TX channel and ID required"
++msgstr "Servono canale TX e ID DMR"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_TOAST_CANT_SEND_NOW"
+ msgid "Can't send now"
+@@ -1042,11 +1077,6 @@ msgctxt "APRS_WHY_CANT_RECEIVE"
+ msgid "This radio can't receive APRS"
+ msgstr "Questa radio non riceve APRS"
+ 
+-#: core/ui/ui_aprs.c
+-msgctxt "HINT_0_9_PICK_BACK"
+-msgid "0-9 pick  Back"
+-msgstr "0-9 scegli  Indietro"
+-
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_DIAG_REFRESH"
+ msgid "Refresh"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index b068ac1..9f98bc4 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -944,6 +944,31 @@ msgctxt "APRS_BODY_SENT"
+ msgid "  Sent "
+ msgstr "  已发 "
+ 
++#: core/ui/ui_aprs.c core/ui/ui_menus.c
++msgctxt "HINT_TYPE_OK_EDIT_SAVE_BACK"
++msgid "0-9 type  OK edit/save  Back"
++msgstr "0-9 输入  OK 编辑/保存  返回"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_HINT_REGION_CUSTOM"
++msgid "OK region  Hold custom"
++msgstr "OK 地区  长按自定义"
++
++#: core/ui/ui_aprs.c core/ui/ui_menus.c
++msgctxt "HINT_OK_EDIT_BACK"
++msgid "OK edit  Back"
++msgstr "OK 编辑  返回"
++
++#: core/ui/ui_aprs.c
++msgctxt "HINT_0_9_PICK_BACK"
++msgid "0-9 pick  Back"
++msgstr "0-9 选  返回"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_TOAST_INVALID_DMR_DST"
++msgid "Invalid DMR destination"
++msgstr "DMR 目标无效"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_ROW_SEND_NOW"
+ msgid "Send position now"
+@@ -999,6 +1024,11 @@ msgctxt "APRS_LABEL_RX_MUTE"
+ msgid "Mute APRS audio"
+ msgstr "静音 APRS 音频"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_LABEL_DMR_DST"
++msgid "DMR destination"
++msgstr "DMR 目标"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_LABEL_NMEA_ON_USB"
+ msgid "NMEA on USB"
+@@ -1024,6 +1054,11 @@ msgctxt "APRS_TOAST_SET_CALLSIGN_FIRST"
+ msgid "Set your callsign first"
+ msgstr "请先设置呼号"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_TOAST_DMR_UNAVAILABLE"
++msgid "DMR TX channel and ID required"
++msgstr "请用 DMR 发射信道和 ID"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_TOAST_CANT_SEND_NOW"
+ msgid "Can't send now"
+@@ -1044,11 +1079,6 @@ msgctxt "APRS_WHY_CANT_RECEIVE"
+ msgid "This radio can't receive APRS"
+ msgstr "本机无法接收 APRS"
+ 
+-#: core/ui/ui_aprs.c
+-msgctxt "HINT_0_9_PICK_BACK"
+-msgid "0-9 pick  Back"
+-msgstr "0-9 选  返回"
+-
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_DIAG_REFRESH"
+ msgid "Refresh"
+diff --git a/core/ui/ui_aprs.c b/core/ui/ui_aprs.c
+index f7e8c68..38dfc82 100644
+--- a/core/ui/ui_aprs.c
++++ b/core/ui/ui_aprs.c
+@@ -5,7 +5,7 @@
+ // power (as the channel, or a level of its own), the digipeater path (the hops), our SSID, the interval, SmartBeaconing, the
+ // way out (radio / DMR / both), KISS on the host port, and the stations heard (receive builds). Where the position
+ // comes from is the position service's (Settings > Location, ui_position.c). The rest (symbol, comment, digital
+-// destination, iGate, digipeater) is set with qdmr, the debug link or tools/rfoundry_debug.py (aprs.md 11).
++// format, iGate, digipeater) is set with qdmr, the debug link or tools/rfoundry_debug.py (aprs.md 11).
+ #include <string.h>
+ #include "ui_nav.h"
+ #include "ui_svc_aprs.h"
+@@ -47,7 +47,10 @@ WEAK bool ui_svc_aprs_station(uint8_t i, aprs_station_t *out) { (void)i; (void)o
+ WEAK bool ui_svc_aprs_station_find(const char *call, aprs_station_t *out) { (void)call; (void)out; return false; }
+ WEAK bool ui_svc_aprs_range(const aprs_station_t *s, uint32_t *m, uint16_t *deg) { (void)s; (void)m; (void)deg; return false; }
+ 
+-enum { AP_SEND, AP_AUTO, AP_FREQ, AP_POWER, AP_PATH, AP_SSID, AP_INTERVAL, AP_SMART, AP_VIA, AP_KISS, AP_HEARD, AP_RX_MUTE, AP_COUNT };
++enum { AP_SEND, AP_AUTO, AP_FREQ, AP_POWER, AP_PATH, AP_SSID, AP_INTERVAL, AP_SMART, AP_VIA, AP_KISS,
++	AP_HEARD, AP_RX_MUTE, AP_DMR_DST, AP_COUNT };
++static uint8_t aprs_edit = AP_COUNT, aprs_digits_len;
++static char aprs_digits[UI_ENTRY_MAX + 1];
+ 
+ // The rows this build shows, in order: the packet rows (SSID too) only with the AX.25 backend (CONFIG_APRS_AFSK),
+ // "Send via" only when there is a choice (both backends built)
+@@ -60,6 +63,9 @@ static const uint8_t rows[] = {
+ #if CONFIG_APRS_AFSK && CONFIG_APRS_DMR
+ 	AP_VIA,
+ #endif
++#if CONFIG_APRS_DMR
++	AP_DMR_DST,
++#endif
+ #if CONFIG_APRS_RX
+ 	AP_RX_MUTE,
+ #endif
+@@ -73,7 +79,12 @@ static const uint8_t rows[] = {
+ // Beacons go out on RF only: no DMR backend, or the setting says so
+ static bool rf_only(const aprs_cfg_t *c)
+ {
+-	return !CONFIG_APRS_DMR || c->via == APRS_VIA_RF;
++	return !CONFIG_APRS_DMR || (CONFIG_APRS_AFSK && c->via == APRS_VIA_RF);
++}
++
++static bool dmr_only(const aprs_cfg_t *c)
++{
++	return CONFIG_APRS_DMR && (!CONFIG_APRS_AFSK || c->via == APRS_VIA_DMR);
+ }
+ 
+ static const uint16_t intervals[] = { 0, 60, 120, 300, 600, 1800 };
+@@ -84,7 +95,7 @@ static const tr_id_t interval_names[] = { TRN(VALUE_OFF, "Off"), TRN(VALUE_1_MIN
+ static const tr_id_t path_names[APRS_PATH_COUNT] = { TRN(VALUE_NONE, "None"), TRX(APRS_VALUE_WIDE1_1, "WIDE1-1"),
+ 	TRX(APRS_VALUE_WIDE1_1_WIDE2_1, "WIDE1-1,WIDE2-1"), TRX(APRS_VALUE_WIDE2_1, "WIDE2-1"),
+ 	TRX(APRS_VALUE_WIDE2_2, "WIDE2-2") };
+-static const tr_id_t via_names[] = { TRX(APRS_VALUE_AFSK, "AFSK"), TRX(APRS_VALUE_DMR, "DMR"),
++static const tr_id_t via_names[] = { TRX(APRS_VALUE_FM_AFSK, "FM (AFSK)"), TRX(APRS_VALUE_DMR, "DMR"),
+ 	TRN(APRS_VALUE_BOTH, "Both") };
+ static const tr_id_t pos_names[] = { TRN(VALUE_AUTO, "Auto"), TRX(WORD_GPS, "GPS"), TRN(POS_VALUE_COMPUTER, "Computer"),
+ 	TRN(POS_VALUE_FIXED, "Fixed") };
+@@ -158,6 +169,73 @@ static const char *aprs_body(void)
+ 
+ static uint16_t aprs_count(void) { return N_ROWS; }
+ 
++static void aprs_enter(void)
++{
++	aprs_edit = AP_COUNT;
++}
++
++static const char *aprs_hint(void)
++{
++	if (aprs_edit != AP_COUNT)
++		return TR(HINT_TYPE_OK_EDIT_SAVE_BACK, "0-9 type  OK edit/save  Back");
++	uint16_t i = ui_frame()->focus;
++	if (i < N_ROWS && rows[i] == AP_FREQ)
++		return TR(APRS_HINT_REGION_CUSTOM, "OK region  Hold custom");
++	if (i < N_ROWS && rows[i] == AP_DMR_DST)
++		return TR(HINT_OK_EDIT_BACK, "OK edit  Back");
++	return TR(HINT_0_9_PICK_BACK, "0-9 pick  Back");
++}
++
++static void aprs_begin_edit(uint8_t row)
++{
++	aprs_edit = row;
++	aprs_digits_len = 0;
++	aprs_digits[0] = 0;
++	ui_dirty();
++}
++
++static bool aprs_key(const input_event_t *ev)
++{
++	if (aprs_edit == AP_COUNT)
++		return false;
++	if (ev->gesture != GESTURE_PRESS)
++		return true;
++	if (ev->action >= ACT_DIGIT_0 && ev->action <= ACT_DIGIT_9) {
++		char digit = (char)('0' + ev->action - ACT_DIGIT_0);
++		if (aprs_edit == AP_FREQ) {
++			ui_freq_entry_digit(aprs_digits, &aprs_digits_len, digit);
++		} else if (aprs_digits_len < 8) {
++			aprs_digits[aprs_digits_len++] = digit;
++			aprs_digits[aprs_digits_len] = 0;
++		}
++	} else if (ev->action == ACT_BACK) {
++		aprs_edit = AP_COUNT;
++	} else if (ev->action == ACT_SELECT) {
++		aprs_cfg_t c;
++		ui_svc_aprs_cfg(&c);
++		if (aprs_edit == AP_FREQ) {
++			uint32_t hz = ui_freq_entry_hz(aprs_digits, aprs_digits_len);
++			if (hz == 0)
++				return true;
++			c.freq_hz = hz;
++			c.region = APRS_REGION_CUSTOM;
++		} else {
++			uint32_t id = 0;
++			for (uint8_t i = 0; i < aprs_digits_len; i++)
++				id = id * 10u + (uint32_t)(aprs_digits[i] - '0');
++			if (id == 0 || id > APRS_DMR_DST_MAX) {
++				ui_toast(TR(APRS_TOAST_INVALID_DMR_DST, "Invalid DMR destination"));
++				return true;
++			}
++			c.dmr_dst = id;
++		}
++		ui_svc_aprs_set_cfg(&c);
++		aprs_edit = AP_COUNT;
++	}
++	ui_dirty();
++	return true;
++}
++
+ static uint8_t interval_index(uint16_t s)
+ {
+ 	for (uint8_t i = 0; i < N_INTERVALS; i++) {
+@@ -176,7 +254,7 @@ static void aprs_item(uint16_t i, ui_item_t *it)
+ 		TRN(APRS_LABEL_INTERVAL, "Interval"),
+ 		TRN(APRS_LABEL_SMARTBEACONING, "SmartBeaconing"), TRN(APRS_LABEL_SEND_VIA, "Send via"),
+ 		TRN(APRS_LABEL_KISS_ON_USB, "KISS on USB"), TRN(APRS_ROW_STATIONS_HEARD, "Stations heard"),
+-		TRN(APRS_LABEL_RX_MUTE, "Mute APRS audio") };
++		TRN(APRS_LABEL_RX_MUTE, "Mute APRS audio"), TRN(APRS_LABEL_DMR_DST, "DMR destination") };
+ 	aprs_view_t v;
+ 	aprs_cfg_t c;
+ 	bool built = ui_svc_aprs_view(&v);
+@@ -186,13 +264,11 @@ static void aprs_item(uint16_t i, ui_item_t *it)
+ 	if (i >= AP_COUNT) {
+ 		return;
+ 	}
+-#if CONFIG_APRS_RX
+-	// The mute row is unnumbered. Keep the existing shortcut digits and the last three rows.
+-	if (i == AP_RX_MUTE)
++	// Keep the shortcuts past the unnumbered setup rows.
++	if (i == AP_RX_MUTE || i == AP_DMR_DST)
+ 		shortcut = 10;
+ 	else if (i == AP_KISS || i == AP_HEARD || i == AP_SSID)
+-		shortcut--;
+-#endif
++		shortcut -= CONFIG_APRS_DMR + CONFIG_APRS_RX;
+ 	it->num = shortcut < 10u ? (char)('0' + (shortcut + 1u) % 10u) : 0;
+ 	// Without the AX.25 backend the host port is no TNC: it only takes NMEA positions
+ 	str_copy(it->label, sizeof it->label, i == AP_KISS && !CONFIG_APRS_AFSK ?
+@@ -203,6 +279,12 @@ static void aprs_item(uint16_t i, ui_item_t *it)
+ 		it->flags |= UI_ITEM_DIM;
+ 		return;
+ 	}
++	if (i == aprs_edit) {
++		it->flags |= UI_ITEM_EDIT;
++		sb_str(&b, aprs_digits);
++		sb_chr(&b, '_');
++		return;
++	}
+ 	switch (i) {
+ 	case AP_SEND:
+ 		if (v.block != APRS_OK && rf_only(&c)) {
+@@ -244,6 +326,7 @@ static void aprs_item(uint16_t i, ui_item_t *it)
+ 	case AP_INTERVAL: sb_str(&b, tr(interval_names[interval_index(c.interval_s)])); break;
+ 	case AP_SMART: sb_str(&b, c.smart ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+ 	case AP_VIA: sb_str(&b, tr(via_names[c.via < APRS_VIA_COUNT ? c.via : 0])); break;
++	case AP_DMR_DST: sb_u32(&b, c.dmr_dst, 1); break;
+ 	case AP_KISS: sb_str(&b, c.kiss ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+ 	case AP_RX_MUTE: sb_str(&b, c.rx_mute ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+ 	case AP_HEARD:
+@@ -274,6 +357,8 @@ static void aprs_select(uint16_t i, bool hold)
+ 			ui_toast(TR(APRS_TOAST_SET_CALLSIGN_FIRST, "Set your callsign first"));
+ 		} else if (!v.pos_valid) {
+ 			ui_toast(TR(APRS_BODY_NO_POSITION, "No position"));
++		} else if (dmr_only(&c) && !v.dmr_ready) {
++			ui_toast(TR(APRS_TOAST_DMR_UNAVAILABLE, "DMR TX channel and ID required"));
+ 		} else {
+ 			ui_toast(TR(APRS_TOAST_CANT_SEND_NOW, "Can't send now"));
+ 		}
+@@ -286,6 +371,10 @@ static void aprs_select(uint16_t i, bool hold)
+ 		if (board.afsk == NULL && !CONFIG_APRS_RX) {
+ 			return;
+ 		}
++		if (hold) {
++			aprs_begin_edit(AP_FREQ);
++			return;
++		}
+ 		c.region = (uint8_t)((c.region + 1u) % APRS_REGION_COUNT);
+ 		if (c.region == APRS_REGION_CUSTOM && c.freq_hz == 0) {
+ 			c.region = (uint8_t)((c.region + 1u) % APRS_REGION_COUNT);	// skip unset Custom
+@@ -312,6 +401,9 @@ static void aprs_select(uint16_t i, bool hold)
+ 	case AP_INTERVAL: c.interval_s = intervals[(interval_index(c.interval_s) + 1u) % N_INTERVALS]; break;
+ 	case AP_SMART: c.smart = !c.smart; break;
+ 	case AP_VIA: c.via = (uint8_t)((c.via + 1u) % APRS_VIA_COUNT); break;
++	case AP_DMR_DST:
++		aprs_begin_edit(AP_DMR_DST);
++		return;
+ 	case AP_KISS: c.kiss = !c.kiss; break;
+ 	case AP_RX_MUTE: c.rx_mute = !c.rx_mute; break;
+ 	case AP_HEARD:
+@@ -334,8 +426,8 @@ static void aprs_select(uint16_t i, bool hold)
+ }
+ 
+ const ui_scr_def_t ui_aprs_screen = {
+-	.name = "aprs", .flags = SF_LIST | SF_NUMBERED | SF_FIELD, .prefix = TRX(WORD_APRS, "APRS"),
+-	.hint = TRN(HINT_0_9_PICK_BACK, "0-9 pick  Back"),
++	.name = "aprs", .flags = SF_LIST | SF_NUMBERED | SF_FIELD | SF_HINT_FN, .prefix = TRX(WORD_APRS, "APRS"),
++	.hint_fn = aprs_hint, .key = aprs_key, .enter = aprs_enter,
+ 	.count = aprs_count, .item = aprs_item, .select = aprs_select, .body = aprs_body,
+ };
+ 
+diff --git a/docs/spec/aprs.md b/docs/spec/aprs.md
+index 4b18926..29a37ef 100644
+--- a/docs/spec/aprs.md
++++ b/docs/spec/aprs.md
+@@ -305,14 +305,17 @@ Without a known speed SmartBeaconing falls back to the interval. The defaults ar
+ 
+ ## 8. Positions over DMR
+ 
+-Built with `CONFIG_APRS_DMR`. Send via (AFSK / DMR / Both; DMR always in a build without the AX.25 half): DMR
+-positions go out when the radio is on a DMR channel with the call stack running,
++Built with `CONFIG_APRS_DMR`. Send via (FM (AFSK) / DMR / Both; DMR always in a build without the AX.25 half): DMR
++positions go out when the active DMR channel permits packet data transmission and the radio has a DMR ID,
+ as a private data call to the destination ID (default 310999). BrandMeister's APRS gateway is a private ID
+ "MCC999", with MCC replaced by the master's MCC (310999 for US masters, 204999 for a Dutch one). 310999 works from any master; your own master's prefix
+ (`<MCC>999`) is recommended. The old 5057 was
+ retired on 2019-03-01 (<https://news.brandmeister.network/gps-5057-destination/>,
+ <https://wiki.brandmeister.network/index.php/APRS>). A radio that already saved its APRS settings keeps the stored
+-value: run `aprs set dmr_dst <MCC>999` (US: `aprs set dmr_dst 310999`).
++value. Use **DMR destination** in Tools > APRS or run `aprs set dmr_dst <MCC>999`.
++
++With Both selected, FM remains available off DMR. On an eligible DMR channel the data service finishes sending
++its report before APRS retunes for FM.
+ 
+ - Motorola LRRP triggered location report (the default): UDP port 4001, built by `dmrLrrp.c`.
+ - ETSI UDT location (`dmr_udt` on): `dmrDataBuildUDTLocation`. BrandMeister forwards the position reports of Motorola
+@@ -384,9 +387,11 @@ in the radio's own APRS-IS client (`CONFIG_NET_APRSIS`, `tcp-services.md` 7), wh
+ Tools > APRS (`ui_aprs.c`): the body shows the callsign and frequency, why nothing can be sent (no callsign, no
+ frequency, not amateur, no AFSK), the position and its source, the next beacon and the count sent. Rows: Send
+ position now, Automatic beacons, Frequency (region: N America 144.390, Europe 144.800, Australia 145.175, New Zealand
+-144.575, Japan 144.660, China 144.640, Custom), Power (As channel, then each of the board's levels), Path (the
++144.575, Japan 144.660, China 144.640, Brazil 145.570, Custom; hold OK to enter a custom frequency), Power (As channel,
++then each of the board's levels), Path (the
+ digipeater path of RF packets: None, WIDE1-1, WIDE1-1,WIDE2-1, WIDE2-1, WIDE2-2; OK steps to the next and WIDE2-2
+-wraps to None), Interval (Off, 1, 2, 5, 10, 30 min), SmartBeaconing, Send via (AFSK, DMR, Both), KISS on USB, Stations
++wraps to None), Interval (Off, 1, 2, 5, 10, 30 min), SmartBeaconing, Send via (FM (AFSK), DMR, Both), DMR destination
++(OK opens a numeric editor), KISS on USB, Stations
+ heard (RX builds: the list, most recent first, dimmed when heard through a digipeater; a station with a position shows
+ its distance and compass point from ours, `position_now` as DMR GPS Info uses it, "14.5 km NE" by `sb_range`,
+ left out first when the row is too narrow, and nothing without a position on either side; that row's age is the
+@@ -400,7 +405,7 @@ The page shows the rows the build has:
+ | Build | Rows left out | Body |
+ |---|---|---|
+ | Both backends | none | callsign and frequency, why RF is blocked, position, next beacon, count |
+-| No `CONFIG_APRS_DMR` | Send via | the same |
++| No `CONFIG_APRS_DMR` | Send via, DMR destination | the same |
+ | No `CONFIG_APRS_AFSK` | Frequency, Power, Path, Send via, Stations heard, SSID; "KISS on USB" reads "NMEA on USB" | position, next beacon, count |
+ 
+ The digit keys follow the rows shown. Where the position comes from, the fixed position and "Send in DMR calls" are
+diff --git a/docs/user/13-aprs.md b/docs/user/13-aprs.md
+index 318c5a4..7ce45f2 100644
+--- a/docs/user/13-aprs.md
++++ b/docs/user/13-aprs.md
+@@ -9,8 +9,8 @@ The radio sends APRS two ways:
+   a second, sends, and comes back.
+ - **Over DMR**: as a position report to an APRS gateway ID (BrandMeister's 310999 by default; it works from any master, but your own master's MCC plus 999 is recommended, for example 204999). This works on DMR
+   channels. BrandMeister forwards Motorola (LRRP) and Hytera position reports to APRS, so keep the default LRRP format
+-  (not UDT). A radio that already saved APRS settings keeps its stored ID: run `aprs set dmr_dst 310999` (US) or
+-  `aprs set dmr_dst <MCC>999`. The position appears on APRS-IS as your callsign with the SSID from your BrandMeister
++  (not UDT). Set the private gateway ID in **DMR destination** on the APRS page. The position appears on APRS-IS as
++  your callsign with the SSID from your BrandMeister
+   profile (aprs.fi may take a minute to show it).
+ 
+ Not every radio does both. Some send only, some can't send APRS on FM yet, and a build can leave APRS out for flash
+@@ -33,12 +33,13 @@ frequency, your position and its source, and when the next beacon goes out. If t
+ |---|---|
+ | Send position now | One position at once |
+ | Automatic beacons | On: positions go out by themselves (see Triggers) |
+-| Frequency | Your region: N America 144.390, Europe 144.800, Australia 145.175, New Zealand 144.575, Japan 144.660, China 144.640, Brazil 145.570 MHz, or Custom (`tools/rfoundry_debug.py aprs set region custom`, then `aprs set freq_hz 144390000`) |
++| Frequency | Press **OK** to cycle presets, or hold **OK**, type the frequency digits (for example `144390` for 144.390 MHz), then press **OK** to save Custom. Presets are N America 144.390, Europe 144.800, Australia 145.175, New Zealand 144.575, Japan 144.660, China 144.640 and Brazil 145.570 MHz |
+ | Power | As channel: APRS transmits at the radio's current power level. Or pick a level of its own, for example a low one for a nearby digipeater. Dimmed on radios that can't send APRS over the air |
+ | Path | How far digipeaters pass your packets on: None, WIDE1-1, WIDE1-1,WIDE2-1 (the default), WIDE2-1 or WIDE2-2. See Path below. Dimmed on radios that can't send APRS over the air |
+ | Interval | How often: Off, 1, 2, 5, 10 or 30 minutes |
+ | SmartBeaconing | More often when you move fast, at once after a turn, rarely when you stand still |
+-| Send via | AFSK (on FM), DMR, or both |
++| Send via | FM (AFSK), DMR, or Both. Both sends over FM and adds a DMR report when the active channel supports DMR transmission and the radio has a DMR ID |
++| DMR destination | Private destination ID for digital position reports. Press **OK**, type the gateway ID, then press **OK** to save |
+ | KISS on USB | The radio works as a KISS TNC for APRS programs on the computer |
+ | Mute APRS audio | Silences the speaker on the configured APRS frequency while APRS reception is enabled. The decoder, messages, beacons and digipeater continue to operate. Other frequencies retain their audio. |
+ | Stations heard | Stations the radio heard (radios that can receive APRS), newest first. A station that sent its position shows how far away and which way it was from yours, when the radio has a position too; the age on that row is then the age of that position. Other rows show when the station was last heard. Objects and items a station sends don't count as its position, and a position more than a day old is dropped. Select one and choose Message to fill its callsign |
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 78adfaf..dcb53f7 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -250,7 +250,20 @@ static bool afsk_rx_discontinuity(void)
+ 	}
+ 	return lost;
+ }
++#if CONFIG_APRS_AFSK && CONFIG_APRS_DMR && CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF
++static bool afsk_tx_start(const uint8_t *tones, uint16_t nbits, uint16_t baud, uint16_t mark, uint16_t space, uint8_t level)
++{
++	CHECK(tones != NULL && nbits != 0);
++	CHECK(!dmrDataServiceIsBusy());
++	return true;
++}
++static bool afsk_tx_busy(void) { return false; }
++static void afsk_tx_stop(void) {}
++#endif
+ static const hal_afsk_t fake_afsk = {
++#if CONFIG_APRS_AFSK && CONFIG_APRS_DMR && CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF
++	.tx_start = afsk_tx_start, .tx_busy = afsk_tx_busy, .tx_stop = afsk_tx_stop,
++#endif
+ 	.rx_start = afsk_rx_start, .rx_stop = afsk_rx_stop, .rx_read = afsk_rx_read, .rx_rate_hz = 8000,
+ 	.rx_discontinuity = afsk_rx_discontinuity,
+ };
+@@ -3853,7 +3866,7 @@ static void test_aprs_dmr_beacon(void)
+ 	aprs_set_cfg(&c, now);
+ 	run(50);
+ 	aprs_get_view(&v0);
+-	CHECK(v0.pos_valid && v0.lat == 337490000);
++	CHECK(v0.dmr_ready && v0.pos_valid && v0.lat == 337490000);
+ 	CHECK(aprs_send_now());
+ 	run(3000);
+ 	aprs_get_view(&v1);
+@@ -3876,16 +3889,45 @@ static void test_aprs_dmr_beacon(void)
+ 	CHECK(v1.dmr_sent >= v0.dmr_sent + 2 && v1.rf_sent == v0.rf_sent);
+ 	c.tx_on = false;
+ 	aprs_set_cfg(&c, now);
+-	// Off a DMR channel there is nowhere to send it: counted as failed, nothing keyed
++	// Neither an FM channel nor a receive-only DMR channel can send a digital report.
+ 	req(RREQ_ZONE_POS, 0);
+ 	run(200);
+ 	aprs_get_view(&v0);
+-	if (!CONFIG_APRS_AFSK) {
+-		CHECK(aprs_send_now());
+-		run(1000);
+-		aprs_get_view(&v1);
+-		CHECK(v1.dmr_sent == v0.dmr_sent && v1.dmr_failed == v0.dmr_failed + 1);
+-	}
++	CHECK(!v0.dmr_ready && !aprs_send_now());
++	chans[4].rx_only = true;
++	req(RREQ_ZONE_POS, 3);
++	run(1000);
++	aprs_get_view(&v1);
++	CHECK(sm.view.ch.mode == RADIO_MODE_DMR && sm.view.ch.rx_only);
++	CHECK(!v1.dmr_ready && !aprs_send_now());
++	CHECK(v1.dmr_sent == v0.dmr_sent && v1.dmr_failed == v0.dmr_failed);
++	chans[4].rx_only = false;
++#if CONFIG_APRS_AFSK && CONFIG_APRS_RX && CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF
++	// Both shares one transmitter: send the DMR packet before retuning for FM.
++	cp_radio_name = "Q0TST";
++	req(RREQ_ZONE_POS, 0);
++	req(RREQ_ZONE_POS, 3);
++	c.via = APRS_VIA_BOTH;
++	c.dmr_udt = false;
++	aprs_set_cfg(&c, now);
++	rx_signal(120, true);
++	run(100);
++	aprs_get_view(&v0);
++	int tx_calls = hw.tx_calls;
++	CHECK(v0.dmr_ready && v0.block == APRS_OK && aprs_send_now());
++	run(6000);
++	aprs_get_view(&v1);
++	CHECK(v1.dmr_sent == v0.dmr_sent + 1 && v1.rf_sent == v0.rf_sent + 1);
++	CHECK(hw.tx_calls == tx_calls + 2 && hw.tx_hz == v1.freq_hz && sm.dmr_running);
++	// The same choice sends an FM beacon on an FM channel.
++	req(RREQ_ZONE_POS, 0);
++	run(100);
++	CHECK(aprs_send_now());
++	run(6000);
++	aprs_get_view(&v0);
++	CHECK(v0.rf_sent == v1.rf_sent + 1 && v0.dmr_sent == v1.dmr_sent && v0.dmr_failed == v1.dmr_failed);
++	cp_radio_name = "";
++#endif
+ 	position_cfg_t pc;
+ 	position_get_cfg(&pc);
+ 	pc.fix_lat = pc.fix_lon = 0;
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index bc64f97..c80dda8 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -533,6 +533,7 @@ static void aprs_sim_reset(void)
+ {
+ 	memset(&aprs_sim, 0, sizeof aprs_sim);
+ 	aprs_sim.cfg.region = APRS_REGION_NA;
++	aprs_sim.cfg.dmr_dst = APRS_DMR_DST_DEFAULT;
+ 	aprs_sim.cfg.ssid = 7;
+ 	aprs_sim.cfg.path = APRS_PATH_WIDE1_WIDE2;
+ 	aprs_sim.cfg.level = 50;
+@@ -3570,6 +3571,8 @@ static bool check(const char *kv, char *err, size_t len)
+ 	else if (strcmp(key, "crash_have") == 0) snprintf(got, sizeof got, "%u", crash_sim.have);
+ 	else if (strcmp(key, "aprs_auto") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.tx_on);
+ 	else if (strcmp(key, "aprs_region") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.region);
++	else if (strcmp(key, "aprs_freq") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.freq_hz);
++	else if (strcmp(key, "aprs_dmr_dst") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.dmr_dst);
+ 	else if (strcmp(key, "aprs_interval") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.interval_s);
+ 	else if (strcmp(key, "aprs_smart") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.smart);
+ 	else if (strcmp(key, "aprs_via") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.via);
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index abde93e..1c9bdd2 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1235,6 +1235,10 @@ static const flow_t flows[] = {
+ 	{ "A beacons on", "", "ok 6 " SIM_TOOLS_APRS " 2", "aprs_auto=1 toast=Beacons_on", 4, false },
+ 	{ "A beacons off again", "ok 6 " SIM_TOOLS_APRS " 2", "2", "aprs_auto=0 toast=Beacons_off", 1, false },
+ 	{ "A next region", "", "ok 6 " SIM_TOOLS_APRS " 3", "aprs_region=1", 4, false },
++	{ "A custom frequency from the keypad", "ok 6 " SIM_TOOLS_APRS " down down", "long:ok 1 4 4 9 5 ok",
++	  "aprs_region=6 aprs_freq=144950000 shows=144.95", 7, false },
++	{ "A cancel custom frequency", "ok 6 " SIM_TOOLS_APRS " down down long:ok", "1 4 4 back",
++	  "screen=aprs aprs_region=0 aprs_freq=0", 4, false },
+ 	{ "A Brazil with an unset custom frequency", "ok 6 " SIM_TOOLS_APRS " 3 3 3 3 3", "3",
+ 	  "aprs_region=7 shows=Brazil shows=145.57", 1, false },
+ 	{ "A regions wrap after Brazil", "ok 6 " SIM_TOOLS_APRS " 3 3 3 3 3 3", "3", "aprs_region=0 shows=144.39", 1, false },
+@@ -1250,6 +1254,11 @@ static const flow_t flows[] = {
+ 	{ "A interval", "", "ok 6 " SIM_TOOLS_APRS " 6", "aprs_interval=60", 4, false },
+ 	{ "A SmartBeaconing", "", "ok 6 " SIM_TOOLS_APRS " 7", "aprs_smart=1", 4, false },
+ 	{ "A send via DMR", "", "ok 6 " SIM_TOOLS_APRS " 8", "aprs_via=1", 4, false },
++	{ "A send via both", "ok 6 " SIM_TOOLS_APRS " 8", "8", "aprs_via=2", 1, false },
++	{ "A DMR destination from the keypad", "ok 6 " SIM_TOOLS_APRS " 8 down ok", "3 3 4 9 9 9 ok",
++	  "aprs_dmr_dst=334999 shows=334999", 7, false },
++	{ "A invalid DMR destination", "ok 6 " SIM_TOOLS_APRS " 8 down ok", "0 ok",
++	  "aprs_dmr_dst=310999 toast=Invalid_DMR_destination", 2, false },
+ 	// Settings > Location: what every position report sends (the position service; ui_position.c). The page opens on
+ 	// Answer GPS requests (no GPS here: the rows above are dimmed); the position rows follow it
+ 	{ "L position source", "ok 7 5 down", "ok", "pos_source=1 shows=GPS", 1, false },

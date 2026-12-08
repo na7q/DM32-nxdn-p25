@@ -1,0 +1,78 @@
+--- a/core/p25/p25_follow.c
++++ b/core/p25/p25_follow.c
+@@ -974,8 +974,9 @@
+ 		break;
+ 	case P25_DUID_TDU:
+ 	case P25_DUID_TDULC:
+-		// (on our own voice channel the caller ends it: p25_follow_talk_end)
+-		if (f->view.state == P25_FOLLOW_VOICE && f->view.req != P25_REQ_TALK)
++		// A reused voice channel can still carry the previous call's terminator when we first tune to it.
++		// Wait for voice or the normal acquisition timeout. On TX the caller ends it through p25_follow_talk_end.
++		if (f->view.state == P25_FOLLOW_VOICE && f->view.req != P25_REQ_TALK && f->voice_heard)
+ 			leave(f, LEAVE_TERM, now);
+ 		break;
+ 	default:
+--- a/tests/host/p25TrunkTest.c
++++ b/tests/host/p25TrunkTest.c
+@@ -609,6 +609,7 @@
+ 	CHECK(view(&f).state == P25_FOLLOW_VOICE && view(&f).tg == 300 && tunes[ntunes - 1].id == 300 &&
+ 	      tunes[ntunes - 1].hz == HZ_VA, "second patch update pair tunes to the supergroup");
+ 	retune(&f);
++	unit_duid(&f, P25_DUID_LDU1);
+ 	unit_duid(&f, P25_DUID_TDU);
+ 	retune(&f);
+ 	p25_follow_tsbk(&f, del, NAC, now_ms);
+@@ -703,6 +704,10 @@
+ 	CHECK(v.state == P25_FOLLOW_VOICE && ntunes == n + 1 && tunes[n].hz == HZ_VA && tunes[n].what == P25_FOLLOW_TUNE_GROUP &&
+ 	      tunes[n].id == 100 && v.tg == 100 && v.src == 5555 && !v.enc, "followed to %u", tunes[n].hz);
+ 	retune(&f);
++	unit_duid(&f, P25_DUID_TDU);
++	unit_duid(&f, P25_DUID_TDULC);
++	CHECK(view(&f).state == P25_FOLLOW_VOICE && ntunes == n + 1 && !f.voice_heard,
++	      "tail from the preceding call on a reused voice channel leaves the new grant active");
+ 	// Voice comes and goes for a while; the terminator brings us back
+ 	for (unsigned k = 0; k < 10; k++) {
+ 		run_ms(&f, 180);
+@@ -783,6 +788,7 @@
+ 	CHECK(v.state == P25_FOLLOW_VOICE && v.unit_call && v.dst == OUR_UNIT && v.src == 4242 && ntunes == n + 9 &&
+ 	      tunes[n + 8].what == P25_FOLLOW_TUNE_UNIT && tunes[n + 8].id == OUR_UNIT, "unit call to us");
+ 	retune(&f);
++	unit_duid(&f, P25_DUID_LDU1);
+ 	unit_duid(&f, P25_DUID_TDU);
+ 	retune(&f);
+ 	// ... and one between two others: not ours
+@@ -1195,6 +1201,7 @@
+ 	CHECK(view(&f).req == P25_REQ_IDLE && tunes[ntunes - 1].what != P25_FOLLOW_TUNE_TALK, "a grant after release not taken");
+ 	if (view(&f).state == P25_FOLLOW_VOICE) {	// (followed as a listener: back)
+ 		retune(&f);
++		unit_duid(&f, P25_DUID_LDU1);
+ 		unit_duid(&f, P25_DUID_TDU);
+ 		retune(&f);
+ 	}
+@@ -1352,6 +1359,7 @@
+ 	p25_follow_tsbk(&f, b, 0x5A5, now_ms);
+ 	CHECK(view(&f).state == P25_FOLLOW_VOICE && tunes[ntunes - 1].hz == HZ_VA, "programmed plan used");
+ 	retune(&f);
++	unit_duid(&f, P25_DUID_LDU1);
+ 	unit_duid(&f, P25_DUID_TDU);
+ 	retune(&f);
+ 	// Hold: only group 100 for 3 s
+@@ -1365,6 +1373,7 @@
+ 	p25_follow_tsbk(&f, b, 0x5A5, now_ms);
+ 	CHECK(view(&f).state == P25_FOLLOW_VOICE, "hold: the held group is followed");
+ 	retune(&f);
++	unit_duid(&f, P25_DUID_LDU1);
+ 	unit_duid(&f, P25_DUID_TDU);
+ 	retune(&f);
+ 	run_ms(&f, 3100);
+--- a/docs/spec/p25-trunking.md
++++ b/docs/spec/p25-trunking.md
+@@ -168,7 +168,7 @@
+ |---|---|---|
+ | HUNT | tunes the control channel candidates in turn: the programmed ones (`cfg.cc`, first the primary), then the ones learned off air (adjacent sites, secondary channels of this system), from the last one that answered | a candidate decodes and is the system: CONTROL |
+ | CONTROL | reads every block; learns identifiers and control channels; follows grants it wants | a grant followed: VOICE. Nothing decoded for 1 s, or the network status names another system: HUNT |
+-| VOICE | the conventional call layer plays the call | a terminator, no voice for 1 s, the longest call, another call on the channel, an encrypted call skipped: CONTROL |
++| VOICE | the conventional call layer plays the call | a terminator after a decoded header or voice unit, no voice for 1 s, the longest call, another call on the channel, an encrypted call skipped: CONTROL |
+ 
+ Hunting:
+ 

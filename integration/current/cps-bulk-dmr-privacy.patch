@@ -1,0 +1,452 @@
+--- a/site/static/js/editor/views.js
++++ b/site/static/js/editor/views.js
+@@ -175,6 +175,20 @@
+ 	const alg = ["dmr", "p25", "nxdn"].includes(token) ? KEY_ALGS.find((a) => a.token === token) : undefined;
+ 	if (!alg || !rows.every((r) => first.kind ? r.kind === first.kind : !r.kind && r.mode === "dmr")) return out;
+ 	const dmr = !first.kind;
++	if (dmr) out.push({
++		key: "bulkDmrPrivacy", label: t("editor.col.dmr_privacy"), type: "select",
++		currentBulk: (r) => `${dmrPrivacy(r)}:${dmrKeyId(r) ?? 0}`,
++		options: () => dmrPrivacyChoices(t).flatMap(([kind, name]) => {
++			if (kind === DMR_PRIV.default || kind === DMR_PRIV.off) return [[`${kind}:0`, name]];
++			return dmrKeyOptions(m, t, kind, null).map(([id, label]) => [`${kind}:${id ?? 0}`, `${name} · ${label}`]);
++		}),
++		set: (r, selection) => {
++			const [kind, id] = selection.split(":").map(Number);
++			r.dmrPrivacy = kind;
++			r.dmrPrivacyKey = id;
++			delete r.dmrAesKid;
++		},
++	});
+ 	out.push({
+ 		key: "bulkAes", label: t(`editor.keys.alg.${alg.token}`), type: "select",
+ 		options: () => aesOptions(m, t, alg, null, "editor.none"),
+@@ -335,6 +349,21 @@
+ 	return [[null, t(fallback)], ...[...ids].sort((a, b) => a - b).map((id) => [id, format(id)])];
+ }
+ 
++const dmrPrivacy = (r) => r.dmrPrivacy ?? (r.dmrAesKid ? DMR_PRIV.aes : DMR_PRIV.default);
++const dmrKeyId = (r) => (r.dmrPrivacyKey ?? r.dmrAesKid) || null;
++const dmrPrivacyChoices = (t) => [
++	[DMR_PRIV.default, t("editor.tot.default")], [DMR_PRIV.off, t("editor.alias.off")],
++	[DMR_PRIV.basic, "Motorola Basic Privacy"], [DMR_PRIV.enhanced, t("editor.keys.alg.arc4")],
++	[DMR_PRIV.aes, "AES-256"], [DMR_PRIV.aes128, "AES-128"],
++];
++
++function dmrKeyOptions(m, t, kind, current) {
++	if (kind === DMR_PRIV.basic)
++		return [[null, t("editor.none")], ...Array.from({ length: 255 }, (_, n) => [n + 1, String(n + 1)])];
++	const token = kind === DMR_PRIV.enhanced ? "arc4" : kind === DMR_PRIV.aes128 ? "dmr128" : "dmr";
++	return aesOptions(m, t, KEY_ALGS.find((a) => a.token === token), current, "editor.none");
++}
++
+ // features: the connected radio's (null: none), which says the kinds a channel may be made
+ export function channelForm(m, t, { features = null } = {}) {
+ 	const sel = (key, label, options, extra = {}) => ({ key, label: t(label), type: "select", options, ...extra });
+@@ -406,12 +435,7 @@
+ 			}
+ 		}
+ 	}
+-	const dmrAlg = KEY_ALGS.find((a) => a.token === "dmr");
+-	const dmr128Alg = KEY_ALGS.find((a) => a.token === "dmr128");
+-	const arc4Alg = KEY_ALGS.find((a) => a.token === "arc4");
+-	const privacy = (r) => r.dmrPrivacy ?? (r.dmrAesKid ? DMR_PRIV.aes : DMR_PRIV.default);
+ 	const plainDmr = (r) => r.mode === "dmr" && !r.kind;
+-	const keyId = (r) => (r.dmrPrivacyKey ?? r.dmrAesKid) || null;
+ 	return [
+ 		{ group: t("editor.form.basic") },
+ 		txt("name", "editor.col.name", name(LIMITS.name)(t)),
+@@ -459,27 +483,19 @@
+ 		sel("crcRejects", "editor.col.crc_rejects", () => [[0, t("editor.general.off")], [1, t("editor.general.on")], [2, t("editor.crc.unchecked")]],
+ 			{ show: plainDmr, get: (r) => r.crcRejects || 0 }),
+ 		dmr(chk("dmo", "editor.col.dmo")),
+-		sel("dmrPrivacy", "editor.col.dmr_privacy", () => [
+-			[DMR_PRIV.default, t("editor.tot.default")], [DMR_PRIV.off, t("editor.none")],
+-			[DMR_PRIV.basic, "Motorola Basic Privacy"], [DMR_PRIV.enhanced, "Motorola Enhanced Privacy"],
+-			[DMR_PRIV.aes, "AES-256"], [DMR_PRIV.aes128, "AES-128"],
+-		], {
+-			show: plainDmr, get: privacy,
++		sel("dmrPrivacy", "editor.col.dmr_privacy", () => dmrPrivacyChoices(t), {
++			show: plainDmr, get: dmrPrivacy,
+ 			set: (r, kind) => {
+-				if (!plainDmr(r) || privacy(r) === kind) return;
++				if (!plainDmr(r) || dmrPrivacy(r) === kind) return;
+ 				r.dmrPrivacy = kind;
+ 				r.dmrPrivacyKey = 0;
+ 				delete r.dmrAesKid;
+ 			},
+ 		}),
+-		sel("dmrPrivacyKey", "editor.keys.id", (r) =>
+-			privacy(r) === DMR_PRIV.basic
+-				? [[null, t("editor.none")], ...Array.from({ length: 255 }, (_, n) => [n + 1, String(n + 1)])]
+-				: aesOptions(m, t, privacy(r) === DMR_PRIV.enhanced ? arc4Alg :
+-					privacy(r) === DMR_PRIV.aes128 ? dmr128Alg : dmrAlg, keyId(r), "editor.none"), {
+-			show: (r) => plainDmr(r) && privacy(r) !== DMR_PRIV.default && privacy(r) !== DMR_PRIV.off,
+-			optionsKey: privacy,
+-			get: keyId,
++		sel("dmrPrivacyKey", "editor.keys.id", (r) => dmrKeyOptions(m, t, dmrPrivacy(r), dmrKeyId(r)), {
++			show: (r) => plainDmr(r) && dmrPrivacy(r) !== DMR_PRIV.default && dmrPrivacy(r) !== DMR_PRIV.off,
++			optionsKey: dmrPrivacy,
++			get: dmrKeyId,
+ 			set: (r, id) => { if (plainDmr(r)) r.dmrPrivacyKey = id ?? 0; },
+ 		}),
+ 		dmr(sel("aliasTs1", "editor.col.alias_ts1", () => aliasOptions(t))),
+--- a/site/static/js/editor/app.js
++++ b/site/static/js/editor/app.js
+@@ -337,6 +337,15 @@
+ 			const opts = c.options(rows[0]);
+ 			input = h("select", {}, ...opts.map(([, label], i) => h("option", { value: String(i) }, label)));
+ 			input._opts = opts;
++			if (c.currentBulk) {
++				const current = c.currentBulk(rows[0]);
++				const mixed = rows.some((r) => c.currentBulk(r) !== current);
++				const selected = mixed ? -1 : opts.findIndex(([value]) => value === current);
++				if (selected < 0) {
++					input.prepend(h("option", { value: "", disabled: true }, t(mixed ? "editor.bulk_mixed_privacy" : "editor.bulk_choose_privacy")));
++					input.value = "";
++				} else input.value = String(selected);
++			}
+ 		} else if (c.type === "bool") {
+ 			input = h("select", {}, h("option", { value: "1" }, t("editor.yes")), h("option", { value: "0" }, t("editor.no")));
+ 		} else input = h("input", { type: "text" });
+@@ -349,7 +358,8 @@
+ 		h("div", { class: "form-row" }, h("label", { for: "bulk-field" }, t("editor.field")), pickCol), slot);
+ 	dialog(t("editor.bulk_edit_n", { n: rows.length }), [fields, errs], t("editor.apply"), (close) => {
+ 		const c = cols[pickCol.selectedIndex];
+-		const v = c.type === "select" ? input._opts[input.selectedIndex][0] : c.type === "bool" ? input.value === "1" : input.value;
++		if (c.type === "select" && input.value === "") return;
++		const v = c.type === "select" ? input._opts[Number(input.value)][0] : c.type === "bool" ? input.value === "1" : input.value;
+ 		let err = null;
+ 		change(t("editor.undo.edit"), () => {
+ 			for (const r of rows) {
+--- a/site/static/js/codeplug/csv.js
++++ b/site/static/js/codeplug/csv.js
+@@ -7,7 +7,7 @@
+ // {row, column, code, params}, and the page words them.
+ 
+ import { parseFreq, parseTone, mhz } from "./fields.js";
+-import { LIMITS, POWER_NAMES, CALL_TYPES, SQUELCH_OPEN, validDtmf } from "./records.js";
++import { LIMITS, POWER_NAMES, CALL_TYPES, DMR_PRIV, SQUELCH_OPEN, validDtmf } from "./records.js";
+ import { newChannel, newContact, remove, assignNumbers } from "./model.js";
+ import { setKind } from "./channelmodes.js";
+ import { CALLSIGN_LEN, DGID_MAX, DT_DATA_FR, DT_VD1, DT_VD2, DT_VW } from "./mode_ysf.js";
+@@ -540,6 +540,63 @@
+ 
+ const norm = (s) => String(s).toLowerCase().replace(/\(.*?\)/g, "").replace(/[^a-z0-9#]/g, "");
+ 
++const PRIVACY_HEADERS = ["Number", "Name", "Encryption Enabled", "Encryption Algorithm", "Key ID"];
++const PRIVACY_ALGORITHMS = new Map([
++	["Default", DMR_PRIV.default], ["Off", DMR_PRIV.off], ["BP", DMR_PRIV.basic],
++	["ARC4", DMR_PRIV.enhanced], ["AES-128", DMR_PRIV.aes128], ["AES-256", DMR_PRIV.aes],
++]);
++const privacyName = new Map(Array.from(PRIVACY_ALGORITHMS, ([name, value]) => [value, name]));
++const supportsDmrPrivacy = (r) => r.mode === "dmr" && !r.kind;
++
++export function exportDmrPrivacy(m) {
++	return stringify([PRIVACY_HEADERS, ...m.channels.filter(supportsDmrPrivacy).map((r) => {
++		const kind = r.dmrPrivacy ?? (r.dmrAesKid ? DMR_PRIV.aes : DMR_PRIV.default);
++		const enabled = kind !== DMR_PRIV.default && kind !== DMR_PRIV.off;
++		return [r.number, r.name, kind === DMR_PRIV.default ? "" : yesNo(enabled), privacyName.get(kind),
++			enabled ? (r.dmrPrivacyKey ?? r.dmrAesKid ?? 0) : ""];
++	})]);
++}
++
++function importDmrPrivacy(m, text) {
++	const [head, ...rows] = parse(text);
++	const columns = head.map(norm);
++	const known = PRIVACY_HEADERS.map(norm);
++	const unknown = head.filter((h) => norm(h) && !known.includes(norm(h)));
++	const problems = [];
++	const updated = new Set();
++	for (const [i, row] of rows.entries()) {
++		if (row.every((v) => !v.trim())) continue;
++		const [number, name, enabled, algorithm, keyId] = known.map((h) => (row[columns.indexOf(h)] ?? "").trim());
++		let column = number ? "Number" : "Name";
++		try {
++			const id = number ? asInt(1, LIMITS.channels)(number) : null;
++			const matches = m.channels.filter((r) => supportsDmrPrivacy(r) && (id === null || id === r.number) && (!name || r.name === name));
++			if ((!number && !name) || matches.length === 0) throw new Bad("unknown_ref", { name: name || number });
++			if (matches.length > 1) throw new Bad("ambiguous_ref", { name });
++			const [target] = matches;
++			if (updated.has(target)) throw new Bad("privacy_duplicate");
++			column = "Encryption Algorithm";
++			const entry = [...PRIVACY_ALGORITHMS].find(([key]) => norm(key) === norm(algorithm));
++			if (!entry) throw new Bad("bad_value", { value: algorithm, allowed: [...PRIVACY_ALGORITHMS.keys()].join(", ") });
++			const kind = entry[1];
++			const active = kind !== DMR_PRIV.default && kind !== DMR_PRIV.off;
++			column = "Encryption Enabled";
++			if (enabled && asBool(enabled) !== active) throw new Bad("privacy_state");
++			column = "Key ID";
++			if (active && !keyId) throw new Bad("privacy_key_required");
++			const key = asInt(0, active ? 255 : 0, 0)(keyId);
++			target.dmrPrivacy = kind;
++			target.dmrPrivacyKey = key;
++			delete target.dmrAesKid;
++			updated.add(target);
++		} catch (error) {
++			if (!(error instanceof Bad)) throw error;
++			problems.push({ row: i + 2, column, code: error.code, params: error.params, skipped: true });
++		}
++	}
++	return { table: "channels", added: 0, updated: updated.size, removed: 0, problems, unknown };
++}
++
+ // The columns a header row names: [{column, index}], plus the headers not recognized
+ function mapHeader(spec, head) {
+ 	const found = [], unknown = [];
+@@ -558,6 +615,9 @@
+ // Which table a header row is for: the one whose columns it names most, among those whose required columns it has
+ export function detect(text) {
+ 	const head = parse(text)[0] || [];
++	const columns = head.map(norm);
++	if (columns.includes(norm("Encryption Algorithm")) && ["number", "name"].some((k) => columns.includes(k)))
++		return "channelPrivacy";
+ 	let best = null, score = 0;
+ 	for (const [table, spec] of Object.entries(TABLES)) {
+ 		const { found } = mapHeader(spec, head);
+@@ -575,6 +635,7 @@
+ // or throws Bad("not_a_table") when no table's columns match.
+ export function importTable(m, text, table = detect(text)) {
+ 	if (!table) throw new Bad("not_a_table");
++	if (table === "channelPrivacy") return importDmrPrivacy(m, text);
+ 	const spec = TABLES[table];
+ 	const rows = parse(text);
+ 	const { found, unknown } = mapHeader(spec, rows[0] || []);
+@@ -649,7 +710,7 @@
+ export function importAll(m, files) {
+ 	const results = [], skipped = [];
+ 	const tagged = files.map((f) => ({ ...f, table: detect(f.text) }));
+-	for (const table of ORDER) for (const f of tagged.filter((x) => x.table === table)) results.push({ name: f.name, ...importTable(m, f.text, table) });
++	for (const table of [...ORDER, "channelPrivacy"]) for (const f of tagged.filter((x) => x.table === table)) results.push({ name: f.name, ...importTable(m, f.text, table) });
+ 	for (const f of tagged) if (!f.table) skipped.push(f.name);
+ 	return { results, skipped };
+ }
+--- a/site/static/js/editor/csvpart.js
++++ b/site/static/js/editor/csvpart.js
+@@ -4,7 +4,7 @@
+ // File takes either back. An import is one undoable change, and its problems are listed by row and column.
+ 
+ import { register } from "./extensions.js";
+-import { exportTable, exportAll, importTable, importAll, TABLES, CsvError } from "../codeplug/csv.js";
++import { exportTable, exportAll, exportDmrPrivacy, importTable, importAll, TABLES, CsvError } from "../codeplug/csv.js";
+ import { zip } from "../flasher/zip.js";
+ import { datedName } from "./files.js";
+ 
+@@ -16,6 +16,10 @@
+ 		const out = [];
+ 		if (TABLE_TABS.includes(api.tab)) {
+ 			out.push([t("editor.csv.save_table", { table: t(`editor.tab.${api.tab}`) }), () => saveTable(api, api.tab)]);
++		}
++		if (api.tab === "channels" && api.model.channels.some((r) => r.mode === "dmr" && !r.kind)) {
++			out.push([t("editor.csv.save_privacy"), () => api.download(`${base(api)}-dmr-privacy.csv`,
++				new TextEncoder().encode("﻿" + exportDmrPrivacy(api.model)))]);
+ 		}
+ 		out.push([t("editor.csv.save_all"), () => saveAll(api)]);
+ 		return out;
+--- a/site/tests/editor.test.mjs
++++ b/site/tests/editor.test.mjs
+@@ -124,6 +124,37 @@
+ 		rows.push(newChannel({ name: "FM" }));
+ 		assert.equal(bulkColumns("channels", m, t, { rows }).some((c) => c.key === "bulkAes"), false);
+ 	}
++});
++
++test("Bulk Edit applies DMR privacy and a key ID without touching the other channel fields", () => {
++	const m = empty();
++	m.keyring = [
++		{ alg: 0x21, id: 7, key: "AB".repeat(5) },
++		{ alg: 0x21, id: 15, key: "invalid" },
++		{ alg: 0x24, id: 7, key: "EF".repeat(16) },
++		{ alg: 0x25, id: 22, key: "CD".repeat(32) },
++	];
++	const rows = [
++		newChannel({ name: "One", mode: "dmr", rxHz: 438000000, dmrAesKid: 22 }),
++		newChannel({ name: "Two", mode: "dmr", rxHz: 439000000, dmrPrivacy: DMR_PRIV.basic, dmrPrivacyKey: 12 }),
++	];
++	const field = bulkColumns("channels", m, t, { rows }).find((c) => c.key === "bulkDmrPrivacy");
++	assert.notEqual(field.currentBulk(rows[0]), field.currentBulk(rows[1]));
++	const options = field.options().map(([value]) => value);
++	assert.ok(!options.includes(`${DMR_PRIV.enhanced}:15`));
++	for (const [kind, id] of [[DMR_PRIV.basic, 255], [DMR_PRIV.enhanced, 7], [DMR_PRIV.aes128, 7],
++		[DMR_PRIV.aes, 22], [DMR_PRIV.enhanced, 0], [DMR_PRIV.off, 0], [DMR_PRIV.default, 0]]) {
++		const value = `${kind}:${id}`;
++		assert.ok(options.includes(value));
++		for (const row of rows) {
++			const { dmrPrivacy, dmrPrivacyKey, dmrAesKid, ...rest } = row;
++			assert.equal(field.set(row, value), undefined);
++			assert.deepEqual(row, { ...rest, dmrPrivacy: kind, dmrPrivacyKey: id });
++			assert.equal(field.currentBulk(row), value);
++		}
++	}
++	assert.ok(!bulkColumns("channels", m, t, { rows: [...rows, newChannel({ mode: "fm" })] })
++		.some((f) => f.key === field.key));
+ });
+ 
+ test("Bulk Edit sets no names or numbers, and has nothing to set on zones and RX lists", () => {
+--- a/site/tests/csv.test.mjs
++++ b/site/tests/csv.test.mjs
+@@ -10,8 +10,9 @@
+ 
+ import { CodeplugImage, CODEPLUG_SPAN } from "../static/js/codeplug/image.js";
+ import { decode, encode, empty, newChannel, newContact } from "../static/js/codeplug/model.js";
+-import { parse, stringify, detect, exportTable, importTable, exportAll, importAll, ORDER } from "../static/js/codeplug/csv.js";
++import { parse, stringify, detect, exportTable, exportDmrPrivacy, importTable, exportAll, importAll, ORDER } from "../static/js/codeplug/csv.js";
+ import { setKind } from "../static/js/codeplug/channelmodes.js";
++import { DMR_PRIV } from "../static/js/codeplug/records.js";
+ 
+ const DIR = process.env.RFOUNDRY_SITE_FIXTURES || "build/site-tests";
+ const sim = () => decode(CodeplugImage.from(new Uint8Array(readFileSync(join(DIR, "codeplug_sim.bin"))).slice(0, CODEPLUG_SPAN)));
+@@ -24,6 +25,46 @@
+ test("parse: semicolon and tab files", () => {
+ 	assert.deepEqual(parse("Name;RX\nA;438,25\n"), [["Name", "RX"], ["A", "438,25"]]);
+ 	assert.deepEqual(parse("Name\tRX\nA\t438.25"), [["Name", "RX"], ["A", "438.25"]]);
++});
++
++test("DMR privacy CSV carries assignments only and updates matching channels in place", () => {
++	const m = empty();
++	m.keyring = [{ alg: 0x21, id: 7, key: "AABBCCDDEE" }];
++	const one = newChannel({ number: 2, name: "Local", mode: "dmr", rxHz: 438000000, colorCode: 5,
++		dmrPrivacy: DMR_PRIV.enhanced, dmrPrivacyKey: 7 });
++	const two = newChannel({ number: 3, name: "Other", mode: "dmr", rxHz: 439000000, dmrPrivacy: DMR_PRIV.basic, dmrPrivacyKey: 3 });
++	const fm = newChannel({ number: 6, name: "Analog", mode: "fm", rxHz: 148000000 });
++	m.channels = [one, two, fm];
++	const filename = "privacy.csv";
++	const saved = exportDmrPrivacy(m);
++	assert.equal(detect(saved), "channelPrivacy");
++	const [headers, ...data] = parse(saved);
++	assert.deepEqual(data, [["2", "Local", "Yes", "ARC4", "7"], ["3", "Other", "Yes", "BP", "3"]]);
++	assert.ok(!saved.includes(m.keyring[0].key));
++	const changes = stringify([headers,
++		["2", "Local", "Yes", "BP", "25"], ["", "Other", "Yes", "ARC4", "0"],
++		["3", "Other", "No", "Off", ""], ["6", "Analog", "Yes", "ARC4", "7"],
++	]);
++	const [{ updated, removed, problems }] = importAll(m, [{ name: filename, text: changes }]).results;
++	assert.equal(updated, 2);
++	assert.equal(removed, 0);
++	assert.deepEqual(problems.map((p) => p.code), ["privacy_duplicate", "unknown_ref"]);
++	assert.deepEqual(m.channels, [one, two, fm]);
++	assert.equal(one.dmrPrivacy, DMR_PRIV.basic);
++	assert.equal(one.dmrPrivacyKey, 25);
++	assert.equal(one.colorCode, 5);
++	assert.equal(one.rxHz, 438000000);
++	assert.equal(two.dmrPrivacy, DMR_PRIV.enhanced);
++	assert.equal(two.dmrPrivacyKey, 0);
++	assert.equal(m.keyring[0].key, "AABBCCDDEE");
++
++	const invalid = stringify([headers,
++		["2", "Local", "Yes", "unknown", "25"], ["2", "Local", "Yes", "BP", ""],
++		["2", "Local", "Yes", "BP", "500"], ["2", "Local", "No", "BP", "25"],
++	]);
++	assert.deepEqual(importTable(m, invalid).problems.map((p) => p.code),
++		["bad_value", "privacy_key_required", "range", "privacy_state"]);
++	assert.equal(one.dmrPrivacyKey, 25);
+ });
+ 
+ test("stringify quotes what needs it and parses back", () => {
+--- a/docs/user/04-programming.md
++++ b/docs/user/04-programming.md
+@@ -86,7 +86,15 @@
+ In a table, double-click a cell or type on it to edit it in place. Click a column heading to sort, and type in the
+ filter to narrow the rows. Check rows and choose **Bulk Edit** to set one field on all of them (not on Zones or RX Lists, whose members are
+ edited in their own dialog). **Undo** and **Redo**
+-cover every change, including an import. Select channels of the same supported DMR, P25 conventional or NXDN mode to assign an AES-256 key from the codeplug’s Keys tab. The selector only shows key IDs loaded for that mode. Choose None to remove AES.
++cover every change, including an import. Select conventional DMR channels and choose **Privacy** to set the
++same Basic Privacy index, Enhanced Privacy (ARC4) key, or AES key on all of them. The menu indicates when the
++existing privacy settings differ. Choose **Off** to remove the assignments or **Radio Default** to use the radio's
++setting. For conventional P25 and NXDN channels, the AES-256 bulk selector shows key IDs loaded for that mode.
++
++In **Channels > Save**, **DMR privacy assignments as CSV** exports just the channel number, name, algorithm,
++enable state and key ID. Open that CSV to update existing channels by number, name or both. Rows missing from
++this file stay in the codeplug. Use `0` in Key ID to clear the key while retaining the algorithm. The file carries
++key references only.
+ 
+ **ARS server** is the DMR ID of the presence server the radio registers with
+ ([ARS](10-messages-and-signaling.md#registration-ars-and-location-lrrp)). **IP gateway** is the DMR ID of the radio
+--- a/site/i18n/en.json
++++ b/site/i18n/en.json
+@@ -1443,6 +1443,10 @@
+  "editor.save.bin": "Codeplug File (.bin)",
+  "editor.save.tftp": "For USB Network (codeplug.bin)",
+  "editor.csv.save_table": "{table} as CSV",
++ "editor.csv.save_privacy": "DMR privacy assignments as CSV",
++ "editor.csv.err.privacy_duplicate": "This channel already has an assignment in this file.",
++ "editor.csv.err.privacy_state": "Encryption Enabled does not match the selected algorithm.",
++ "editor.csv.err.privacy_key_required": "Enter a key ID from 1 to 255, or 0 to clear the key assignment.",
+  "editor.csv.save_all": "All Tables as CSV (.zip)",
+  "editor.csv.undo": "import {name}",
+  "editor.csv.imported": "Imported {name}. {summary}",
+@@ -1544,6 +1548,8 @@
+  "editor.renumber": "Renumber",
+  "editor.bulk_edit": "Bulk Edit",
+  "editor.bulk_edit_n": "Bulk Edit ({n})",
++ "editor.bulk_mixed_privacy": "Mixed privacy settings",
++ "editor.bulk_choose_privacy": "Choose privacy and key",
+  "editor.field": "Field",
+  "editor.value": "Value",
+  "editor.yes": "Yes",
+--- a/site/i18n/es.json
++++ b/site/i18n/es.json
+@@ -1443,6 +1443,10 @@
+  "editor.save.bin": "Archivo de codeplug (.bin)",
+  "editor.save.tftp": "Para red USB (codeplug.bin)",
+  "editor.csv.save_table": "{table} como CSV",
++ "editor.csv.save_privacy": "Asignaciones de privacidad DMR como CSV",
++ "editor.csv.err.privacy_duplicate": "Este canal ya tiene una asignación en este archivo.",
++ "editor.csv.err.privacy_state": "El estado de cifrado no coincide con el algoritmo seleccionado.",
++ "editor.csv.err.privacy_key_required": "Escribe un ID de clave del 1 al 255, o 0 para quitar la asignación de clave.",
+  "editor.csv.save_all": "Todas las tablas como CSV (.zip)",
+  "editor.csv.undo": "importar {name}",
+  "editor.csv.imported": "Se importó {name}. {summary}",
+@@ -1544,6 +1548,8 @@
+  "editor.renumber": "Renumerar",
+  "editor.bulk_edit": "Edición masiva",
+  "editor.bulk_edit_n": "Edición masiva ({n})",
++ "editor.bulk_mixed_privacy": "Ajustes de privacidad distintos",
++ "editor.bulk_choose_privacy": "Elige el tipo de privacidad y la clave",
+  "editor.field": "Campo",
+  "editor.value": "Valor",
+  "editor.yes": "Sí",
+--- a/site/i18n/it.json
++++ b/site/i18n/it.json
+@@ -1443,6 +1443,10 @@
+  "editor.save.bin": "File codeplug (.bin)",
+  "editor.save.tftp": "Per rete USB (codeplug.bin)",
+  "editor.csv.save_table": "{table} come CSV",
++ "editor.csv.save_privacy": "Assegnazioni di privacy DMR come CSV",
++ "editor.csv.err.privacy_duplicate": "Questo canale ha già un’assegnazione nel file.",
++ "editor.csv.err.privacy_state": "Lo stato della cifratura non corrisponde all’algoritmo selezionato.",
++ "editor.csv.err.privacy_key_required": "Inserisci un ID da 1 a 255 oppure 0 per togliere l’assegnazione della chiave.",
+  "editor.csv.save_all": "Tutte le tabelle come CSV (.zip)",
+  "editor.csv.undo": "importazione di {name}",
+  "editor.csv.imported": "Importato {name}. {summary}",
+@@ -1544,6 +1548,8 @@
+  "editor.renumber": "Rinumera",
+  "editor.bulk_edit": "Modifica multipla",
+  "editor.bulk_edit_n": "Modifica multipla ({n})",
++ "editor.bulk_mixed_privacy": "Impostazioni di privacy diverse",
++ "editor.bulk_choose_privacy": "Scegli la modalità di privacy e la chiave",
+  "editor.field": "Campo",
+  "editor.value": "Valore",
+  "editor.yes": "Sì",
+--- a/site/i18n/zh.json
++++ b/site/i18n/zh.json
+@@ -1443,6 +1443,10 @@
+  "editor.save.bin": "电台频率文件（.bin）",
+  "editor.save.tftp": "用于 USB 网络（codeplug.bin）",
+  "editor.csv.save_table": "{table} 存为 CSV",
++ "editor.csv.save_privacy": "将 DMR 隐私设置导出为 CSV",
++ "editor.csv.err.privacy_duplicate": "该文件已包含此信道的隐私设置。",
++ "editor.csv.err.privacy_state": "加密状态与所选算法不符。",
++ "editor.csv.err.privacy_key_required": "请输入 1 至 255 的密钥 ID，或输入 0 清除密钥分配。",
+  "editor.csv.save_all": "所有表格存为 CSV（.zip）",
+  "editor.csv.undo": "导入 {name}",
+  "editor.csv.imported": "已导入 {name}。{summary}",
+@@ -1544,6 +1548,8 @@
+  "editor.renumber": "重新编号",
+  "editor.bulk_edit": "批量编辑",
+  "editor.bulk_edit_n": "批量编辑（{n}）",
++ "editor.bulk_mixed_privacy": "隐私设置不一致",
++ "editor.bulk_choose_privacy": "选择隐私类型和密钥",
+  "editor.field": "字段",
+  "editor.value": "值",
+  "editor.yes": "是",

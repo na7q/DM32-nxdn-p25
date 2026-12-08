@@ -32,6 +32,8 @@ diagnosing a trunking or channel-plan problem.
 
 Both radios must use the same seed and key ID. A scrambled memory with a missing key refuses PTT. The scrambler is for conventional voice. AES-256 and Type-C channels retain their existing settings.
 
+For interoperability checks, Debug Link **view nxdn** reports `nxdn.rx_cipher` and `nxdn.rx_key_id` after decoding the call's signaling. Cipher 1 means 15-bit Scrambler, 2 means DES and 3 means AES. These fields identify the on-air settings without exposing key material.
+
 CSVs carry the rate, key ID and **NXDN Scrambler TX**, while the base **RX Only** column is set for compatibility with older editors. CSVs and shared zones omit the seed. Use a private backup to retain keys.
 
 ### NXDN Type-C reception
@@ -227,6 +229,10 @@ hear a valid signal. Report it with the radio's version, mode and frequency.
 
 Group calls on the channel's talkgroup play, and so do all calls with Hear All Groups. The radio goes to the voice
 channel and comes back to the control channel after the call.
+
+In **RX Only**, Motorola Phase 1 patched calls also follow their assigned voice channel. **Hear All Groups** can
+follow the grant as soon as it is heard. With a selective channel, the control channel must first announce a
+patch that includes the selected talkgroup or a member of the RX group list.
 
 Select **P25 Trunk** in the channel editor or the VFO mode cycle (**\* → 4**). The channel editor includes **WACN** (five hex digits) and **System ID** (three hex digits). Like NAC entry, number keys enter digits and the knob/arrow keys cycle the last digit through A–F. Zero accepts any system for receive.
 

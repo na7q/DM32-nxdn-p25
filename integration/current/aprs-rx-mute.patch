@@ -1,0 +1,285 @@
+diff --git a/core/aprs/aprs.c b/core/aprs/aprs.c
+--- a/core/aprs/aprs.c
++++ b/core/aprs/aprs.c
+@@ -57,6 +57,7 @@
+ 	c->kiss = (f & SETTINGS_APRS_KISS) != 0;
+ 	c->narrow = (f & SETTINGS_APRS_NARROW) != 0;
+ 	c->rx_on = (f & SETTINGS_APRS_RX) != 0;
++	c->rx_mute = (f2 & SETTINGS_APRS2_RX_MUTE) != 0;
+ 	c->igate = (f2 & SETTINGS_APRS2_IGATE) != 0;
+ 	c->igate_tx = (f2 & SETTINGS_APRS2_IGATE_TX) != 0;
+ 	c->messaging = (f2 & SETTINGS_APRS2_MESSAGING) != 0;
+@@ -97,6 +98,7 @@
+ 	s->aprs_flags2 = (uint8_t)((c->igate ? SETTINGS_APRS2_IGATE : 0) | (c->igate_tx ? SETTINGS_APRS2_IGATE_TX : 0) |
+ 				   (c->messaging ? SETTINGS_APRS2_MESSAGING : 0) |
+ 				   (c->dmr_udt ? SETTINGS_APRS2_DMR_UDT : 0) | (c->to_is ? SETTINGS_APRS2_TO_IS : 0) |
++				   (c->rx_mute ? SETTINGS_APRS2_RX_MUTE : 0) |
+ 				   (s->aprs_flags2 & (SETTINGS_APRS2_DMR_GPS | SETTINGS_APRS2_YSF_GPS)));
+ 	s->aprs_region = c->region;
+ 	s->aprs_ssid = c->ssid;
+diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
+--- a/core/aprs/aprs.h
++++ b/core/aprs/aprs.h
+@@ -67,6 +67,7 @@
+ 	bool kiss;		// KISS TNC on the host port
+ 	bool to_is;		// our beacons to APRS-IS through the host helper
+ 	bool rx_on;		// receive on the APRS frequency (boards with a receive path)
++	bool rx_mute;		// silence the speaker on that frequency
+ 	bool igate;		// RF -> APRS-IS
+ 	bool igate_tx;		// APRS-IS -> RF
+ 	uint8_t digi;		// aprs_digi_mode_t
+@@ -264,6 +265,9 @@
+ bool aprs_can_receive(void);
+ // The receive path is running (the receiver must stay awake: no battery saving)
+ bool aprs_rx_listening(void);
++#if CONFIG_APRS_RX
++bool aprs_rx_mutes(uint32_t rx_hz);
++#endif
+ #if CONFIG_APRS_RX
+ // The configured APRS receive frequency, or zero when APRS receive is off (radio task only).
+ uint32_t aprs_rx_freq(void);
+diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
+--- a/core/aprs/aprs_ax25.c
++++ b/core/aprs/aprs_ax25.c
+@@ -1024,6 +1024,12 @@
+ }
+ 
+ #if CONFIG_APRS_RX
++bool aprs_rx_mutes(uint32_t rx_hz)
++{
++	return aprs_s.cfg.rx_mute && aprs_s.cfg.rx_on && rx_hz != 0 &&
++	       rx_hz == aprs_cfg_freq(&aprs_s.cfg) && aprs_can_receive();
++}
++
+ void aprs_rx_stats(aprs_rx_stats_t *out)
+ {
+ 	out->peak = aprs_s.rx_peak;
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -824,6 +824,10 @@
+ 	bool open = !tx && fm && !sm->view.am_unavailable && (sm->view.monitor || sm->view.state == RS_RX || (sm->view.state == RS_TX_DENIED && sm->deny_rx));
+ #if CONFIG_APRS_RX && CONFIG_DUAL_WATCH
+ 	if (open && aprs_dual_packet(sm, sm->led_now) != APRS_RX_PACKET_NONE)
++		open = false;
++#endif
++#if CONFIG_APRS_RX
++	if (open && !sm->view.am && !sm->view.bcast && aprs_rx_mutes(sm->view.ch.rx_hz))
+ 		open = false;
+ #endif
+ 	bool green = open;
+diff --git a/core/settings/settings.h b/core/settings/settings.h
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -495,6 +495,7 @@
+ #define SETTINGS_APRS2_MESSAGING	0x04u	// we take messages ('=' / '@' positions, acks)
+ #define SETTINGS_APRS2_DMR_UDT		0x08u	// digital APRS as an ETSI UDT location (else Motorola LRRP)
+ #define SETTINGS_APRS2_TO_IS		0x10u	// our own beacons to APRS-IS through the host helper
++#define SETTINGS_APRS2_RX_MUTE		0x80u	// silence the speaker on the dedicated APRS frequency
+ #define SETTINGS_APRS2_YSF_GPS		0x40u	// opt-in position in YSF V/D voice calls
+ #define SETTINGS_APRS2_DMR_GPS		0x20u	// our position in DMR voice calls (ETSI GPS Info LC, CONFIG_DMR_GPS)
+ // aprs_misc bit 7: the position service's settings are set (core/position: aprs_lat, aprs_lon, aprs_alt_m,
+diff --git a/core/ui/ui_aprs.c b/core/ui/ui_aprs.c
+--- a/core/ui/ui_aprs.c
++++ b/core/ui/ui_aprs.c
+@@ -47,7 +47,7 @@
+ WEAK bool ui_svc_aprs_station_find(const char *call, aprs_station_t *out) { (void)call; (void)out; return false; }
+ WEAK bool ui_svc_aprs_range(const aprs_station_t *s, uint32_t *m, uint16_t *deg) { (void)s; (void)m; (void)deg; return false; }
+ 
+-enum { AP_SEND, AP_AUTO, AP_FREQ, AP_POWER, AP_PATH, AP_SSID, AP_INTERVAL, AP_SMART, AP_VIA, AP_KISS, AP_HEARD, AP_COUNT };
++enum { AP_SEND, AP_AUTO, AP_FREQ, AP_POWER, AP_PATH, AP_SSID, AP_INTERVAL, AP_SMART, AP_VIA, AP_KISS, AP_HEARD, AP_RX_MUTE, AP_COUNT };
+ 
+ // The rows this build shows, in order: the packet rows (SSID too) only with the AX.25 backend (CONFIG_APRS_AFSK),
+ // "Send via" only when there is a choice (both backends built)
+@@ -59,6 +59,9 @@
+ 	AP_INTERVAL, AP_SMART,
+ #if CONFIG_APRS_AFSK && CONFIG_APRS_DMR
+ 	AP_VIA,
++#endif
++#if CONFIG_APRS_RX
++	AP_RX_MUTE,
+ #endif
+ 	AP_KISS,
+ #if CONFIG_APRS_AFSK
+@@ -172,16 +175,25 @@
+ 		TRN(LABEL_POWER, "Power"), TRN(APRS_LABEL_PATH, "Path"), TRX(APRS_LABEL_SSID, "SSID"),
+ 		TRN(APRS_LABEL_INTERVAL, "Interval"),
+ 		TRN(APRS_LABEL_SMARTBEACONING, "SmartBeaconing"), TRN(APRS_LABEL_SEND_VIA, "Send via"),
+-		TRN(APRS_LABEL_KISS_ON_USB, "KISS on USB"), TRN(APRS_ROW_STATIONS_HEARD, "Stations heard") };
++		TRN(APRS_LABEL_KISS_ON_USB, "KISS on USB"), TRN(APRS_ROW_STATIONS_HEARD, "Stations heard"),
++		TRN(APRS_LABEL_RX_MUTE, "Mute APRS audio") };
+ 	aprs_view_t v;
+ 	aprs_cfg_t c;
+ 	bool built = ui_svc_aprs_view(&v);
+ 	ui_svc_aprs_cfg(&c);
+-	it->num = i < 10u ? (char)('0' + (i + 1u) % 10u) : 0;	// rows after the 10th have no digit
++	uint16_t shortcut = i;
+ 	i = i < N_ROWS ? rows[i] : AP_COUNT;
+ 	if (i >= AP_COUNT) {
+ 		return;
+ 	}
++#if CONFIG_APRS_RX
++	// The mute row is unnumbered. Keep the existing shortcut digits and the last three rows.
++	if (i == AP_RX_MUTE)
++		shortcut = 10;
++	else if (i == AP_KISS || i == AP_HEARD || i == AP_SSID)
++		shortcut--;
++#endif
++	it->num = shortcut < 10u ? (char)('0' + (shortcut + 1u) % 10u) : 0;
+ 	// Without the AX.25 backend the host port is no TNC: it only takes NMEA positions
+ 	str_copy(it->label, sizeof it->label, i == AP_KISS && !CONFIG_APRS_AFSK ?
+ 		TR(APRS_LABEL_NMEA_ON_USB, "NMEA on USB") : tr(names[i]));
+@@ -233,6 +245,7 @@
+ 	case AP_SMART: sb_str(&b, c.smart ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+ 	case AP_VIA: sb_str(&b, tr(via_names[c.via < APRS_VIA_COUNT ? c.via : 0])); break;
+ 	case AP_KISS: sb_str(&b, c.kiss ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
++	case AP_RX_MUTE: sb_str(&b, c.rx_mute ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+ 	case AP_HEARD:
+ 		if (!CONFIG_APRS_RX) {
+ 			it->flags |= UI_ITEM_DIM;
+@@ -300,6 +313,7 @@
+ 	case AP_SMART: c.smart = !c.smart; break;
+ 	case AP_VIA: c.via = (uint8_t)((c.via + 1u) % APRS_VIA_COUNT); break;
+ 	case AP_KISS: c.kiss = !c.kiss; break;
++	case AP_RX_MUTE: c.rx_mute = !c.rx_mute; break;
+ 	case AP_HEARD:
+ #if CONFIG_APRS_RX
+ 		if (hold) {
+diff --git a/tests/host/aprsRadioTest.c b/tests/host/aprsRadioTest.c
+--- a/tests/host/aprsRadioTest.c
++++ b/tests/host/aprsRadioTest.c
+@@ -1519,7 +1519,7 @@
+ 	aprs_cfg_t c, b;
+ 	aprs_get_cfg(&c);
+ 	c.tx_on = c.smart = c.compressed = c.after_ptt = c.boot = c.kiss = c.narrow = c.rx_on = true;
+-	c.igate = c.igate_tx = c.messaging = c.dmr_udt = c.to_is = true;
++	c.igate = c.igate_tx = c.messaging = c.dmr_udt = c.to_is = c.rx_mute = true;
+ 	c.region = APRS_REGION_CUSTOM;
+ 	c.freq_hz = 145825000;
+ 	c.ssid = 9;
+@@ -1542,7 +1542,7 @@
+ 	aprs_get_cfg(&b);
+ 	position_get_cfg(&pb);
+ 	CHECK(b.tx_on && b.smart && b.compressed && b.after_ptt && b.boot && b.kiss && b.narrow && b.rx_on);
+-	CHECK(b.igate && b.igate_tx && b.messaging && b.dmr_udt && b.to_is && pb.dmr_gps);
++	CHECK(b.igate && b.igate_tx && b.messaging && b.dmr_udt && b.to_is && b.rx_mute && pb.dmr_gps);
+ 	CHECK(b.region == APRS_REGION_CUSTOM && b.freq_hz == 145825000 && b.ssid == 9 && b.sym_table == '\\' &&
+ 	      b.sym_code == 'k' && b.path == APRS_PATH_WIDE2_2 && pb.ambiguity == 3 && pb.pref == POSITION_FIXED);
+ 	CHECK(pb.fix_lat == -337000000 && pb.fix_lon == 1512000000 && pb.fix_alt_m == -12 && b.interval_s == 900 &&
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -14117,6 +14117,17 @@
+ 	req(RREQ_CW_TOOL, CW_CANCEL);
+ 	run(100);
+ 	CHECK(!sm.cw_capture && fm_capture && aprs_rx_listening());
++	req(RREQ_MONITOR, 1);
++	CHECK(hw.audio);
++	cfg.rx_mute = true;
++	aprs_set_cfg(&cfg, now);
++	run(100);
++	CHECK(!hw.audio && fm_capture && aprs_rx_listening());
++	cfg.rx_mute = false;
++	aprs_set_cfg(&cfg, now);
++	run(100);
++	CHECK(hw.audio && fm_capture && aprs_rx_listening());
++	req(RREQ_MONITOR, 0);
+ 	cfg.rx_on = false;
+ 	aprs_set_cfg(&cfg, now);
+ 	run(100);
+diff --git a/docs/user/13-aprs.md b/docs/user/13-aprs.md
+--- a/docs/user/13-aprs.md
++++ b/docs/user/13-aprs.md
+@@ -40,6 +40,7 @@
+ | SmartBeaconing | More often when you move fast, at once after a turn, rarely when you stand still |
+ | Send via | AFSK (on FM), DMR, or both |
+ | KISS on USB | The radio works as a KISS TNC for APRS programs on the computer |
++| Mute APRS audio | Silences the speaker on the configured APRS frequency while APRS reception is enabled. The decoder, messages, beacons and digipeater continue to operate. Other frequencies retain their audio. |
+ | Stations heard | Stations the radio heard (radios that can receive APRS), newest first. A station that sent its position shows how far away and which way it was from yours, when the radio has a position too; the age on that row is then the age of that position. Other rows show when the station was last heard. Objects and items a station sends don't count as its position, and a position more than a day old is dropped. Select one and choose Message to fill its callsign |
+ | SSID | The number after your callsign (`N0ABC-9`): 0 to 15, 7 by default. **OK** steps up, holding **OK** steps down; 0 sends the callsign alone. See SSID below. Dimmed on radios that can't send APRS over the air |
+ 
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -993,6 +993,11 @@
+ msgstr "Estaciones oídas"
+ 
+ #: core/ui/ui_aprs.c
++msgctxt "APRS_LABEL_RX_MUTE"
++msgid "Mute APRS audio"
++msgstr "Silenciar audio APRS"
++
++#: core/ui/ui_aprs.c
+ msgctxt "APRS_LABEL_NMEA_ON_USB"
+ msgid "NMEA on USB"
+ msgstr "NMEA por USB"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -993,6 +993,11 @@
+ msgstr "Stations reçues"
+ 
+ #: core/ui/ui_aprs.c
++msgctxt "APRS_LABEL_RX_MUTE"
++msgid "Mute APRS audio"
++msgstr "Couper le son APRS"
++
++#: core/ui/ui_aprs.c
+ msgctxt "APRS_LABEL_NMEA_ON_USB"
+ msgid "NMEA on USB"
+ msgstr "NMEA sur USB"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -993,6 +993,11 @@
+ msgstr "Stazioni sentite"
+ 
+ #: core/ui/ui_aprs.c
++msgctxt "APRS_LABEL_RX_MUTE"
++msgid "Mute APRS audio"
++msgstr "Silenzia audio APRS"
++
++#: core/ui/ui_aprs.c
+ msgctxt "APRS_LABEL_NMEA_ON_USB"
+ msgid "NMEA on USB"
+ msgstr "NMEA su USB"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -995,6 +995,11 @@
+ msgstr "收到的台站"
+ 
+ #: core/ui/ui_aprs.c
++msgctxt "APRS_LABEL_RX_MUTE"
++msgid "Mute APRS audio"
++msgstr "静音 APRS 音频"
++
++#: core/ui/ui_aprs.c
+ msgctxt "APRS_LABEL_NMEA_ON_USB"
+ msgid "NMEA on USB"
+ msgstr "USB NMEA"
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1276,6 +1276,10 @@
+ 	{ "G GPS grid page", "ok 6 2", "4", "shows=FN42li", 1, false },
+ 	{ "G GPS pages wrap", "ok 6 2", "up down", "shows=Status", 2, false },
+ 	{ "A KISS on USB", "ok 6 " SIM_TOOLS_APRS, "up up up ok", "aprs_kiss=1", 4, false },
++#if CONFIG_APRS_RX
++	{ "A mute APRS audio", "ok 6 " SIM_TOOLS_APRS " up up up up", "ok",
++	  "focus=Mute_APRS_audio aprs_mute=1", 1, false },
++#endif
+ 	// SSID: the last row (set once); OK steps up and wraps, a long OK steps back
+ 	{ "A SSID shows the default", "ok 6 " SIM_TOOLS_APRS, "up", "focus=SSID shows=7 aprs_ssid=7", 1, false },
+ 	{ "A SSID: the next one", "ok 6 " SIM_TOOLS_APRS " up", "ok ok", "aprs_ssid=9 shows=9", 2, false },
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -3581,6 +3581,7 @@
+ 	else if (strcmp(key, "pos_lon") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_FIXED_LON));
+ 	else if (strcmp(key, "pos_dmrgps") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_DMR_CALLS));
+ 	else if (strcmp(key, "aprs_kiss") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.kiss);
++	else if (strcmp(key, "aprs_mute") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.rx_mute);
+ #if CONFIG_DMR_ROAMING
+ 	else if (strcmp(key, "roam") == 0) snprintf(got, sizeof got, "%u", view.roam.state);	// RROAM_STATE_*
+ 	else if (strcmp(key, "roamzone") == 0) snprintf(got, sizeof got, "%u", view.roam.zone_on);

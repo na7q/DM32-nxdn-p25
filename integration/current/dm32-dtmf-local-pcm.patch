@@ -1,0 +1,95 @@
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -15,6 +15,9 @@
+ #include "modem/hrc7000/hrc7000.h"
+ #include "fm_rx_audio.h"
+ #include "hrc_afsk.h"
++#if CONFIG_DTMF && CONFIG_APRS_AFSK
++#include "aprs/afsk.h"
++#endif
+ #include "radio/ref_trim.h"
+ #include "radio/pa_keyup.h"
+ 
+@@ -153,6 +156,44 @@
+ static void ring_play(void);
+ static void amp(uint8_t who, bool on);
+ static void tx_tone_side(bool on);
++
++#if CONFIG_DTMF && CONFIG_APRS_AFSK
++// Test modem speaker PCM separately from the prompt FIFO, which feeds FM transmit.
++static afsk_tone_pair_t dtmf_speaker_pair;
++static int16_t dtmf_speaker_block[C7_PCM_SAMPLES];
++
++static void dtmf_speaker_refill(void)
++{
++	afsk_tone_pair_fill(&dtmf_speaker_pair, 1200, 1200, dtmf_speaker_block, C7_PCM_SAMPLES);
++	volatile int16_t *pcm = (volatile int16_t *)C7_PCM_SPK_ADDR;
++	for (size_t i = 0; i < C7_PCM_SAMPLES; i++)
++		pcm[i] = dtmf_speaker_block[i];
++	hrc7000_wr(&modem, C7_INTERP_CLEAR, C7_INT_PCM_RD);
++}
++
++static void dtmf_speaker_start(uint16_t low, uint16_t high)
++{
++	uint32_t irq = hrc_irq_save();
++	hrc_irq_register(IRQ_PCM_RD, dtmf_speaker_refill);
++	afsk_tone_pair_init(&dtmf_speaker_pair, low, high);
++	dtmf_speaker_refill();
++	speaker_source();
++	hrc7000_audio_bits(&modem, C7_AUDIO_PCM_SPK, 0);
++	hrc_irq_enable(IRQ_PCM_RD, true);
++	amp(AMP_SIDE, true);
++	hrc_irq_restore(irq);
++}
++
++static void dtmf_speaker_stop(void)
++{
++	uint32_t irq = hrc_irq_save();
++	amp(AMP_SIDE, false);
++	hrc_irq_enable(IRQ_PCM_RD, false);
++	hrc7000_audio_bits(&modem, 0, C7_AUDIO_PCM_SPK);
++	hrc7000_wr(&modem, C7_INTERP_CLEAR, C7_INT_PCM_RD);
++	hrc_irq_restore(irq);
++}
++#endif
+ 
+ // ---- FD6818 bus ----
+ 
+@@ -673,6 +714,9 @@
+ 		hrc7000_fm_idle(&modem);
+ #if CONFIG_DTMF
+ 		if (dtmf_mic_muted) {
++#if CONFIG_APRS_AFSK
++			dtmf_speaker_stop();
++#endif
+ 			dtmf_mic_muted = false;
+ 			fm_signal_mic_route();
+ 		}
+@@ -790,6 +790,11 @@
+ // The sidetone: the codec plays the modem's tone, the speaker listens to the codec (speaker_source: not receiving)
+ static void tx_tone_side(bool on)
+ {
++#if CONFIG_DTMF && CONFIG_APRS_AFSK
++	// The DTMF speaker buffer is already playing this digit.
++	if (dtmf_mic_muted)
++		return;
++#endif
+ 	if (on && (!transmitting || mode != RADIO_MODE_FM)) {
+ 		return;
+ 	}
+@@ -772,7 +816,15 @@
+ 		dtmf_mic_muted = true;
+ 		fm_signal_mic_route();
+ 	}
++#if CONFIG_APRS_AFSK
++	if (digit == 0 && dtmf_mic_muted)
++		dtmf_speaker_stop();
++#endif
+ 	hrc7000_tx_pair(&modem, low, high, hrc7000_dtmf_dev(tx_hz, tx_wide));
++#if CONFIG_APRS_AFSK
++	if (digit != 0)
++		dtmf_speaker_start(low, high);
++#endif
+ 	if (digit == 0 && dtmf_mic_muted) {
+ 		dtmf_mic_muted = false;
+ 		fm_signal_mic_route();

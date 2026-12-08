@@ -1,0 +1,104 @@
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 460bd8b..b3a9831 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -8768,6 +8783,7 @@ static void restore_vfo(radio_sm_t *sm, const settings_t *st, uint8_t idx)
+ 		v.mode == RADIO_MODE_NXDN && nxdn_ok() ? RADIO_MODE_NXDN :
+ 		v.mode == RADIO_MODE_YSF && ysf_ok() ? RADIO_MODE_YSF :
+ 		v.mode == RADIO_MODE_M17 && m17_ok() ? RADIO_MODE_M17 :
++		v.mode == RADIO_MODE_AUTO && CONFIG_MONITOR_SCAN ? RADIO_MODE_AUTO :
+ 		v.mode == RADIO_MODE_DSTAR && dstar_ok() ? RADIO_MODE_DSTAR : VFO_MODE_DEFAULT;
+ 	if (sm->vfo_ch.mode != v.mode) {
+ 		sm->view.vfo_drop = (uint8_t)(v.mode + 1u);	// the debug link's vfo_drop: why the VFO came back changed
+@@ -11314,12 +11525,15 @@ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ 			}
+ 			break;
+ 		}
++#endif
++#if CONFIG_MONITOR_SCAN
++		sm->auto_suspended = false;
+ #endif
+ 		// Not on a channel of a kind: its mode is the kind's (channel-modes.md 6)
+ 		if (busy || sm->view.ch.kind != CODEPLUG_KIND_NONE ||
+ 				(req->arg != RADIO_MODE_FM && req->arg != RADIO_MODE_DMR && req->arg != RADIO_MODE_P25 &&
+ 				 req->arg != RADIO_MODE_NXDN && req->arg != RADIO_MODE_YSF && req->arg != RADIO_MODE_M17 &&
+-				 req->arg != RADIO_MODE_DSTAR) ||
++				 req->arg != RADIO_MODE_DSTAR && !(CONFIG_MONITOR_SCAN && req->arg == RADIO_MODE_AUTO)) ||
+ 				(req->arg == sm->view.ch.mode && req->arg2 == VFO_VARIANT_DEFAULT) ||
+ 				(req->arg == RADIO_MODE_FM && !(sm->view.vfo ? CONFIG_VFO_FM : CONFIG_FM)) ||
+ 				(req->arg == RADIO_MODE_DMR && (radio_listen_band(sm->view.ch.rx_hz) ||
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index 207bfed..ae757a7 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -1998,6 +1998,9 @@ static void quick_activate(int tile)
+ #endif
+ #if CONFIG_DSTAR
+ 			{ RADIO_MODE_DSTAR, 0, UI_FEAT_DSTAR },
++#endif
++#if CONFIG_MONITOR_SCAN
++			{ RADIO_MODE_AUTO, 0, 0 },
+ #endif
+ 		};
+ 		uint32_t features = ui_svc_features();
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index 864af5f..836e4a4 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -3338,7 +3338,7 @@ static void ced_air_read(uint16_t number, const channel_t *ch)
+ #if CONFIG_CHANNEL_EDIT
+ // The modes the Mode row steps through, in this order: FM, AM, DMR, P25, NXDN at 4800 and at 9600 bit/s,
+ // YSF, M17 and D-STAR
+-enum { CM_FM, CM_AM, CM_DMR, CM_P25, CM_NXDN_4800, CM_NXDN_9600, CM_YSF, CM_M17, CM_DSTAR,
++enum { CM_FM, CM_AM, CM_DMR, CM_P25, CM_NXDN_4800, CM_NXDN_9600, CM_YSF, CM_M17, CM_DSTAR, CM_AUTO,
+        CM_COUNT,
+        CM_OTHER = 0xFF };
+ 
+@@ -3406,6 +3407,8 @@ static uint8_t ced_cm_now(const channel_t *c)
+ 		return CM_M17;
+ 	if (ced_is_dstar(c))
+ 		return CM_DSTAR;
++	if (c->kind == CODEPLUG_KIND_AUTO)
++		return CM_AUTO;
+ 	if (c->kind == CODEPLUG_KIND_AM)
+ 		return CM_AM;
+ 	if (c->kind != CODEPLUG_KIND_NONE)
+diff --git a/core/ui/ui_svc_radio.c b/core/ui/ui_svc_radio.c
+index 45135a7..16bd6f5 100644
+--- a/core/ui/ui_svc_radio.c
++++ b/core/ui/ui_svc_radio.c
+@@ -355,7 +355,8 @@ bool ui_svc_mode(uint8_t mode)
+ {
+ 	if (mode != RADIO_MODE_FM && mode != RADIO_MODE_DMR && !(mode == RADIO_MODE_P25 && CONFIG_P25) &&
+ 	    !(mode == RADIO_MODE_NXDN && CONFIG_NXDN) && !(mode == RADIO_MODE_YSF && CONFIG_YSF) &&
+-	    !(mode == RADIO_MODE_M17 && CONFIG_M17) && !(mode == RADIO_MODE_DSTAR && CONFIG_DSTAR)) {
++	    !(mode == RADIO_MODE_M17 && CONFIG_M17) && !(mode == RADIO_MODE_DSTAR && CONFIG_DSTAR) &&
++	    !(mode == RADIO_MODE_AUTO && CONFIG_MONITOR_SCAN)) {
+ 		return false;
+ 	}
+ 	radio_req_mode(mode);
+diff --git a/docs/spec/channel-modes.md b/docs/spec/channel-modes.md
+index 8e4a1fb..3ee4d02 100644
+--- a/docs/spec/channel-modes.md
++++ b/docs/spec/channel-modes.md
+@@ -157,6 +157,7 @@ Ids are only appended and never reused. A kind and a system type that belong tog
+ | 7 | M17 stream mode voice | M17 | `CONFIG_M17` and a board whose air interface carries M17 (`radio_m17_fits`) | [m17.md](m17.md) 5 |
+ | 8 | NXDN conventional voice scrambler | NXDN-S | `CONFIG_NXDN_SCRAMBLER` and a board whose air interface carries NXDN | [nxdn-codeplug.md](nxdn-codeplug.md) |
+ | 9 | D-STAR DV | D-STAR | `CONFIG_DSTAR` and a board whose air interface and audio support DV | Optional 24-byte block with URCALL, RPT1 and RPT2, eight space-padded ASCII bytes each. The radio name is the source. An empty block gives CQCQCQ and direct routing. Blank repeater fields select direct routing. |
++| 11 | Automatic digital reception | AUTO | `CONFIG_MONITOR_SCAN` and a receiver with an RX-only interlock | No parameter block. The frequency comes from the base record, which is always receive-only. |
+ 
+ | System type | Name | Short | Built when | Spec |
+ |---|---|---|---|---|
+diff --git a/hal/hal_radio.h b/hal/hal_radio.h
+index 7a547cc..2353af8 100644
+--- a/hal/hal_radio.h
++++ b/hal/hal_radio.h
+@@ -12,7 +12,7 @@
+ // board in RADIO_MODE_DMR, its modem chip's digital mode, docs/spec/p25.md 7, docs/spec/nxdn.md 6, docs/spec/ysf.md 8):
+ // set_mode never gets them
+ typedef enum { RADIO_MODE_FM, RADIO_MODE_DMR, RADIO_MODE_P25, RADIO_MODE_NXDN, RADIO_MODE_YSF, RADIO_MODE_M17,
+-	RADIO_MODE_DSTAR } radio_mode_t;
++	RADIO_MODE_DSTAR, RADIO_MODE_AUTO } radio_mode_t;
+ typedef enum { RADIO_BW_12K5, RADIO_BW_25K } radio_bw_t;
+ 
+ typedef enum { TONE_NONE, TONE_CTCSS, TONE_DCS, TONE_DCS_INV } tone_type_t;

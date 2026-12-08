@@ -1,0 +1,42 @@
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -125,6 +125,7 @@
+ static volatile uint16_t tx_drive;	// DAC B value for the transmission
+ static pa_keyup_t ku;			// the transmission's DMR key-up, set before the RF task is armed
+ static uint16_t last_rssi_raw, last_noise_raw;
++static radio_status_t last_rx_status = { .rssi_dbm = -160, .noise = UINT8_MAX };
+ static bool pcm_on;		// a beep or DMR voice plays through the codec
+ static bool rx_audio;		// the squelch is open (the radio's audio hook)
+ static bool asleep;		// the receiver is powered down between listen windows (rx_sleep)
+@@ -789,6 +790,12 @@
+ 
+ static void status(radio_status_t *st)
+ {
++	// The RSSI and noise registers describe reception. Keep periodic RF bus reads out of the keyed interval.
++	// The FD6818 still returns to RX between DMR bursts, where normal sampling resumes.
++	if (fd.state == FD6818_STATE_TX) {
++		*st = last_rx_status;
++		return;
++	}
+ 	uint16_t r67 = fd6818_read(&fd, FD_REG_RSSI);
+ 	uint16_t r65 = fd6818_read(&fd, FD_REG_NOISE);
+ 	last_rssi_raw = fd6818_rssi_raw(r67);
+@@ -800,6 +807,7 @@
+ #endif
+ 	st->carrier = false;
+ 	st->tone_ok = mode != RADIO_MODE_FM || fd6818_rx_tone_ok(&fd, fd_tone(rx_tone.type));
++	last_rx_status = *st;
+ }
+ 
+ // The speaker hears one of two sources (PTB15, checked on the radio): 1 = the FD6818's audio output directly (FM
+--- a/docs/spec/hardware-dm32.md
++++ b/docs/spec/hardware-dm32.md
+@@ -681,6 +681,8 @@
+ | Read sampling | MCU reads data while clock is high |
+ 
+ Registers 0x65 / 0x67 are not read by the radio's own firmware (unverified: its S-meter may be fake).
++The receive status poll uses the previous sample while the FD6818 is in TX. It reads the registers again as soon
++as the chip returns to RX, including the receive intervals between DMR bursts.
+ 
+ The debug link's CHIP_REG ([debuglink.md 3.24](debuglink.md#324-chip_reg)) reaches the FD6818 as chip 0, page 0,
+ registers 0x00-0x7F: `rfoundry_debug.py reg 0 0x67` reads the RSSI word.

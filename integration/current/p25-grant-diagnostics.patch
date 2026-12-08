@@ -1,0 +1,189 @@
+diff --git a/core/p25/p25_follow.c b/core/p25/p25_follow.c
+--- a/core/p25/p25_follow.c
++++ b/core/p25/p25_follow.c
+@@ -249,6 +249,12 @@
+ 	f->view.refused_tg = tg;
+ }
+ 
++static void reject_grant(p25_follow_t *f, uint8_t reason)
++{
++	f->view.grant_reject_seq++;
++	f->view.grant_reject = reason;
++}
++
+ // One grant (a group's or a unit to unit call's) on channel ch: followed if wanted and playable. True if followed
+ static bool consider(p25_follow_t *f, uint8_t op, bool unit, uint16_t ch, uint16_t tg, uint32_t dst, uint32_t src,
+ 		     bool has_svc, uint8_t svc, uint32_t now)
+@@ -259,13 +265,17 @@
+ 	uint32_t hz;
+ 
+ 	if (unit) {
+-		if ((c->flags & P25_FOLLOW_NO_UNIT) || !c->unit_id || (dst != c->unit_id && src != c->unit_id))
++		if ((c->flags & P25_FOLLOW_NO_UNIT) || !c->unit_id || (dst != c->unit_id && src != c->unit_id)) {
++			reject_grant(f, P25_GRANT_REJECT_UNIT);
+ 			return false;
++		}
+ 	} else if (!group_wanted(f, tg, now)) {
++		reject_grant(f, P25_GRANT_REJECT_GROUP);
+ 		return false;
+ 	} else if (src && src == c->unit_id) {
+ 		// A group call that names us as its talker is not one to listen to: the site repeating the grant of a call
+ 		// we don't hold (its answer to our request is acc_grant's), or another unit with our identity
++		reject_grant(f, P25_GRANT_REJECT_SELF);
+ 		return false;
+ 	}
+ 	// A clear full grant supersedes encryption advertised by an earlier grant. It cannot override
+@@ -277,6 +287,7 @@
+ 		} else if (encrypted || (f->left_reason == LEAVE_TERM && (update || (src && src == c->unit_id)))) {
+ 			if (encrypted)
+ 				f->t_left = now;
++			reject_grant(f, P25_GRANT_REJECT_RECENT);
+ 			return false;
+ 		}
+ 	}
+@@ -285,11 +296,14 @@
+ 	for (unsigned n = 0; n < sizeof f->failed_voice / sizeof f->failed_voice[0]; n++) {
+ 		if ((f->failed_voice_valid & (1u << n)) && f->failed_voice[n].ch == ch &&
+ 		    (unit || update || f->failed_voice[n].tg == tg) &&
+-		    !elapsed(now, f->failed_voice[n].at, VOICE_RETRY_MS))
++		    !elapsed(now, f->failed_voice[n].at, VOICE_RETRY_MS)) {
++			reject_grant(f, P25_GRANT_REJECT_RETRY);
+ 			return false;
++		}
+ 	}
+ 	if (has_svc && (svc & P25_SVC_PROTECTED) && (c->flags & P25_FOLLOW_SKIP_ENC)) {
+ 		count(&f->view.enc_skip);
++		reject_grant(f, P25_GRANT_REJECT_ENCRYPTED);
+ 		refuse(f, P25_REFUSE_ENC, tg);
+ 		f->left_ch = ch;
+ 		f->left_tg = tg;
+@@ -302,12 +316,14 @@
+ 		hz = f->hooks->rx_override(ch, f->ctx);
+ 	if (!hz) {
+ 		count(&f->view.no_iden);
++		reject_grant(f, P25_GRANT_REJECT_NO_IDEN);
+ 		f->view.refused_channel = ch;
+ 		refuse(f, P25_REFUSE_NO_IDEN, tg);
+ 		return false;
+ 	}
+ 	if (i->flags & IDEN_TDMA) {
+ 		count(&f->view.tdma);
++		reject_grant(f, P25_GRANT_REJECT_TDMA);
+ 		refuse(f, P25_REFUSE_TDMA, tg);
+ 		return false;
+ 	}
+@@ -746,8 +762,12 @@
+ 
+ 		count(&f->view.grants);
+ 		// While we ask for a channel, nothing else is followed
+-		if (acc_grant(f, m.opcode, g, now) || f->view.req == P25_REQ_WAIT || f->view.req == P25_REQ_QUEUED)
++		if (acc_grant(f, m.opcode, g, now))
+ 			break;
++		if (f->view.req == P25_REQ_WAIT || f->view.req == P25_REQ_QUEUED) {
++			reject_grant(f, P25_GRANT_REJECT_TX_PENDING);
++			break;
++		}
+ 		if (!consider(f, m.opcode, g->unit, g->ch, g->tg, g->dst, g->src, g->has_svc, g->svc, now) && g->ch2 &&
+ 		    m.opcode == P25_OP_GRP_V_UPDT)
+ 			consider(f, m.opcode, false, g->ch2, g->tg2, 0, 0, false, 0, now);
+diff --git a/core/p25/p25_follow.h b/core/p25/p25_follow.h
+--- a/core/p25/p25_follow.h
++++ b/core/p25/p25_follow.h
+@@ -135,6 +135,12 @@
+ 	P25_REQ_TIMEOUT,	// no answer, or queued too long
+ 	P25_REQ_NO_CHAN,	// granted on a channel we can't use (unknown identifier, TDMA, no transmit frequency)
+ };
++// Reason for the most recent rejected receive assignment (view.grant_reject).
++enum {
++	P25_GRANT_REJECT_NONE, P25_GRANT_REJECT_GROUP, P25_GRANT_REJECT_UNIT, P25_GRANT_REJECT_SELF,
++	P25_GRANT_REJECT_RECENT, P25_GRANT_REJECT_RETRY, P25_GRANT_REJECT_TX_PENDING,
++	P25_GRANT_REJECT_ENCRYPTED, P25_GRANT_REJECT_NO_IDEN, P25_GRANT_REJECT_TDMA,
++};
+ // p25_follow_can_talk
+ enum { P25_TALK_OK, P25_TALK_OFF, P25_TALK_NO_CC, P25_TALK_NOT_REG };
+ 
+@@ -142,6 +148,7 @@
+ 	uint8_t state;		// P25_FOLLOW_*
+ 	uint8_t cc;		// the control channel tried or held: index into cfg.cc, then the learned ones; 0xFF none
+ 	bool fallback : 1, unit_call : 1, enc : 1;		// the fallback was reported for this loss
++	uint8_t grant_reject : 4;	// P25_GRANT_REJECT_* of the last rejected assignment
+ 	uint8_t refused;	// P25_REFUSE_* of the last grant not followed
+ 	uint16_t refused_tg;
+ 	uint16_t nac;		// of the control channel held
+@@ -167,6 +174,7 @@
+ 	uint16_t aff_tg;	// the talk group affiliated, 0 none
+ 	uint32_t talk_hz;	// our voice channel's transmit frequency
+ 	uint8_t reg_tx, reg_ok, aff_tx, aff_ok, req_tx, req_grant, denials, queued, timeouts, send_fail, inb_busy;
++	uint8_t grant_reject_seq;	// increments for every rejected receive assignment
+ } p25_follow_view_t;
+ 
+ typedef struct {
+diff --git a/core/debuglink/debuglink_view_p25.c b/core/debuglink/debuglink_view_p25.c
+--- a/core/debuglink/debuglink_view_p25.c
++++ b/core/debuglink/debuglink_view_p25.c
+@@ -100,6 +100,7 @@
+ 		(unsigned)f->blocks, (unsigned)f->crc_fail, f->mfr, f->mbt, f->mbt_op, f->pdu_other);
+ 	dl_text(t, "p25t.grants=%u\np25t.follows=%u\np25t.enc_skip=%u\np25t.tdma=%u\np25t.no_iden=%u\n", f->grants,
+ 		f->follows, f->enc_skip, f->tdma, f->no_iden);
++	dl_text(t, "p25t.grant_reject=%u\np25t.grant_reject_seq=%u\n", f->grant_reject, f->grant_reject_seq);
+ 	dl_text(t, "p25t.wrong_sys=%u\np25t.hunts=%u\np25t.cc_lost=%u\np25t.voice_lost=%u\np25t.wrong_call=%u\n",
+ 		f->wrong_sys, f->hunts, f->cc_lost, f->voice_lost, f->wrong_call);
+ 	dl_text(t, "p25t.retunes=%u\np25t.untuned=%u\np25t.skips=%u\n", (unsigned)tv.retunes, (unsigned)tv.untuned,
+diff --git a/docs/spec/p25-trunking.md b/docs/spec/p25-trunking.md
+--- a/docs/spec/p25-trunking.md
++++ b/docs/spec/p25-trunking.md
+@@ -298,6 +298,19 @@
+ registered, "TG 201" when PTT can ask, "Wait" or "Queued" while a request waits, "Denied" or "Reg. denied" after a
+ refusal. The debug link's `p25_trunk` section has the follower's
+ view and the retune counters ([debuglink.md](debuglink.md) 3.7).
++
++`p25t.grants` counts recognized grant and grant-update messages. A message can carry two
++assignments. `p25t.follows` counts receive entries into a traffic channel. `p25t.skips`
++counts unit or call callbacks dropped while the follower is unavailable or busy in the
++radio task. This counter has no one-to-one relation to grants. A CRC failure is counted
++in `p25t.crc_fail` before the block is classified as a grant.
++
++`p25t.grant_reject` identifies the latest rejected receive assignment. The code is 0
++until the first rejection, 1 for a talkgroup filter, 2 for a unit address filter, 3
++for a self-originated group call, 4 for recent call suppression, 5 for voice retry
++cooldown, 6 while waiting for a transmit grant, 7 for encryption, 8 for a missing
++channel mapping, and 9 for TDMA voice. `p25t.grant_reject_seq` advances on each
++rejection (wrapping after 255), so successive snapshots reveal intervening events.
+ 
+ Not used yet: the fallback channel, an RX group list (`groups`), the system's `roam_dbm`.
+ 
+diff --git a/tests/host/p25TrunkTest.c b/tests/host/p25TrunkTest.c
+--- a/tests/host/p25TrunkTest.c
++++ b/tests/host/p25TrunkTest.c
+@@ -524,7 +524,9 @@
+ 		mk_grant(b, P25_OP_GRP_V_GRANT, 0, i & 1 ? 0x100A : 0x100B, i & 1 ? 100 : 200, 999);
+ 		p25_follow_tsbk(&f, b, NAC, now_ms += 300);
+ 	}
+-	CHECK(view(&f).state == P25_FOLLOW_CONTROL && view(&f).follows == 2, "both failed channels cool down");
++	CHECK(view(&f).state == P25_FOLLOW_CONTROL && view(&f).follows == 2 && view(&f).grant_reject == P25_GRANT_REJECT_RETRY &&
++	      view(&f).grant_reject_seq == 9,
++	      "both failed channels cool down and each suppression is counted");
+ 	static p25_follow_t reassigned;
+ 	reassigned = f;
+ 	uint8_t new_grant[P25_TSBK_BYTES];
+@@ -602,7 +604,9 @@
+ 	// A group not ours: nothing
+ 	mk_grant(b, P25_OP_GRP_V_GRANT, 0, 0x100A, 300, 5555);
+ 	p25_follow_tsbk(&f, b, NAC, now_ms);
+-	CHECK(view(&f).state == P25_FOLLOW_CONTROL && ntunes == n && view(&f).grants == 2, "another group: not followed");
++	CHECK(view(&f).state == P25_FOLLOW_CONTROL && ntunes == n && view(&f).grants == 2 &&
++	      view(&f).grant_reject == P25_GRANT_REJECT_GROUP && view(&f).grant_reject_seq == 2,
++	      "another group: counted, not followed");
+ 	// Ours: to the voice channel, iden 1 channel 10
+ 	mk_grant(b, P25_OP_GRP_V_GRANT, P25_SVC_EMERGENCY, 0x100A, 100, 5555);
+ 	p25_follow_tsbk(&f, b, NAC, now_ms);
+@@ -623,7 +627,8 @@
+ 	// The call's updates go on a moment: not joined again; a new grant after that is
+ 	mk_grant(b, P25_OP_GRP_V_UPDT, 0, 0x100A, 100, 0);
+ 	p25_follow_tsbk(&f, b, NAC, now_ms);
+-	CHECK(view(&f).state == P25_FOLLOW_CONTROL && ntunes == n + 2, "trailing update skipped");
++	CHECK(view(&f).state == P25_FOLLOW_CONTROL && ntunes == n + 2 && view(&f).grant_reject == P25_GRANT_REJECT_RECENT && view(&f).grant_reject_seq == 3,
++	      "trailing update skipped and counted");
+ 	run_ms(&f, P25_FOLLOW_REJOIN_MS);
+ 	p25_follow_tsbk(&f, b, NAC, now_ms);
+ 	CHECK(view(&f).state == P25_FOLLOW_VOICE && ntunes == n + 3, "a later update is followed");

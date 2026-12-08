@@ -1,0 +1,192 @@
+diff --git a/core/ui/ui_dual.c b/core/ui/ui_dual.c
+--- a/core/ui/ui_dual.c
++++ b/core/ui/ui_dual.c
+@@ -923,12 +923,16 @@
+ }
+ 
+ // "Joe Smith TG 91", with "Joe Smith" as the shorter alternate (font.h): the caller's name gives way last
+-static void caller_text(char *out, size_t len, uint8_t mode, uint32_t src, const char *name, uint32_t dst, bool group,
++static void caller_text(char *out, size_t len, uint8_t mode, bool am, uint32_t src, const char *name, uint32_t dst, bool group,
+ 			const char *dst_name)
+ {
+ 	sbuf_t b;
+ 	sb_init(&b, out, len);
+ 	bool dmr = mode == RADIO_MODE_DMR;
++	if (am) {
++		sb_str(&b, TR(DUAL_VALUE_AM_SIGNAL, "AM signal"));
++		return;
++	}
+ 	if (!dmr && mode != RADIO_MODE_FM) {
+ 		// P25/NXDN also have a resolved destination. Keep the live caller first if space is limited.
+ 		if (dst_name[0] && dst != 0 && !ui_name_is_id(dst_name, dst, !group)) {
+@@ -1306,7 +1310,8 @@
+ 				}
+ 			}
+ #endif
+-			caller_text(caller_buf, sizeof caller_buf, mode, src, name, dst, group, dst_name);
++			bool am = mode == RADIO_MODE_FM && (i == rx_tuned ? v->am : p->am);
++			caller_text(caller_buf, sizeof caller_buf, mode, am, src, name, dst, group, dst_name);
+ #if CONFIG_DSTAR
+ 			if (i == rx_tuned && mode == RADIO_MODE_DSTAR && v->dstar.message[0]) {
+ 				sbuf_t b;
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -843,8 +843,10 @@
+ 	// mode is the selected channel's (the tuned one alternates) and the word is DUAL
+ 	const char *mw = mode != NULL ? mode : mode_word(v);
+ #if CONFIG_DUAL_WATCH
+-	if (s->dual.on && !v->aprs_tx)
+-		mw = ui_mode_name(s->dual.pane[s->dual.sel].mode);
++	if (s->dual.on && !v->aprs_tx) {
++		const ui_dual_pane_t *pane = &s->dual.pane[s->dual.sel];
++		mw = pane->am ? "AM" : ui_mode_name(pane->mode);
++	}
+ #endif
+ 	if (v->aprs_tx)
+ 		mw = "FM";
+diff --git a/core/ui/ui_svc_radio.c b/core/ui/ui_svc_radio.c
+--- a/core/ui/ui_svc_radio.c
++++ b/core/ui/ui_svc_radio.c
+@@ -210,9 +210,7 @@
+ 				return false;
+ 			radio_ysf_settings(&s);
+ 		}
+-		s.rx_dgid = (uint8_t)code;
+-		if (code != 0)
+-			s.tx_dgid = (uint8_t)code;
++		s.rx_dgid = s.tx_dgid = (uint8_t)code;
+ 		radio_req_ysf_quick(&s, RADIO_YSF_QUICK_DGID);
+ 		return true;
+ 	}
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -4508,8 +4508,7 @@
+ }
+ 
+ #if CONFIG_P25 || CONFIG_NXDN || CONFIG_YSF
+-// The NAC, RAN or DG-ID into the block, both ways; the NAC that takes every NAC (F7E) and RAN 0 or DG-ID 0 for
+-// receiving only. False: not one a radio uses (a toast says so)
++// The NAC, RAN or DG-ID into the block, both ways; the NAC that takes every NAC (F7E) and RAN 0 for receiving only. False: not one a radio uses (a toast says so)
+ static bool ced_commit_code(void)
+ {
+ 	uint16_t v = (uint16_t)ced_val;
+@@ -4541,9 +4540,7 @@
+ #endif
+ #if CONFIG_YSF
+ 	if (ced_is_ysf(&ced_ch)) {
+-		ced_air.ysf.rx_dgid = (uint8_t)v;
+-		if (v != 0)
+-			ced_air.ysf.tx_dgid = (uint8_t)v;
++		ced_air.ysf.rx_dgid = ced_air.ysf.tx_dgid = (uint8_t)v;
+ 		return true;
+ 	}
+ #endif
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -1388,6 +1388,11 @@
+ msgstr "{No hay otro canal para escuchar|No hay otro canal}"
+ 
+ #: core/ui/ui_dual.c
++msgctxt "DUAL_VALUE_AM_SIGNAL"
++msgid "AM signal"
++msgstr "Señal AM"
++
++#: core/ui/ui_dual.c
+ msgctxt "DUAL_VALUE_DMR_CALL"
+ msgid "DMR call"
+ msgstr "Llamada DMR"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -1388,6 +1388,11 @@
+ msgstr "{Aucun autre canal|Aucun autre canal}"
+ 
+ #: core/ui/ui_dual.c
++msgctxt "DUAL_VALUE_AM_SIGNAL"
++msgid "AM signal"
++msgstr "Signal AM"
++
++#: core/ui/ui_dual.c
+ msgctxt "DUAL_VALUE_DMR_CALL"
+ msgid "DMR call"
+ msgstr "Appel DMR"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -1388,6 +1388,11 @@
+ msgstr "{Nessun altro canale da ascoltare|Nessun altro canale}"
+ 
+ #: core/ui/ui_dual.c
++msgctxt "DUAL_VALUE_AM_SIGNAL"
++msgid "AM signal"
++msgstr "Segnale AM"
++
++#: core/ui/ui_dual.c
+ msgctxt "DUAL_VALUE_DMR_CALL"
+ msgid "DMR call"
+ msgstr "Chiamata DMR"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -1390,6 +1390,11 @@
+ msgstr "{无其他信道可守候|无其他信道}"
+ 
+ #: core/ui/ui_dual.c
++msgctxt "DUAL_VALUE_AM_SIGNAL"
++msgid "AM signal"
++msgstr "AM 信号"
++
++#: core/ui/ui_dual.c
+ msgctxt "DUAL_VALUE_DMR_CALL"
+ msgid "DMR call"
+ msgstr "DMR 通话"
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -91,7 +91,8 @@
+ 	{ "YSF caller on Home", "dlmode:ysf ysfrx:K1ABC", "", "screen=home shows=K1ABC", 0, false },
+ 	{ "YSF call ended", "dlmode:ysf ysfrx:K1ABC", "ysfrxend", "screen=home", 0, false },
+ 	{ "YSF Quick: two-digit DG-ID 99", "dlmode:ysf", "quick 2 9 9 ok", "screen=quick shows=DG-ID aircode=99 temporary=1", 5, false },
+-	{ "YSF Quick: DG-ID 00", "dlmode:ysf", "quick 2 0 0 ok", "screen=quick shows=00 aircode=0 temporary=1", 5, false },
++	{ "YSF Quick: reset DG-ID 99 to 00", "dlmode:ysf quick 2 9 9 ok", "2 0 0 ok",
++	  "screen=quick shows=00 hides=00/99 aircode=0 temporary=1", 4, false },
+ 	{ "YSF WIRES-X: enter a five-digit room ID", "vfokey quick 4 4 back wait:4000", "quick 9 down ok 0 0 0 1 4 ok",
+ 	  "screen=wiresx shows=00014 shows=Waiting_for_node", 10, false },
+ 	{ "YSF Quick: destination", "dlmode:ysf", "quick 8 back back back back back back ok",
+@@ -1084,6 +1085,9 @@
+ 	  "toast=VFO:_AM_RX shows=AM_RX mode=fm vfo=1", 4, false },
+ 	{ "S VFO manual AM cycles back to FM", "amvfo vfokey quick 4 4 4", "4",
+ 	  "toast=VFO:_FM mode=fm vfo=1", 1, false },
++	{ "Dual watch: label AM on the selected pane, live and after RX",
++	  "amvfo vfokey quick 4 4 4 back quick 7 tune:a",
++	  "fmrx expect:livecaller=AM_signal fmrxend", "dual=1 calls=1 histcaller=AM_signal", 0, false },
+ 	// Dual watch: manual AM is the selected VFO's, also while the receiver is on the other channel (#166)
+ 	{ "S VFO manual AM shown over a dual watch hop", "amvfo vfokey quick 4 4 4 back quick 7 expect:avfo=1 tune:b", "quick",
+ 	  "dual=1 sel=A vfo=0 shows=AM_RX", 1, false },
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -12777,7 +12777,7 @@
+ 	CHECK(!ui_svc_air_code(100));
+ 	CHECK(ui_svc_air_code(0));
+ 	run(50);
+-	CHECK(radio_ysf_in_force(&s) && s.rx_dgid == 0 && s.tx_dgid == 42);
++	CHECK(radio_ysf_in_force(&s) && s.rx_dgid == 0 && s.tx_dgid == 0);
+ 	// A destination for now: what PTT calls; an empty one is ALL
+ 	CHECK(ui_svc_ysf_destination("XE1XYZ"));
+ 	run(50);
+diff --git a/docs/user/07-channels-zones-vfo.md b/docs/user/07-channels-zones-vfo.md
+--- a/docs/user/07-channels-zones-vfo.md
++++ b/docs/user/07-channels-zones-vfo.md
+@@ -434,7 +434,7 @@
+ 
+ - Home and the channel editor show **YSF**. Select the **Data type** for the desired voice or data format. Match **Low deviation** to the hotspot. Leave it **Off** for MMDVMHost <code>LowDeviation=0</code>, or turn it **On** for <code>LowDeviation=1</code> and save the channel. Older memories default to Off. Changing from DN to VW preserves this setting.
+ - Saving the channel as FM or DMR removes its YSF settings: the radio asks first ("Save as FM?").
+-- **DG-ID** (0-127), **Data type** (V/D-1, Data FR, DN, VW) and **Destination** (up to 10 characters) are in the channel's settings. DG-ID 0 receives every DG-ID. The call signs the radio sends (source, downlink, uplink) are set only from a computer for now (`rfoundry_debug.py radio ysf`).
++- **DG-ID** (0-127), **Data type** (V/D-1, Data FR, DN, VW) and **Destination** (up to 10 characters) are in the channel's settings. DG-ID 0 receives every DG-ID. Setting 00 in Quick settings or in the radio's channel editor also sets the transmitted DG-ID to 00. The call signs the radio sends (source, downlink, uplink) are set only from a computer for now (`rfoundry_debug.py radio ysf`).
+ - Scan stops on YSF channels and holds on a call you would hear there, at a deviation the radio can receive. Dual watch takes one as A or B.
+ 
+ ### Leaving the VFO
