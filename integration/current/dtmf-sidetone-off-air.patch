@@ -1,0 +1,194 @@
+diff --git a/boards/dm32/board.c b/boards/dm32/board.c
+index b5f307f..adfcc04 100644
+--- a/boards/dm32/board.c
++++ b/boards/dm32/board.c
+@@ -97,8 +97,10 @@ static uint8_t dmr_replay[AMBE_REPLAY_BYTES] __attribute__((section(".dmr_replay
+ 
+ const board_t board = {
+ 	.name = "DM-32UV",
++	// CAP_DTMF_SIDE_ON_AIR: a digit takes the microphone off the analog FM path, and then what the codec plays goes on
++	// air too (radio_dm32.c, tx_tone_side; hardware-dm32.md 9)
+ 	.caps = CAP_KEYPAD | CAP_ENCODER | (CONFIG_GPS ? CAP_GPS : 0) | (CONFIG_DMR ? CAP_DMR | CAP_BEEP_NOT_ON_AIR : 0) |
+-		(CONFIG_AM_RX ? CAP_AM_RX : 0) | (CONFIG_BCAST_FM ? CAP_BCAST_FM : 0),
++		(CONFIG_AM_RX ? CAP_AM_RX : 0) | (CONFIG_BCAST_FM ? CAP_BCAST_FM : 0) | CAP_DTMF_SIDE_ON_AIR,
+ 	.bands = bands,
+ 	.band_count = sizeof(bands) / sizeof(bands[0]),
+ 	.manual_fm_tx_band = &bands[BENCH_TX_BAND],
+diff --git a/boards/dm32/radio_dm32.c b/boards/dm32/radio_dm32.c
+index 7bc1f64..18796a3 100644
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -745,7 +745,10 @@ static bool tx_tone(uint16_t hz)
+ 	return true;
+ }
+ 
+-// The sidetone: the codec plays the modem's tone, the speaker listens to the codec (speaker_source: not receiving)
++// The sidetone: the codec plays the modem's tone, the speaker listens to the codec (speaker_source: not receiving).
++// Not with a DTMF digit (CAP_DTMF_SIDE_ON_AIR): tx_dtmf takes the microphone off the analog FM path, and then what the
++// codec plays goes on air too, as the AFSK tones do (afsk_board). Digits sent with the sidetone were reported at about
++// 4.75 kHz deviation instead of the tone generator's 1.5 kHz at most, and stopped decoding (#311, #326)
+ static void tx_tone_side(bool on)
+ {
+ 	if (on && (!transmitting || mode != RADIO_MODE_FM)) {
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index b2a5d65..37cc814 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -6722,7 +6722,8 @@ static void dtmf_start(radio_sm_t *sm, char digit, bool held, uint32_t now_ms)
+ 	if (!board.radio->tx_dtmf(digit)) {
+ 		return;
+ 	}
+-	if (!sm->view.ch.no_beep && board.radio->tx_tone_side != NULL) {
++	// The speaker copy, unless the board's sidetone would go on air with the digit and over-deviate it
++	if (!sm->view.ch.no_beep && board.radio->tx_tone_side != NULL && (board.caps & CAP_DTMF_SIDE_ON_AIR) == 0) {
+ 		board.radio->tx_tone_side(true);
+ 	}
+ 	sm->view.dtmf = digit;
+@@ -6742,7 +6743,7 @@ static void dtmf_start(radio_sm_t *sm, char digit, bool held, uint32_t now_ms)
+ // Stop the speaker copy before restoring the microphone.
+ static void dtmf_end(radio_sm_t *sm, uint32_t now_ms)
+ {
+-	if (board.radio->tx_tone_side != NULL) {
++	if (board.radio->tx_tone_side != NULL && (board.caps & CAP_DTMF_SIDE_ON_AIR) == 0) {
+ 		board.radio->tx_tone_side(false);
+ 	}
+ 	board.radio->tx_dtmf(0);
+diff --git a/docs/spec/hardware-dm32.md b/docs/spec/hardware-dm32.md
+index 4b85e75..323a78c 100644
+--- a/docs/spec/hardware-dm32.md
++++ b/docs/spec/hardware-dm32.md
+@@ -1230,6 +1230,15 @@ speaker plays FM through the HR_C7000 instead of straight from the FD6818. A fla
+ 320-400 Hz 1-10 dB under the tones: 50-80 % decode with one demodulator path, 12 of 12 with both. Both paths take about
+ 6 % of the CPU at 8 kHz.
+ 
++A DTMF digit routes the microphone the same way (`tx_dtmf`). With the HR_C7000's sidetone (AUDIO_CONTROL b3) on during
++each digit, a user measured digits at about 4.75 kHz deviation instead of the tone generator's 1.5 kHz at most
++(`modem-hrc7000.md` 8.3), and an EchoLink node stopped decoding them
++([#311](https://github.com/donttellmeimcute/DM32-nxdn-p25/issues/311),
++[#326](https://github.com/donttellmeimcute/DM32-nxdn-p25/issues/326)). Taken to be the codec's output reaching the
++modulator with GPIO 0x2E = 0, as the AFSK tones do (inferred, not measured on the bench). The board sets
++`CAP_DTMF_SIDE_ON_AIR`, so digits go out without the sidetone, as before it was added. The FM start tone keeps its
++sidetone, with 0x2E = 1; its deviation with the sidetone on is unmeasured.
++
+ ### 9.2 PCM paths for USB and serial audio
+ 
+ For the USB audio design ([usb-audio.md](usb-audio.md) 2). Not measured.
+diff --git a/docs/spec/radio-features.md b/docs/spec/radio-features.md
+index 36a7951..707620e 100644
+--- a/docs/spec/radio-features.md
++++ b/docs/spec/radio-features.md
+@@ -455,8 +455,10 @@ turn-off tail (3.3a) start, so a digit never sounds over either; PTT is up durin
+ | PTT released, time-out, any end of TX | the tone stops with the transmitter | no tone outlives the transmission |
+ 
+ The microphone is muted while a tone sounds and comes back between digits. Boards with `tx_tone_side` also play
+-the digit on the speaker unless the channel suppresses beeps. The speaker copy ends with each digit. The TX screen's
+-second line shows "DTMF" and the last digits sent in this transmission instead of the time left.
++the digit on the speaker unless the channel suppresses beeps. The speaker copy ends with each digit. A board with
++`CAP_DTMF_SIDE_ON_AIR` gets no speaker copy: there the sidetone reaches the transmitter while a digit sounds, and the
++digit goes out overdeviated, too loud to decode. Its FM start tone keeps the sidetone. The TX screen's second line
++shows "DTMF" and the last digits sent in this transmission instead of the time left.
+ 
+ **View** (debug link `features` section): `dtmf_ready` and, only while they are not at rest (the view is near the reply's size cap), `dtmf` (the digit
+ sounding), `dtmf_sent` (digits sent since start-up) and `dtmf_digits` (the last 8 of this transmission). The RADIO op `DTMF` (`docs/spec/debuglink.md`
+diff --git a/docs/user/08-fm.md b/docs/user/08-fm.md
+index d8872a4..83b8122 100644
+--- a/docs/user/08-fm.md
++++ b/docs/user/08-fm.md
+@@ -110,8 +110,7 @@ warning beep sounds 10 s before the timeout.
+ Hold **PTT** on an FM channel and press **0** to **9**, **\*** or **#**: the radio sends that key's touch tone for as
+ long as you hold the key, and at least 0.1 s for a quick tap. The microphone is muted while a tone plays. Keys pressed
+ quickly one after another each send their own tone with a short pause between them. The second line of the transmit
+-screen shows "DTMF" and the last digits sent. Radios with a tone sidetone, including the DM-32UV, also play each
+-digit on the speaker when beeps are enabled for the channel.
++screen shows "DTMF" and the last digits sent.
+ 
+ - A radio with extra keypad keys can send A to D ([Radio reference](23-radios.md)).
+ - Locked keys send nothing.
+diff --git a/docs/user/23-radios.md b/docs/user/23-radios.md
+index afef2d8..87dada2 100644
+--- a/docs/user/23-radios.md
++++ b/docs/user/23-radios.md
+@@ -476,6 +476,8 @@ A 240 x 320 color screen. RadioFoundry uses its full resolution, with smooth (an
+ - No beeps while transmitting: the radio's beep path would put them on the air. A beep still playing when the
+   transmission ends is heard from then on. The DMR talk permit tone (the chirp) is played just before the
+   radio transmits, while the screen shows ADMITTED ([DMR](09-dmr.md#the-talk-permit-tone)).
++- [Touch tones](08-fm.md#touch-tones-dtmf) aren't heard on the speaker while they're sent: the speaker copy went on
++  the air with each tone and made it too loud to decode. The FM start tone is still heard.
+ - The signal strength in dBm is uncalibrated: strong signals read high.
+ - No vibration alerts: RadioFoundry doesn't drive a vibration motor on it, and **Settings > Sound > Vibrate** isn't in the
+   image.
+diff --git a/hal/board.h b/hal/board.h
+index a6909de..7a88df1 100644
+--- a/hal/board.h
++++ b/hal/board.h
+@@ -52,6 +52,10 @@ enum {
+ 	// talk permit then plays before the first burst: DMR voice keys after a short hold in which the radio still
+ 	// receives and the tone sounds (dmr_call_config_t.permit_hold_ms)
+ 	CAP_BEEP_NOT_ON_AIR = 1u << 8,
++	// The board's tone sidetone (hal_radio_t.tx_tone_side) can't sound with a DTMF digit: it would reach the
++	// transmitter on top of the digit's own tones. The core sends DTMF digits without the speaker copy
++	// (radio-features.md 3.7). The FM start tone keeps its sidetone
++	CAP_DTMF_SIDE_ON_AIR = 1u << 9,
+ };
+ 
+ // One band's power level names, where a board's levels give different powers per band (board_t.power_bands)
+diff --git a/hal/hal_radio.h b/hal/hal_radio.h
+index 0052594..e047cce 100644
+--- a/hal/hal_radio.h
++++ b/hal/hal_radio.h
+@@ -60,8 +60,8 @@ typedef struct {
+ 	// core keys with tx_tone(hz) / tx_tone(0), which lets the microphone through in the gaps
+ 	bool (*tx_tone_key)(bool down);
+ 	// Optional, with tx_tone or tx_dtmf: the tone being sent is also heard on the speaker (the modem's sidetone).
+-	// The core switches it with the on-air FM start tone or a DTMF digit. A board without it plays the start
+-	// tone's speaker copy with the beep engine
++	// The core switches it with the on-air FM start tone or a DTMF digit; not with a digit on a board with
++	// CAP_DTMF_SIDE_ON_AIR. A board without it plays the start tone's speaker copy with the beep engine
+ 	void (*tx_tone_side)(bool on);
+ 	// Optional (CONFIG_DTMF): during FM TX, send the DTMF pair of digit ('0'-'9', '*', '#', 'A'-'D'; hal_dtmf.h)
+ 	// instead of the microphone until called again; 0 = the microphone again. A new digit replaces the one sounding.
+diff --git a/tests/host/radioFeaturesTest.c b/tests/host/radioFeaturesTest.c
+index 24ac3ae..ee7f245 100644
+--- a/tests/host/radioFeaturesTest.c
++++ b/tests/host/radioFeaturesTest.c
+@@ -5176,6 +5176,40 @@ static void test_dtmf(void)
+ 	run(300);
+ 	chans[1].no_beep = false;
+ 
++	// A board whose sidetone would go on air with the digit (CAP_DTMF_SIDE_ON_AIR): the digits alone, so on air at the
++	// tone generator's level (#311, #326); the start tone keeps its sidetone
++	uint32_t caps = board.caps;
++	board.caps |= CAP_DTMF_SIDE_ON_AIR;
++	start();
++	req(RREQ_PTT, 1);
++	run(50);
++	CHECK(sm.view.state == RS_TX && sm.view.dtmf_ready);
++	const char *digits = "51#";
++	for (int i = 0; digits[i] != 0; i++) {
++		dtmf(digits[i], true);
++		CHECK(hw.dtmf == digits[i] && !hw.side);
++		run(RADIO_DTMF_MIN_MS + 100);
++		CHECK(hw.dtmf == digits[i] && !hw.side);
++		dtmf(digits[i], false);
++		run(RADIO_DTMF_GAP_MS + RADIO_POLL_MS);
++		CHECK(hw.dtmf == 0 && !hw.side);
++	}
++	CHECK(hw.dtmf_n == 3 && sm.view.dtmf_sent == 3 && strcmp(sm.view.dtmf_digits, "51#") == 0);
++	CHECK(hw.side_calls == 0);	// the digits leave the sidetone alone: the modem's registers as before it existed
++	req(RREQ_PTT, 0);
++	run(300);
++	signaling(set_sig_begin_both_chirp);
++	hw.side = false;
++	req(RREQ_PTT, 1);
++	run(50);
++	CHECK(sm.view.state == RS_TX && hw.side && hw.tone_calls > 0);
++	run(630);
++	CHECK(!hw.side && sm.view.state == RS_TX);
++	req(RREQ_PTT, 0);
++	run(300);
++	board.caps = caps;
++	start();
++
+ 	// A board without tx_dtmf: never ready
+ 	board.radio = &fake_radio_no_dtmf;
+ 	req(RREQ_ZONE_POS, 0);

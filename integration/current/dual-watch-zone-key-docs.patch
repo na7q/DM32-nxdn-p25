@@ -1,0 +1,27 @@
+diff --git a/docs/user/17-settings.md b/docs/user/17-settings.md
+index bb491e3..933de4d 100644
+--- a/docs/user/17-settings.md
++++ b/docs/user/17-settings.md
+@@ -175,7 +175,8 @@ For a repeater that always needs the tone, turn on **Tone burst** in the channel
+ The list has a row pair for each key the menus don't need; [the radio's list](23-radios.md#key-roles) says which. On a
+ radio whose arrows are printed P1 and P2, they have rows too: what you set works on Home, and in the menus they stay
+ arrows. They can't take Monitor or Tone burst, which need the key held, or Emergency, which needs a 1.5 s hold. Left at
+-Default they show what they do on Home (Prev zone, Next zone). The key settings are also in the codeplug, so a codeplug
++Default they show what they do on Home (Prev zone, Next zone), and in [dual watch](12-scan.md) they select A and B. Set
++to Prev zone and Next zone they change the zone of the selected channel there too. The key settings are also in the codeplug, so a codeplug
+ written to the radio can set them, and a change here is written to the codeplug.
+ 
+ ### Key lock (key 9)
+diff --git a/docs/ux/dual-watch.md b/docs/ux/dual-watch.md
+index 0c808b6..8e43801 100644
+--- a/docs/ux/dual-watch.md
++++ b/docs/ux/dual-watch.md
+@@ -132,7 +132,7 @@ Every screen in every class is in the gallery (`docs/ux/screens/*/home_dual*.png
+ |---|---|
+ | **PTT** | Transmits on the selected channel; dual watch goes on after |
+ | **Up / Down**, the knob | The selected channel moves through its zone (skipping the other one); on the VFO, a step. Nowhere to go: "Only one channel in this zone", or "No other channel here: A has it" |
+-| **Left / Right** (DM-1801 Pro, DM-32UV) | Selects A / B (a press; hold is the radio's user function) |
++| **Left / Right** (DM-1801 Pro, DM-32UV) | Selects A / B (a press; hold is the radio's user function). Only while the key is left at Default: a P1 / P2 set to Next / Prev zone in Settings › Keys keeps that job in dual watch (next row) and does not select A / B, which stays on the A/B key |
+ | **A/B** key | Selects the other channel |
+ | Zone keys (Next / Previous zone, the DM-1701's P1 / P2; Up / Down set to Zone in Settings › Keys) | The selected channel goes to the next / previous zone, on its first channel that isn't the other one ("A zone: Simplex"). A zone with no such channel is passed over. From the VFO: the zone the radio was last on. The knob still steps the channel |
+ | Home zone key | The selected channel goes to the first zone, the same way |

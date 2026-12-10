@@ -1,0 +1,295 @@
+diff --git a/core/nxdn/nxdn_engine.c b/core/nxdn/nxdn_engine.c
+index b616741..cafe724 100644
+--- a/core/nxdn/nxdn_engine.c
++++ b/core/nxdn/nxdn_engine.c
+@@ -69,12 +69,19 @@ static void rx_fields(nxdn_engine_t *e, const nxdn_call_t *c, bool start)
+ 	} else
+ 		e->rx.scramble_key = 0;
+ #endif
+-	bool play = wanted(e, c) && readable;
++	bool addressed = wanted(e, c);
++	bool play = addressed && readable;
+ 
+ 	view_begin(e);
+ 	e->view.rx = *c;
+ 	e->view.rx_active = true;
+ 	e->view.rx_played = play;
++#if CONFIG_AIR_AES
++	// A late entry can receive VCALL_IV before VCALL, or VCALL before a usable IV.
++	e->view.rx_crypto_pending = !play && e->rx.aes_key != NULL &&
++		((!c->have_vcall && c->iv) ||
++		 (addressed && c->vcall.cipher == NXDN_CIPHER_AES && c->vcall.key_id == e->rx.aes_kid));
++#endif
+ 	if (start)
+ 		e->view.rx_calls++;
+ 	view_end(e);
+@@ -127,6 +134,7 @@ static void on_end(void *ctx)
+ 	view_begin(e);
+ 	e->view.rx_active = false;
+ 	e->view.rx_played = false;
++	e->view.rx_crypto_pending = false;
+ 	view_end(e);
+ 	if (e->played && e->hooks.rx_end)
+ 		e->hooks.rx_end(e->ctx);
+diff --git a/core/nxdn/nxdn_engine.h b/core/nxdn/nxdn_engine.h
+index 9e8dfaf..deec92c 100644
+--- a/core/nxdn/nxdn_engine.h
++++ b/core/nxdn/nxdn_engine.h
+@@ -65,6 +65,7 @@ typedef struct {
+ typedef struct {
+ 	bool rx_active;		// a call is being received (whether or not it is played)
+ 	bool rx_played;
++	bool rx_crypto_pending;	// a potentially playable encrypted call awaits metadata
+ 	nxdn_call_t rx;		// its fields; kept after it ends (the last call heard)
+ 	uint8_t tx;		// air_tx_state_t
+ 	uint32_t rx_calls, tx_calls;
+diff --git a/core/p25/p25_engine.c b/core/p25/p25_engine.c
+index add472c..ab8cb35 100644
+--- a/core/p25/p25_engine.c
++++ b/core/p25/p25_engine.c
+@@ -34,7 +34,8 @@ static bool wanted(const p25_engine_t *e, const p25_call_t *c)
+ 
+ static void rx_fields(p25_engine_t *e, const p25_call_t *c, bool start)
+ {
+-	bool play = wanted(e, c) && (c->algid == P25_ALGID_CLEAR || c->decrypt);
++	bool addressed = wanted(e, c);
++	bool play = addressed && (c->algid == P25_ALGID_CLEAR || c->decrypt);
+ 
+ #if CONFIG_P25_TRUNK
+ 	if (e->hooks.rx_call)
+@@ -44,6 +45,12 @@ static void rx_fields(p25_engine_t *e, const p25_call_t *c, bool start)
+ 	e->view.rx = *c;
+ 	e->view.rx_active = true;
+ 	e->view.rx_played = play;
++#if CONFIG_AIR_AES
++	// An encrypted LDU1 can arrive before the algorithm and key ID, or LDU2 before the destination.
++	e->view.rx_crypto_pending = !play && c->algid != P25_ALGID_CLEAR && e->rx.enc_key != NULL &&
++		(!c->have_alg || (c->algid == e->rx.enc_alg && c->kid == e->rx.enc_kid)) &&
++		(addressed || (c->late && !c->have_lc));
++#endif
+ 	if (start)
+ 		e->view.rx_calls++;
+ 	view_end(e);
+@@ -95,6 +102,7 @@ static void on_end(void *ctx)
+ 	view_begin(e);
+ 	e->view.rx_active = false;
+ 	e->view.rx_played = false;
++	e->view.rx_crypto_pending = false;
+ 	view_end(e);
+ 	if (e->played && e->hooks.rx_end)
+ 		e->hooks.rx_end(e->ctx);
+diff --git a/core/p25/p25_engine.h b/core/p25/p25_engine.h
+index 159c930..d78b8e2 100644
+--- a/core/p25/p25_engine.h
++++ b/core/p25/p25_engine.h
+@@ -58,6 +58,7 @@ bool enc_tx;		// refuse PTT if this channel requires encryption and cannot encry
+ typedef struct {
+ 	bool rx_active;		// a call is being received (whether or not it is played)
+ 	bool rx_played;
++	bool rx_crypto_pending;	// a potentially playable encrypted call awaits metadata
+ 	p25_call_t rx;		// its fields; kept after it ends (the last call heard)
+ 	uint8_t tx;		// air_tx_state_t
+ 	uint32_t rx_calls, tx_calls;
+diff --git a/core/radio/radio_nxdn.c b/core/radio/radio_nxdn.c
+index 9cc0424..3f2538d 100644
+--- a/core/radio/radio_nxdn.c
++++ b/core/radio/radio_nxdn.c
+@@ -778,6 +778,7 @@ bool radio_nxdn_poll(radio_nxdn_view_t *v)
+ 
+ 	if (eng == NULL) {
+ 		n = *v;		// the last call heard stays
++		n.rx_crypto_pending = false;
+ 		n.flags = 0;
+ 		n.tx = AIR_TX_IDLE;
+ 	} else {
+@@ -793,6 +794,7 @@ bool radio_nxdn_poll(radio_nxdn_view_t *v)
+ 		n.flags = RADIO_NXDN_ON;
+ 		if (ev.rx_active) {
+ 			n.flags |= RADIO_NXDN_RX;
++			n.rx_crypto_pending = ev.rx_crypto_pending;
+ 			if (ev.rx_played)
+ 				n.flags |= RADIO_NXDN_PLAYED;
+ 		}
+diff --git a/core/radio/radio_nxdn.h b/core/radio/radio_nxdn.h
+index 0a04123..6319c36 100644
+--- a/core/radio/radio_nxdn.h
++++ b/core/radio/radio_nxdn.h
+@@ -57,6 +57,7 @@ typedef struct {
+ 	bool have_vcall;	// the received call's voice fields are known
+ 	uint8_t rx_cipher, rx_key_id;	// received VCALL's algorithm and key ID, never the encryption key
+ 	bool emergency;		// the call heard has the emergency bit
++	bool rx_crypto_pending;	// encrypted reception can still pass squelch once its metadata arrives
+ 	uint16_t fit;		// what the board's provider gives this rate (AIR_FIT_*), 0: nothing
+ 	uint16_t src;		// the caller's unit ID, 0 not known yet
+ 	uint16_t dst;		// the group or unit called
+diff --git a/core/radio/radio_p25.c b/core/radio/radio_p25.c
+index f3dfe4a..6814042 100644
+--- a/core/radio/radio_p25.c
++++ b/core/radio/radio_p25.c
+@@ -903,6 +903,7 @@ bool radio_p25_poll(radio_p25_view_t *v)
+ 
+ 	if (mem == NULL) {
+ 		n = *v;		// the last call heard stays
++		n.rx_crypto_pending = false;
+ 		n.flags = 0;
+ 		n.tx = AIR_TX_IDLE;
+ 		n.trunk = RADIO_P25_TRUNK_OFF;
+@@ -928,6 +929,7 @@ bool radio_p25_poll(radio_p25_view_t *v)
+ 	n.flags = RADIO_P25_ON;
+ 	if (ev.rx_active) {
+ 		n.flags |= RADIO_P25_RX;
++		n.rx_crypto_pending = ev.rx_crypto_pending;
+ 		if (ev.rx_played)
+ 			n.flags |= RADIO_P25_PLAYED;
+ 	}
+diff --git a/core/radio/radio_p25.h b/core/radio/radio_p25.h
+index 97aea75..36f68fa 100644
+--- a/core/radio/radio_p25.h
++++ b/core/radio/radio_p25.h
+@@ -74,6 +74,7 @@ typedef struct {
+ 	uint32_t control_hz, voice_hz;
+ #endif
+ 	uint16_t tx_nac;	// the NAC configured for transmission
++	bool rx_crypto_pending;	// encrypted reception can still pass squelch once its metadata arrives
+ 	uint32_t src;		// the caller's unit ID, 0 not known yet
+ 	uint32_t dst;		// the talk group or the unit called
+ 	uint32_t talk;		// what PTT calls (the settings' tx_dst): a talk group, or a unit with RADIO_P25_TALK_UNIT
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 921d7c2..4c9a99f 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -5808,8 +5808,8 @@ static void scan_service(radio_sm_t *sm, const radio_status_t *st, uint32_t now_
+ #if CONFIG_AIR
+ 	if (air) {
+ 		// P25, NXDN, YSF: a carrier by either reading, as on DMR. Sync: a call of the channel's NAC, RAN or DG-ID whose
+-		// squelch isn't decided yet (a late entry before its talk group or group is read). Active: a call that
+-		// plays. A call decided against (another talk group, encrypted) holds nothing
++		// squelch isn't decided yet (missing destination or encryption sync). Active: a call that plays.
++		// A call rejected by the destination filter or with no matching key holds nothing.
+ 		uint8_t h = air_heard(sm);
+ 		scan_level(sc, now_ms, st->rssi_dbm);
+ 		active = h == AIR_HEARD_PLAYED;
+@@ -7413,8 +7413,7 @@ static bool air_rx(const radio_sm_t *sm)
+ 
+ #if CONFIG_SCAN
+ // What a scan stop hears of the engine's call (AIR_HEARD_*): a call of the channel's NAC, RAN or DG-ID is pending
+-// while its squelch waits for a field, a late entry's talk group (P25) or a call's VCALL (NXDN); played; or decided
+-// against
++// while its squelch waits for the destination or encryption sync; played; or decided against
+ static uint8_t air_heard(const radio_sm_t *sm)
+ {
+ 	bool rx = false, played = false, pending = false;
+@@ -7446,7 +7445,7 @@ static uint8_t air_heard(const radio_sm_t *sm)
+ 		const radio_nxdn_view_t *v = &sm->view.nxdn;
+ 		rx = (v->flags & RADIO_NXDN_RX) != 0;
+ 		played = (v->flags & RADIO_NXDN_PLAYED) != 0;
+-		pending = (v->flags & RADIO_NXDN_ENC) == 0 && v->src == 0;	// no VCALL yet: nothing decided
++		pending = v->rx_crypto_pending || ((v->flags & RADIO_NXDN_ENC) == 0 && v->src == 0);
+ 	} else
+ #endif
+ 	{
+@@ -7455,7 +7454,8 @@ static uint8_t air_heard(const radio_sm_t *sm)
+ 		rx = (v->flags & RADIO_P25_RX) != 0;
+ 		played = (v->flags & RADIO_P25_PLAYED) != 0;
+ 		// Only a late entry waits (the header gives the talk group): its link control isn't in while src is 0
+-		pending = (v->flags & (RADIO_P25_ENC | RADIO_P25_LATE)) == RADIO_P25_LATE && v->src == 0;
++		pending = v->rx_crypto_pending ||
++			  ((v->flags & (RADIO_P25_ENC | RADIO_P25_LATE)) == RADIO_P25_LATE && v->src == 0);
+ #endif
+ 	}
+ 	return !rx ? AIR_HEARD_NONE : played ? AIR_HEARD_PLAYED : pending ? AIR_HEARD_PENDING : AIR_HEARD_OTHER;
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index dcb53f7..ecc3b13 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -8095,7 +8095,7 @@ static void test_p25_aes(void)
+ 	add(3, "P25 enc", 446100000, RADIO_MODE_DMR, false, 2);	// zone Local, position 2
+ 	chans[3].kind = CODEPLUG_KIND_P25;
+ 	chans[3].system = 0xFF;
+-	stored_p25[3] = (p25_conv_cfg_t){ .conv = { .rx_nac = 0x2A0, .tx_nac = 0x2A0, .squelch = P25_SQUELCH_NORMAL,
++	stored_p25[3] = (p25_conv_cfg_t){ .conv = { .rx_nac = 0x2A0, .tx_nac = 0x2A0, .squelch = P25_SQUELCH_SELECTIVE,
+ 						    .aes = true, .kid = 7 },
+ 					  .unit_id = 1234567, .target = 201, .target_unit = false, .talkaround = true };
+ 	start();
+@@ -8138,6 +8138,35 @@ static void test_p25_aes(void)
+ 	p25VoiceGetStats(&vs);
+ 	CHECK(vs.rx_in == heard);
+ 
++#if CONFIG_SCAN
++	// Keep the call on air before the scan starts. The first visit must survive the missing encryption sync.
++	const struct { uint16_t kid, dst; bool accept; } calls[] = {
++		{ 7, 201, true }, { 8, 201, false }, { 7, 202, false },
++	};
++	for (unsigned i = 0; i < sizeof calls / sizeof calls[0]; i++) {
++		uint16_t visits;
++		req(RREQ_ZONE_POS, 1);
++		far_hz = chans[3].rx_hz;
++		far_kid = calls[i].kid;
++		far_begin(0x2A0, 1001, false, calls[i].dst);
++		CHECK(p25_engine_tx_prepare(&far_eng) && p25_engine_tx_go(&far_eng));
++		far_tx = true;
++		run(440);
++		req(RREQ_SCAN, RSCAN_ZONE);
++		bool held = scan_holds_on(3, 2200, &visits);
++		CHECK(visits > 0 && held == calls[i].accept);
++		if (held) {
++			CHECK(visits == 1);
++			CHECK((v->flags & (RADIO_P25_LATE | RADIO_P25_ENC | RADIO_P25_PLAYED)) ==
++			      (RADIO_P25_LATE | RADIO_P25_ENC | RADIO_P25_PLAYED));
++		}
++		req(RREQ_SCAN, RSCAN_CANCEL);
++		far_stop();
++		far_hz = 0;
++	}
++	req(RREQ_ZONE_POS, 2);
++#endif
++
+ 	// PTT: the call is encrypted. The far radio with the key hears it decrypted, voice and all
+ 	far_kid = 7;
+ 	far_begin(0x2A0, 1002, false, 201);
+@@ -10008,7 +10037,7 @@ static void test_nxdn_aes(void)
+ 	add(3, "NXDN enc", 446100000, RADIO_MODE_DMR, false, 2);
+ 	chans[3].kind = CODEPLUG_KIND_NXDN;
+ 	chans[3].system = 0xFF;
+-	stored_nxdn[3] = (nxdn_conv_cfg_t){ .conv = { .rate9600 = true, .rx_ran = 7, .tx_ran = 7, .squelch = NXDN_SQUELCH_RAN,
++	stored_nxdn[3] = (nxdn_conv_cfg_t){ .conv = { .rate9600 = true, .rx_ran = 7, .tx_ran = 7, .squelch = NXDN_SQUELCH_SELECTIVE,
+ 						      .aes = true, .kid = 9 },
+ 					    .unit_id = 4321, .target = 20, .target_unit = false };
+ 	start();
+@@ -10051,6 +10080,36 @@ static void test_nxdn_aes(void)
+ 	nxdn_engine_tx_stop(&nfar);
+ 	run(500);
+ 
++#if CONFIG_SCAN
++	// The scan joins ongoing calls at both rates. A mismatched key ID or destination must never hold it.
++	const struct { bool rate9600; uint8_t kid; uint16_t dst; bool accept; } calls[] = {
++		{ false, 9, 20, true }, { true, 9, 20, true }, { true, 10, 20, false }, { true, 9, 21, false },
++	};
++	for (unsigned i = 0; i < sizeof calls / sizeof calls[0]; i++) {
++		uint16_t visits;
++		req(RREQ_ZONE_POS, 1);
++		far_hz = chans[3].rx_hz;
++		stored_nxdn[3].conv.rate9600 = calls[i].rate9600;
++		nfar_kid = calls[i].kid;
++		nfar_begin(calls[i].rate9600, 7, 2001, false, calls[i].dst);
++		CHECK(nxdn_engine_tx_prepare(&nfar) && nxdn_engine_tx_go(&nfar));
++		nfar_tx = true;
++		run(440);
++		req(RREQ_SCAN, RSCAN_ZONE);
++		bool held = scan_holds_on(3, 2200, &visits);
++		CHECK(visits > 0 && held == calls[i].accept);
++		if (held) {
++			CHECK(visits == 1);
++			CHECK((v->flags & (RADIO_NXDN_LATE | RADIO_NXDN_ENC | RADIO_NXDN_PLAYED)) ==
++			      (RADIO_NXDN_LATE | RADIO_NXDN_ENC | RADIO_NXDN_PLAYED));
++		}
++		req(RREQ_SCAN, RSCAN_CANCEL);
++		nfar_stop();
++		far_hz = 0;
++	}
++	req(RREQ_ZONE_POS, 2);
++#endif
++
+ 	// PTT: encrypted. The far radio with the key hears the call decrypted; one without the key hears none of its voice
+ 	nfar_kid = 9;
+ 	nfar_begin(true, 7, 2002, false, 20);

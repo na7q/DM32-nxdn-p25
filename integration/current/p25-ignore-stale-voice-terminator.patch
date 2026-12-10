@@ -1,20 +1,62 @@
 --- a/core/p25/p25_follow.c
 +++ b/core/p25/p25_follow.c
-@@ -974,8 +974,9 @@
+@@ -922,6 +922,18 @@
+ 	view_end(f);
+ }
+ 
++// A TDULC whose link control is the granted group call's: its group and its talker. A tail left by the previous
++// call on the channel has another talker (a plain TDU carries no link control: it can't tell)
++static bool term_names_grant(const p25_follow_t *f, const p25_rx_unit_t *u)
++{
++	uint8_t raw[P25_LC_BYTES];
++	p25_lc_t lc;
++
++	if (f->view.unit_call || !f->view.src || p25_tdulc_get(u->air, raw) < 0 || !p25_lc_parse(raw, &lc))
++		return false;
++	return lc.lcf == P25_LCF_GROUP && lc.tgid == f->view.tg && lc.src == f->view.src;
++}
++
+ void p25_follow_unit(p25_follow_t *f, const p25_rx_unit_t *u, uint32_t now)
+ {
+ 	uint8_t blk[P25_TSBK_BYTES];
+@@ -974,8 +986,12 @@
  		break;
  	case P25_DUID_TDU:
  	case P25_DUID_TDULC:
 -		// (on our own voice channel the caller ends it: p25_follow_talk_end)
 -		if (f->view.state == P25_FOLLOW_VOICE && f->view.req != P25_REQ_TALK)
 +		// A reused voice channel can still carry the previous call's terminator when we first tune to it.
-+		// Wait for voice or the normal acquisition timeout. On TX the caller ends it through p25_follow_talk_end.
-+		if (f->view.state == P25_FOLLOW_VOICE && f->view.req != P25_REQ_TALK && f->voice_heard)
++		// Wait for voice or the normal acquisition timeout, unless the terminator's link control names the call
++		// granted (its group and its talker): then the call ended with none of its voice decoded. On TX the
++		// caller ends it through p25_follow_talk_end.
++		if (f->view.state == P25_FOLLOW_VOICE && f->view.req != P25_REQ_TALK &&
++		    (f->voice_heard || (u->duid == P25_DUID_TDULC && term_names_grant(f, u))))
  			leave(f, LEAVE_TERM, now);
  		break;
  	default:
 --- a/tests/host/p25TrunkTest.c
 +++ b/tests/host/p25TrunkTest.c
-@@ -609,6 +609,7 @@
+@@ -400,6 +400,19 @@
+ 
+ 	p25_follow_unit(f, &u, now_ms);
+ }
++// A terminator with link control: a group call's, its group and its talker
++static void unit_tdulc(p25_follow_t *f, uint16_t tg, uint32_t src)
++{
++	static uint8_t air[P25_UNIT_BYTES_MAX];
++	uint8_t raw[P25_LC_BYTES];
++	p25_lc_t lc = { .lcf = P25_LCF_GROUP, .tgid = tg, .src = src };
++	p25_rx_unit_t u = { .duid = P25_DUID_TDULC, .nac = NAC, .nsyms = P25_TDULC_SYMS, .air = air };
++
++	memset(air, 0, sizeof air);
++	p25_lc_build(&lc, raw);
++	p25_tdulc_put(air, raw);
++	p25_follow_unit(f, &u, now_ms);
++}
+ static bool cc_alive;	// the control channel keeps sending (a network status block every 200 ms)
+ static void run_ms(p25_follow_t *f, uint32_t ms)
+ {
+@@ -609,6 +622,7 @@
  	CHECK(view(&f).state == P25_FOLLOW_VOICE && view(&f).tg == 300 && tunes[ntunes - 1].id == 300 &&
  	      tunes[ntunes - 1].hz == HZ_VA, "second patch update pair tunes to the supergroup");
  	retune(&f);
@@ -22,7 +64,7 @@
  	unit_duid(&f, P25_DUID_TDU);
  	retune(&f);
  	p25_follow_tsbk(&f, del, NAC, now_ms);
-@@ -703,6 +704,10 @@
+@@ -703,6 +717,10 @@
  	CHECK(v.state == P25_FOLLOW_VOICE && ntunes == n + 1 && tunes[n].hz == HZ_VA && tunes[n].what == P25_FOLLOW_TUNE_GROUP &&
  	      tunes[n].id == 100 && v.tg == 100 && v.src == 5555 && !v.enc, "followed to %u", tunes[n].hz);
  	retune(&f);
@@ -33,7 +75,7 @@
  	// Voice comes and goes for a while; the terminator brings us back
  	for (unsigned k = 0; k < 10; k++) {
  		run_ms(&f, 180);
-@@ -783,6 +788,7 @@
+@@ -783,6 +801,7 @@
  	CHECK(v.state == P25_FOLLOW_VOICE && v.unit_call && v.dst == OUR_UNIT && v.src == 4242 && ntunes == n + 9 &&
  	      tunes[n + 8].what == P25_FOLLOW_TUNE_UNIT && tunes[n + 8].id == OUR_UNIT, "unit call to us");
  	retune(&f);
@@ -41,7 +83,7 @@
  	unit_duid(&f, P25_DUID_TDU);
  	retune(&f);
  	// ... and one between two others: not ours
-@@ -1195,6 +1201,7 @@
+@@ -1195,6 +1214,7 @@
  	CHECK(view(&f).req == P25_REQ_IDLE && tunes[ntunes - 1].what != P25_FOLLOW_TUNE_TALK, "a grant after release not taken");
  	if (view(&f).state == P25_FOLLOW_VOICE) {	// (followed as a listener: back)
  		retune(&f);
@@ -49,15 +91,21 @@
  		unit_duid(&f, P25_DUID_TDU);
  		retune(&f);
  	}
-@@ -1352,6 +1359,7 @@
+@@ -1352,7 +1372,12 @@
  	p25_follow_tsbk(&f, b, 0x5A5, now_ms);
  	CHECK(view(&f).state == P25_FOLLOW_VOICE && tunes[ntunes - 1].hz == HZ_VA, "programmed plan used");
  	retune(&f);
-+	unit_duid(&f, P25_DUID_LDU1);
- 	unit_duid(&f, P25_DUID_TDU);
+-	unit_duid(&f, P25_DUID_TDU);
++	// No voice decoded: the previous call's tail (another talker) is not this call's end, the call's own
++	// terminator is, and it ends it as a terminator does (the hold below follows)
++	unit_tdulc(&f, 100, 77);
++	CHECK(view(&f).state == P25_FOLLOW_VOICE && !f.voice_heard, "another talker's terminator: stay");
++	unit_tdulc(&f, 100, 1);
++	CHECK(view(&f).state == P25_FOLLOW_CONTROL && !f.voice_heard, "the granted call's terminator: back");
  	retune(&f);
  	// Hold: only group 100 for 3 s
-@@ -1365,6 +1373,7 @@
+ 	mk_grant(b, P25_OP_GRP_V_GRANT, 0, 0x100B, 200, 1);
+@@ -1365,6 +1390,7 @@
  	p25_follow_tsbk(&f, b, 0x5A5, now_ms);
  	CHECK(view(&f).state == P25_FOLLOW_VOICE, "hold: the held group is followed");
  	retune(&f);
@@ -72,7 +120,7 @@
  | HUNT | tunes the control channel candidates in turn: the programmed ones (`cfg.cc`, first the primary), then the ones learned off air (adjacent sites, secondary channels of this system), from the last one that answered | a candidate decodes and is the system: CONTROL |
  | CONTROL | reads every block; learns identifiers and control channels; follows grants it wants | a grant followed: VOICE. Nothing decoded for 1 s, or the network status names another system: HUNT |
 -| VOICE | the conventional call layer plays the call | a terminator, no voice for 1 s, the longest call, another call on the channel, an encrypted call skipped: CONTROL |
-+| VOICE | the conventional call layer plays the call | a terminator after a decoded header or voice unit, no voice for 1 s, the longest call, another call on the channel, an encrypted call skipped: CONTROL |
++| VOICE | the conventional call layer plays the call | a terminator after a decoded header or voice unit, a TDULC whose link control names the granted group and talker, no voice for 1 s, the longest call, another call on the channel, an encrypted call skipped: CONTROL |
  
  Hunting:
  

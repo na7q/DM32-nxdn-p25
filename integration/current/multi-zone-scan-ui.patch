@@ -12,7 +12,7 @@
  	SCR_CHANNELS, SCR_CHANNEL,	// every codeplug channel by number; one channel's settings (arg = its number)
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
-@@ -10322,10 +10322,86 @@
+@@ -10322,10 +10322,90 @@
  	scan_bound_edit = 0;
  }
  
@@ -97,7 +97,11 @@
  {
 -	return ui_frame()->arg == 1 ? 1u + (CONFIG_VFO ? 2u : 0u) +
 -		(CONFIG_SCAN && CONFIG_UI_SETTINGS ? 1u : 0u) : 3u;
-+	return ui_frame()->arg == 1 ? SCAN_TOOLS_ROWS + (CODEPLUG_DM32_EXPANDED ? 3u : 0u) : 3u;
++#if CODEPLUG_DM32_EXPANDED
++	return ui_frame()->arg == 1 ? SCAN_TOOLS_ROWS + 3u : 3u;
++#else
++	return ui_frame()->arg == 1 ? SCAN_TOOLS_ROWS : 3u;
++#endif
  }
  
  static uint8_t scan_bound_setting(uint8_t row)

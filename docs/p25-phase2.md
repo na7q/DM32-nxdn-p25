@@ -1,10 +1,31 @@
 # P25 Phase 2 (TDMA)
 
-**Status:** built and validated above the physical layer (`src/p25p2`). There is no Phase 2 physical layer for the
-DM-32, so the radio neither receives nor transmits Phase 2. A trunk channel ignores TDMA grants (it stays on the
-control channel) and refuses them for its own calls (`P25T_SU_DENY_BAND`).
+## Experimental radio build
 
-## Why there is no physical layer
+Build from a Linux checkout with the C-SKY toolchain installed.
+
+```sh
+python3 tools/build_current.py --p25-phase2
+```
+
+The firmware workflow publishes the `p25-phase2-dm32` artifact and the matching `*-p25p2.bin` / `*.json`
+release assets with checksums. Their manifest uses variant `p25-phase2` and feature `P25_PHASE2`.
+The web flasher selects this experimental image by default; the standard profiles remain available.
+The Phase 2 image keeps M17 and omits DMR call replay. Its binary is unchanged by release packaging.
+
+In the codeplug editor, create a P25 trunked system with its control frequencies and add a `P25T` channel for the
+test talkgroup. Start with the system set to listen only. Select the stored channel from the radio's zone. The radio
+tracks TDMA voice grants from supported FDMA and TDMA control channels and shows `P25 P2` on a Phase 2 channel.
+Operation after programming runs on the radio. The DM-32UV Phase 2 build omits DMR call replay to fit RAM.
+
+The build enables Phase 2 receive by default. To enable Phase 2 transmit for RF testing, pass
+`--p25-phase2-calibration FILE` with a measured profile for this board and configure an authorized system and unit
+ID. The profile is a JSON object keyed by board name, with a list of entries containing `low_hz`, `high_hz`,
+`power`, `gain_q12` and five ascending `drive` values starting at zero. These values come from measurements of
+the uplink modulation and power envelope. The radio checks the profile against the granted frequency, power level
+and factory calibration before opening the transmit path. Field interoperability remains experimental.
+
+## Initial modem assessment
 
 Phase 2 needs these two waveforms:
 
@@ -24,14 +45,9 @@ CPU could use. Pages are the printed footers.
 | H-DQPSK demodulation | The native demodulator is 4FSK with DMR burst framing around a 48-bit sync (p283–286, p296). It provides no raw symbol stream. | No |
 | H-CPM pulse shaping on TX | No TX FIR or pulse-shape register exists. The DMR 4FSK pulse is fixed and undocumented. | No |
 
-The only remaining routes need hardware changes (AK2401 serial I/Q pins, MCU ADC/DAC wired to the RF chain) or
-untested operation outside the chip's documented clock plan. None fits the project's rules (an unmodified radio,
-nothing transmitted untested). The full notes, with the register-level detail, are kept with the research files.
-
-One route was considered and not built: H-CPM on the FM TX RAM path at 8 kHz, as NXDN uses.
-- The H-CPM frequency pulse may fit under 4 kHz, but the FM chain's filtering of it is unknown.
-- The outbound H-DQPSK cannot be received through the FM discriminator at all, because it is a phase modulation.
-- A radio that can transmit but not receive Phase 2 cannot take part in a call.
+The experimental build uses the FM RAM at 8 kHz. The receiver recovers the outbound dibits from the discriminator
+and follows the TDMA clock. The transmit path writes shaped H-CPM samples to the modem and schedules the
+transmit envelope in the granted slot. The RF response of each radio still needs field measurement.
 
 ## What is built (`src/p25p2`)
 

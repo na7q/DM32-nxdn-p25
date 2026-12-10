@@ -189,7 +189,7 @@ La release instalable más reciente está en [Releases](../../releases); el flas
 |---|---|
 | Base | RadioFoundry `e89121e9`, instalada y arrancando en la radio del autor, más `integration/current/base.patch`. Trae la desviación de TX de P25/NXDN medida en el HR_C7000 (RadioFoundry #644) |
 | Selectores digitales rápidos | En **Menú rápido**, **Code** edita NAC/RAN/DG-ID; **TG** introduce el grupo de P25/NXDN y **Dest** edita el destino YSF. Son cambios temporales hasta guardar el canal |
-| Escaneo de zona | **Herramientas › Zone Scan Speed** ajusta la espera en canales sin actividad hasta 25 ms; el tiempo de adquisición de una señal digital y el hang de una llamada no se acortan |
+| Escaneo de zona | **Herramientas › Escaneo › Zone Scan Speed › Empty-channel dwell** permite elegir **20 ms**. El DM32 avanza cuando confirma dos lecturas sin señal con el sintetizador enganchado. DMR dedica al menos 50 ms a comprobar las ráfagas. Una señal activa conserva el tiempo de adquisición de su protocolo |
 | Nivel de voz P25/VW | Entrada PCM del codificador IMBE calibrada a ×4 (12 dB) con saturación, no overflow; prueba host de ganancia y límites. Pendiente comparación acústica en el aire |
 | Dual watch | La tercera fila DMR elige una representación que conserve el color code completo junto al indicador PTT; port de RadioFoundry #856 y su follow-up, con `uiSim --layout` en 0 problemas |
 | DMon en dual watch NXDN | Cada canal conserva su propio monitor digital al alternar; press y release de Monitor actúan sobre el slot seleccionado aunque el dwell cambie al otro, y cambiar de canal/VFO limpia el latch. Regresión host con dos NXDN96, 500 alternancias y salto B→A entre press/release. El ruido de [#65](../../issues/65) sigue pendiente de prueba acústica en radio |
@@ -218,7 +218,7 @@ pierde, por ahora:
 | Antes | Ahora |
 |---|---|
 | Cuatro claves AES en EEPROM (`0x7C00`) y la clave por canal en el byte `0x32` | Las claves van en el llavero del codeplug (CPS web, pestaña Radio). **Vuelve a cargar tus claves** después de actualizar y revisa los canales que tenían AES |
-| P25 fase 2 (TDMA) | No está. (El TX troncal P25 volvió con la base actual: ver la tabla de estado) |
+| P25 fase 2 (TDMA) | [Compilación experimental para canales P25T](docs/p25-phase2.md). TX requiere un perfil de RF medido. |
 | AES-256 en DMR por canal (byte `0x32`) | Selección por canal en el editor y en la radio. **Predeterminado de la radio** usa el ajuste general de privacidad |
 | Tema «Rosa», mensajes DMR de texto libre | El tema Rosa volvió como capa Kawaii (`CONFIG_UI_KAWAII`, `7c972f0`): tema rosa claro en toda la UI y foto de arranque. Los mensajes DMR de texto libre de la serie vieja siguen fuera; lo que trae esta base es DMR SMS/TMS de RadioFoundry |
 

@@ -1,0 +1,92 @@
+diff --git a/docs/spec/dm32-stock-codeplug.md b/docs/spec/dm32-stock-codeplug.md
+index 95cf26d..aee176e 100644
+--- a/docs/spec/dm32-stock-codeplug.md
++++ b/docs/spec/dm32-stock-codeplug.md
+@@ -61,7 +61,7 @@ Block 0x12: +0x00 the channel count (u16), records of 48 bytes from +0x10, chann
+ | 0x1D | Bit 4: time slot 2 (D). Bits 0-3: color code (D). Bit 5 unknown |
+ | 0x1E | Stock encryption slot when +0x1F bit 6 is set (reported in issue #42) |
+ | 0x1F | RX group list number, 1-based, 0 none (D). Bit 6 marks encryption on a DMR channel (reported in issue #42) |
+-| 0x21, 0x23 | RX, TX tone, u16. 0xFFFF or 0 none. CTCSS: 4 BCD digits of 0.1 Hz (0x1035 = 103.5 Hz) (D). DCS: bit 15 set, the code's three digits read as a decimal number in bits 0-11 (0x8114 = D276) (D on three codes, section 5) |
++| 0x21, 0x23 | RX, TX tone, u16. 0xFFFF or 0 none. CTCSS: 4 BCD digits of 0.1 Hz (0x1035 = 103.5 Hz) (D). DCS: bit 15 set, the code's three octal digits as BCD nibbles in bits 0-11 (0x8114 = D114, 0x8734 = D734); a nibble above 7 is no DCS code (D on the codes a user programmed in the stock CPS, [#338](https://github.com/donttellmeimcute/DM32-nxdn-p25/issues/338)) |
+ | 0x1A, 0x1C, 0x20 | Unknown. Squelch, TX timeout and admit criterion are not mapped |
+ 
+ TX contact (block 0x42): two bytes per channel, channel n at 2 × (n − 1). Byte 1 is the contact number, 1-based, 0
+@@ -157,5 +157,5 @@ different AES-256 key at the same Encryption ID blocks the write. Drafts, export
+ - Channels past 84, contacts past 170 and zones past 28: the blocks that hold them (0x13 and up, 0x45 and up,
+   0x5D and up) and whether they carry a header. The two codeplugs seen fit in the first block of each.
+ - TX contact byte 0, and contact numbers above 255.
+-- DCS: two codes read with a digit above 7 (0x8054, 0x8732), which dmrconf shows as D074 and D1742. The polarity bit.
++- DCS: the polarity bit. The words were first read as a decimal number, which turned D036 into D054 and dropped D734 (#338); 0x8054 and 0x8732, once thought invalid, are D054 and D732.
+ - Squelch, TX timeout, RX only, VOX, admit criterion and talkaround.
+diff --git a/site/static/js/codeplug/stock_baofeng.js b/site/static/js/codeplug/stock_baofeng.js
+index 4841df5..abba36f 100644
+--- a/site/static/js/codeplug/stock_baofeng.js
++++ b/site/static/js/codeplug/stock_baofeng.js
+@@ -59,15 +59,14 @@ const okName = (b, off, n) => {
+ const u16 = (b, o) => b[o] | (b[o + 1] << 8);
+ const u24 = (b, o) => b[o] | (b[o + 1] << 8) | (b[o + 2] << 16);
+ 
+-// A tone word (spec 2.2): "" none, "103.5" CTCSS (BCD tenths), "D023N" DCS (flag 0x8000, the code's three digits as a
+-// binary number). A DCS code with a digit above 7 isn't one: null
++// A tone word (spec 2.2): "" none, "103.5" CTCSS (BCD tenths), "D023N" DCS (flag 0x8000, the code's three octal digits
++// as BCD nibbles: 0x8114 is D114). A nibble above 7 isn't a DCS digit: null
+ export function dm32Tone(b, off) {
+ 	const v = u16(b, off);
+ 	if (v === 0xFFFF || v === 0) return "";
+ 	if (v & 0x8000) {
+-		const n = v & 0x0FFF;
+-		const code = String(n).padStart(3, "0");
+-		return n <= 777 && /^[0-7]{3}$/.test(code) ? `D${code}N` : null;
++		const code = (v & 0x0FFF).toString(16).padStart(3, "0");
++		return /^[0-7]{3}$/.test(code) ? `D${code}N` : null;
+ 	}
+ 	let tenths = 0;
+ 	for (let i = 3; i >= 0; i--) {
+diff --git a/site/tests/stock_baofeng.test.mjs b/site/tests/stock_baofeng.test.mjs
+index d42be1d..a0c8f79 100644
+--- a/site/tests/stock_baofeng.test.mjs
++++ b/site/tests/stock_baofeng.test.mjs
+@@ -119,7 +119,7 @@ function sample() {
+ 	s.channel(1, { name: "Repeater", rx: 146940000, tx: 146340000, wide: true, rxTone: 0x1035, txTone: 0x1035, scan: 1 });
+ 	s.channel(2, { name: "DMR TS2", rx: 444937500, tx: 449937500, dmr: true, ts: 2, cc: 3, list: 1, contact: 2, power: 1 });
+ 	s.channel(3, { name: "DMR TS1", rx: 446075000, dmr: true, ts: 1, cc: 1, contact: 4, power: 0 });
+-	s.channel(4, { name: "GMRS", rx: 462675000, tx: 467675000, rxTone: 0x8114, txTone: 0x8054 });
++	s.channel(4, { name: "GMRS", rx: 462675000, tx: 467675000, rxTone: 0x8114, txTone: 0x80A5 });
+ 	s.zone(1, "Main", [1, 2, 3]);
+ 	s.zone(2, "Analog", [4, 1]);
+ 	return s;
+@@ -138,10 +138,13 @@ test("pageMap: one page per block number; a page given up or erased holds none;
+ 	assert.equal(pageMap(new Uint8Array(AREA).fill(0xFF)), null);
+ });
+ 
+-test("dm32Tone: none, CTCSS, DCS; a DCS digit above 7 is not a tone", () => {
++test("dm32Tone: none, CTCSS, DCS as BCD; a DCS nibble above 7 is not a tone", () => {
+ 	const t = (v) => dm32Tone(new Uint8Array([v & 0xFF, v >> 8]), 0);
+-	assert.deepEqual([t(0xFFFF), t(0), t(0x1035), t(0x0670), t(0x8114), t(0x8017), t(0x8054), t(0x9999)],
+-		["", "", "103.5", "67.0", "D276N", "D023N", null, null]);
++	assert.deepEqual([t(0xFFFF), t(0), t(0x1035), t(0x0670), t(0x8114), t(0x8023), t(0x8054), t(0x9999)],
++		["", "", "103.5", "67.0", "D114N", "D023N", "D054N", null]);
++	// The codes a user saw converted wrongly (#338): read as hex and shown in decimal, or dropped above 777
++	assert.deepEqual([t(0x8036), t(0x8043), t(0x8114), t(0x8734), t(0x8754), t(0x8732), t(0x80A5), t(0x8089)],
++		["D036N", "D043N", "D114N", "D734N", "D754N", "D732N", null, null]);
+ });
+ 
+ // --- Records ---
+@@ -153,7 +156,7 @@ test("readStock: channels, TX contacts, contacts, lists, zones, radio ID and boo
+ 		["Repeater", "fm", 146940000, 146340000, 9, 25, 1, 1, 0, 0, "103.5", "103.5", 1],
+ 		["DMR TS2", "dmr", 444937500, 449937500, 6, 12.5, 2, 3, 1, 2, "", "", 0],
+ 		["DMR TS1", "dmr", 446075000, 446075000, 3, 12.5, 1, 1, 0, 4, "", "", 0],
+-		["GMRS", "fm", 462675000, 467675000, 9, 12.5, 1, 1, 0, 0, "D276N", null, 0],
++		["GMRS", "fm", 462675000, 467675000, 9, 12.5, 1, 1, 0, 0, "D114N", null, 0],
+ 	]);
+ 	assert.deepEqual(s.contacts.map((c) => [c.index, c.name, c.type, c.id]), [[1, "Local", "group", 2], [2, "TAC 311", "group", 311], [4, "Friend", "private", 3100999]]);
+ 	assert.deepEqual(s.rxLists.map((l) => [l.index, l.name, l.ids]), [[1, "FAV", [2, 311, 4000]], [2, "Empty", []]]);
+@@ -202,7 +205,7 @@ test("importStock: the editing model with references kept; list members by ID; D
+ 	assert.deepEqual([rep.rxTone, rep.bw, rep.contact, rep.power], ["103.5", 25, null, 9]);
+ 	assert.deepEqual([ts2.timeslot, ts2.colorCode, ts2.contact.name, ts2.rxList.name, ts2.power], [2, 3, "TAC 311", "FAV", 6]);
+ 	assert.deepEqual([ts1.contact.name, ts1.rxList, ts1.power], ["Friend", null, 3]);
+-	assert.deepEqual([gmrs.rxTone, gmrs.txTone], ["D276N", ""]);
++	assert.deepEqual([gmrs.rxTone, gmrs.txTone], ["D114N", ""]);
+ 	assert.deepEqual(m.zones.map((z) => [z.name, z.channels.map((c) => c.name)]), [["Main", ["Repeater", "DMR TS2", "DMR TS1"]], ["Analog", ["GMRS", "Repeater"]]]);
+ 	assert.deepEqual([m.general.dmrId, m.general.radioName, m.general.bootLine1, m.general.bootLine2], [3100123, "N0CALL-7", "CALL", "Name"]);
+ });

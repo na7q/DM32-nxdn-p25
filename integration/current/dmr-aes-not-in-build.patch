@@ -1,0 +1,171 @@
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 87903b9..908edf7 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -1855,6 +1855,38 @@ static const trunk_ops_t *trunk_ops(void)
+ }
+ #endif
+ 
++#if CONFIG_DMR_PRIVACY
++// The privacy a DMR channel or the VFO sends with: the radio's own setting, or what the channel or the VFO names.
++// dmr_configure runs it and tx_check refuses what this build cannot run
++static dmrPrivacyKey_t dmr_privacy_pick(const radio_sm_t *sm)
++{
++	const channel_t *ch = &sm->view.ch;
++	dmrPrivacyKey_t k = { (dmrPrivacyType_t)sm->privacy_type, sm->privacy_key };
++
++	if (sm->view.vfo) {
++		if (ch->vfo_digital & VFO_DIG_DMR_OFF)
++			k.type = DMR_PRIVACY_OFF;
++		else if (ch->dmr_privacy == CP_DMR_PRIV_BASIC && ch->dmr_privacy_key != 0)
++			k = (dmrPrivacyKey_t){ DMR_PRIVACY_MOTOROLA_BP, ch->dmr_privacy_key };
++		else if (ch->dmr_privacy == CP_DMR_PRIV_ENHANCED && ch->dmr_privacy_key != 0)
++			k = (dmrPrivacyKey_t){ DMR_PRIVACY_MOTOROLA_EP, ch->dmr_privacy_key };
++		else if (ch->vfo_digital & VFO_DIG_DMR_AES128)
++			k = (dmrPrivacyKey_t){ DMR_PRIVACY_AES128, ch->dmr_privacy_key };
++		else if (ch->dmr_privacy_key != 0)
++			k = (dmrPrivacyKey_t){ DMR_PRIVACY_AES256, ch->dmr_privacy_key };
++	} else if (ch->kind == CODEPLUG_KIND_NONE && ch->dmr_privacy != CP_DMR_PRIV_DEFAULT) {
++		static const dmrPrivacyType_t types[] = {
++			[CP_DMR_PRIV_AES] = DMR_PRIVACY_AES256, [CP_DMR_PRIV_BASIC] = DMR_PRIVACY_MOTOROLA_BP,
++			[CP_DMR_PRIV_ENHANCED] = DMR_PRIVACY_MOTOROLA_EP, [CP_DMR_PRIV_OFF] = DMR_PRIVACY_OFF,
++			[CP_DMR_PRIV_AES128] = DMR_PRIVACY_AES128,
++		};
++		if (ch->dmr_privacy <= CP_DMR_PRIV_AES128)
++			k = (dmrPrivacyKey_t){ types[ch->dmr_privacy], ch->dmr_privacy_key };
++	}
++	return k;
++}
++#endif
++
+ static uint8_t tx_check(const radio_sm_t *sm)
+ {
+ #if CONFIG_MONITOR_SCAN
+@@ -1891,6 +1923,15 @@ static uint8_t tx_check(const radio_sm_t *sm)
+ 	    (sm->view.vfo ? (ch->vfo_digital & VFO_DIG_DMR_AES128) != 0 : ch->dmr_privacy == CP_DMR_PRIV_AES128)) {
+ 		return TXDENY_MODE;
+ 	}
++#if CONFIG_DMR_PRIVACY && !CONFIG_AIR_AES
++	// No AES engine in this build (it comes with an air-framed mode: P25, NXDN or YSF): the call stack refuses a channel
++	// that names AES-256, AES-128 or Enhanced Privacy, which showed as "Modem refused to send". Say why instead (#338)
++	if (ch->mode == RADIO_MODE_DMR) {
++		dmrPrivacyType_t t = dmr_privacy_pick(sm).type;
++		if (t == DMR_PRIVACY_AES256 || t == DMR_PRIVACY_AES128 || t == DMR_PRIVACY_MOTOROLA_EP)
++			return TXDENY_MODE;
++	}
++#endif
+ 	if (parked(ch)) {
+ 		return TXDENY_MODE;	// before receive only: the record underneath says so, the mode is the reason
+ 	}
+@@ -2227,28 +2268,7 @@ static void dmr_configure(radio_sm_t *sm)
+ #endif
+ 	bool privacy = false;
+ #if CONFIG_DMR_PRIVACY
+-	privacy_key.type = (dmrPrivacyType_t)sm->privacy_type;
+-	privacy_key.key = sm->privacy_key;
+-	if (sm->view.vfo) {
+-		if (ch->vfo_digital & VFO_DIG_DMR_OFF)
+-			privacy_key.type = DMR_PRIVACY_OFF;
+-		else if (ch->dmr_privacy == CP_DMR_PRIV_BASIC && ch->dmr_privacy_key != 0)
+-			privacy_key = (dmrPrivacyKey_t){ DMR_PRIVACY_MOTOROLA_BP, ch->dmr_privacy_key };
+-		else if (ch->dmr_privacy == CP_DMR_PRIV_ENHANCED && ch->dmr_privacy_key != 0)
+-			privacy_key = (dmrPrivacyKey_t){ DMR_PRIVACY_MOTOROLA_EP, ch->dmr_privacy_key };
+-		else if (ch->vfo_digital & VFO_DIG_DMR_AES128)
+-			privacy_key = (dmrPrivacyKey_t){ DMR_PRIVACY_AES128, ch->dmr_privacy_key };
+-		else if (ch->dmr_privacy_key != 0)
+-			privacy_key = (dmrPrivacyKey_t){ DMR_PRIVACY_AES256, ch->dmr_privacy_key };
+-	} else if (ch->kind == CODEPLUG_KIND_NONE && ch->dmr_privacy != CP_DMR_PRIV_DEFAULT) {
+-		static const dmrPrivacyType_t types[] = {
+-			[CP_DMR_PRIV_AES] = DMR_PRIVACY_AES256, [CP_DMR_PRIV_BASIC] = DMR_PRIVACY_MOTOROLA_BP,
+-			[CP_DMR_PRIV_ENHANCED] = DMR_PRIVACY_MOTOROLA_EP, [CP_DMR_PRIV_OFF] = DMR_PRIVACY_OFF,
+-			[CP_DMR_PRIV_AES128] = DMR_PRIVACY_AES128,
+-		};
+-		if (ch->dmr_privacy <= CP_DMR_PRIV_AES128)
+-			privacy_key = (dmrPrivacyKey_t){ types[ch->dmr_privacy], ch->dmr_privacy_key };
+-	}
++	privacy_key = dmr_privacy_pick(sm);
+ 	privacy = privacy_key.type != DMR_PRIVACY_OFF;
+ 	if (privacy) {
+ 		cfg.tx_fid = dmrPrivacyFID(privacy_key.type, cfg.tx_fid);
+diff --git a/docs/spec/air-encryption.md b/docs/spec/air-encryption.md
+index 894a072..33b0a39 100644
+--- a/docs/spec/air-encryption.md
++++ b/docs/spec/air-encryption.md
+@@ -4,7 +4,10 @@
+ # Voice encryption of the air modes (`CONFIG_AIR_AES`)
+ 
+ P25 and NXDN conventional channels can send their voice encrypted with AES-256 and play calls encrypted with the same
+-key. DMR supports AES-128, AES-256 and ARC4-40 as privacy key types (8). The AES cipher is in `core/crypto`
++key. DMR supports AES-128, AES-256 and ARC4-40 as privacy key types (8), but only in a build with an air-framed mode
++(P25, NXDN or YSF): `CONFIG_AIR_AES` follows `CONFIG_AIR`, so the DMR + FM variant has no AES engine. There a DMR channel
++that names AES-256, AES-128 or ARC4-40 can't play encrypted calls (shown as encrypted, not played) and is refused PTT
++with "Mode: not in this build" (`tx_check`, #338). Basic Privacy works in every build. The AES cipher is in `core/crypto`
+ (FIPS 197, checked against its vectors), the P25 part in `core/p25/p25_aes.c`
+ and `p25_call.c`, the NXDN part in `core/nxdn/nxdn_aes.c` and `nxdn_call.c`. Where the law forbids encryption (amateur
+ frequencies in most countries) the owner leaves a channel's key off: nothing here is on until a channel says so.
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index d5bbbb3..a508c05 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -2131,6 +2131,51 @@ static void test_dmr_channel_privacy(void)
+ }
+ #endif
+ 
++#if CONFIG_DMR_PRIVACY && !CONFIG_AIR_AES
++// A build with no air-framed mode (DMR + FM) has no AES engine. A channel that names AES-256, AES-128 or Enhanced
++// Privacy cannot key there: it is refused with the mode reason, not the modem's "refused to send" (#338).
++// Basic Privacy and a channel with privacy off still transmit
++static void test_dmr_privacy_without_aes(void)
++{
++	static const struct { uint8_t type, key; bool tx; } tests[] = {
++		{ CP_DMR_PRIV_BASIC, 179, true },
++		{ CP_DMR_PRIV_OFF, 0, true },
++		{ CP_DMR_PRIV_AES, 98, false },
++		{ CP_DMR_PRIV_AES128, 98, false },
++		{ CP_DMR_PRIV_ENHANCED, 15, false },
++	};
++
++	setup_codeplug();
++	channel_t channel = chans[4];
++	zones[0].count = sizeof tests / sizeof tests[0];
++	for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++) {
++		unsigned n = 1 + i;
++		chans[n] = channel;
++		chans[n].dmr_privacy = tests[i].type;
++		chans[n].dmr_privacy_key = tests[i].key;
++		used[n] = true;
++		zones[0].channels[i] = (uint16_t)n;
++	}
++	codec_present = true;
++	start();
++	for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++) {
++		req(RREQ_ZONE_POS, (int32_t)i);
++		unsigned first = sim.air_count;
++		req(RREQ_PTT, 1);
++		run(660);
++		if (tests[i].tx) {
++			CHECK(sm.view.dmr.state == RDMR_TX && sm.view.tx_deny == TXDENY_NONE);
++		} else {
++			CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_MODE);
++		}
++		req(RREQ_PTT, 0);
++		run(580);
++		CHECK((sim.air_count > first) == tests[i].tx);
++	}
++	setup_codeplug();
++}
++#endif
++
+ static void test_dmr_rx(void)
+ {
+ 	dmr_start(false);
+@@ -14484,6 +14529,9 @@ int main(int argc, char **argv)
+ 	test_dmr_tx();
+ #if CONFIG_AIR_AES && CONFIG_DMR_PRIVACY
+ 	test_dmr_channel_privacy();
++#endif
++#if CONFIG_DMR_PRIVACY && !CONFIG_AIR_AES
++	test_dmr_privacy_without_aes();
+ #endif
+ 	test_dmr_tx_end();
+ #if CONFIG_DMR_TRUNK_TX

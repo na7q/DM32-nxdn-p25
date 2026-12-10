@@ -56,6 +56,9 @@ def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "b
         git("apply", str(ASSETS / "p25-csv-clone-theme.patch"))
         git("apply", str(ASSETS / "dm32-expanded.patch"))
         git("apply", str(ASSETS / "privacy-workflow.patch"))
+        # Keep the pinned editor's release checks while admitting the matching
+        # Phase 2 variant's explicit sha-p25p2 version alongside normal presets.
+        git("apply", str(ASSETS / "phase2-release-catalog.patch"))
         for name in ("static/js/codeplug/protected-backup.js", "static/js/editor/protectedpart.js"):
             shutil.copyfile(editor_source / name, tree / name)
         # The matching package uses the same default signal tools as this firmware.

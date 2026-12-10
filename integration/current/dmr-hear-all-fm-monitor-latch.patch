@@ -1,0 +1,118 @@
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index e55a049..7a42116 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -226,7 +226,7 @@ typedef struct {
+ 	bool rx_privacy_blocked;	// encrypted voice withheld without a usable key or cipher stream
+ 	bool alias_tx;		// our talker alias goes out on this channel
+ 	bool gps_tx_channel;	// the channel's codeplug setting asks for our position in its calls (CONFIG_DMR_GPS)
+-	bool hear_all;		// every talkgroup on our slot: MONITOR held, or the hear all latch
++	bool hear_all;		// every talkgroup on our slot: the hear all latch, never the FM monitor latch (#289)
+ 	bool hear_all_latch;	// hear all latched (radio_req_dmr_hear_all), until the channel changes
+ 	uint32_t focus_id;	// the focused row's target (radio_req_dmr_focus), 0 = none: PTT talks to it once
+ 	// The channel's SFR role (CONFIG_SFR, docs/spec/sfr.md 4): sfrRole_t, 0 none. A repeater role runs instead of the
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index b2a5d65..14de606 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -2192,7 +2192,10 @@ static void dmr_configure(radio_sm_t *sm)
+ 	cfg.talk_target.id = sm->one_shot ? sm->one_shot_id : sm->manual ? sm->manual_id : sm->talk_id;
+ 	cfg.talk_target.private_call = sm->one_shot ? sm->one_shot_private : sm->manual ? sm->manual_private :
+ 		sm->talk_private;
+-	cfg.listen.hear_all = sm->view.monitor || hear_all_on(sm);
++	// Digital monitor is the hear all latch alone, as on P25, NXDN and YSF. The FM monitor latch (the squelch held
++	// open, Quick > Monitor on an FM channel) outlives a change to a DMR channel: taken as hear all there, it
++	// played every talkgroup while digital monitor read off (#289)
++	cfg.listen.hear_all = hear_all_on(sm);
+ 	// Digital monitor hears everything on the frequency: any color code, either timeslot (dmr-voice.md 1)
+ 	cfg.listen.any_cc = cfg.listen.both_ts = cfg.listen.hear_all;
+ 	cfg.listen.groups = sm->listen;
+@@ -2630,7 +2633,7 @@ static void dmr_end(radio_sm_t *sm)
+ 	sm->view.dmr.one_shot = false;
+ 	sm->hear_all_latch = false;	// and so does the hear all latch
+ 	sm->view.dmr.hear_all_latch = false;
+-	sm->view.dmr.hear_all = sm->view.monitor;
++	sm->view.dmr.hear_all = false;
+ 	memset(&sm->view.dmr.call, 0, sizeof(sm->view.dmr.call));
+ 	sm->view.dmr.active = false;
+ 	sm->view.dmr.state = RDMR_IDLE;
+@@ -11391,11 +11394,6 @@ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ 			sm->monitor_hold_toggled = true;
+ 		if (sm->view.monitor != on) {
+ 			sm->view.monitor = on;
+-#if CONFIG_DMR
+-			if (sm->dmr_running) {
+-				dmr_configure(sm);	// DMR: hear all while held
+-			}
+-#endif
+ 			outputs(sm);
+ 			changed(sm);
+ 		}
+diff --git a/docs/spec/dmr-voice.md b/docs/spec/dmr-voice.md
+index 8fb6439..d137827 100644
+--- a/docs/spec/dmr-voice.md
++++ b/docs/spec/dmr-voice.md
+@@ -26,6 +26,8 @@ PTT always uses.
+ | Encrypted | only with a privacy key, and never after a PI header (section 5) |
+ 
+ A call that doesn't pass is shown as busy ("not played") while it lasts, and counts for polite channel access.
++Only the hear-all latch is digital monitor: the FM monitor latch (the squelch held open), still on after a change to
++a DMR channel, lets no other talkgroup through (#289).
+ 
+ The caller is shown by name when one is known: the channel's talk target and listen list contacts first, then every
+ codeplug contact with that ID (group and private IDs are separate name spaces), then, for a private ID, the DMR ID
+diff --git a/tests/host/radioFeaturesTest.c b/tests/host/radioFeaturesTest.c
+index 24ac3ae..5233fb4 100644
+--- a/tests/host/radioFeaturesTest.c
++++ b/tests/host/radioFeaturesTest.c
+@@ -2359,6 +2359,42 @@ static void test_scan_dmr_digital_monitor(void)
+ 	CHECK(!sm.hear_all_latch && !sm.view.dmr.hear_all_latch);
+ }
+ 
++// The FM monitor latch (Quick > Monitor on an FM channel, or a Monitor toggle key there) stays on across a channel
++// change. On a DMR channel it made the stack hear every talkgroup while digital monitor read Off, and turning digital
++// monitor off changed nothing (#289). DMR hears all only with digital monitor, as P25, NXDN and YSF already do
++static void test_fm_monitor_latch_not_dmr_hear_all(void)
++{
++	for (int dmon = 0; dmon <= 1; dmon++) {
++		start();
++		CHECK(sm.view.ch.mode == RADIO_MODE_FM);
++		req(RREQ_MONITOR, 1);		// Quick > Monitor: the FM squelch latched open
++		CHECK(sm.view.monitor);
++		req(RREQ_ZONE_POS, 5);		// the DMR channel: talk group 9, no RX group list
++		run(100);
++		CHECK(sm.view.ch.mode == RADIO_MODE_DMR && !sm.view.dmr.hear_all_latch && !sm.view.dmr.hear_all);
++		if (dmon) {
++			req(RREQ_DMR_HEAR_ALL, 1);
++			CHECK(sm.view.dmr.hear_all_latch && sm.view.dmr.hear_all);
++		}
++		signal_on(0, 438500000, 30, no_tone);
++		hw.sig[0].tdma = true;
++		air.on = true;
++		air.hz = 438500000;
++		air.t0 = now + 300;
++		air.dst = 99;		// a talkgroup the channel doesn't listen to
++		air.lc_at = 1;
++		bool played = false, other = false;
++		for (int i = 0; i < 200; i++) {
++			run(25);
++			played |= sm.view.dmr.state == RDMR_RX;
++			other |= sm.view.dmr.state == RDMR_RX_OTHER;
++		}
++		CHECK(played == (dmon != 0) && other == !dmon);
++		air.on = false;
++		hw.sig[0].hz = 0;
++	}
++}
++
+ // Field report on an HR_C7000 radio (build b0b69d2): "the scan does not stop on DMR channels, even with a
+ // transmission". The chip keeps the slot timing of the last DMR signal it heard over a retune (kept_timing), and a
+ // retune to another DMR frequency did not restart the receiver: the HR_C6000 boards restart it in their own rx(), the
+@@ -5387,6 +5423,7 @@ int main(void)
+ 	test_scan_dmr_mid_call();
+ 	test_scan_monitor_from_fm();
+ 	test_scan_dmr_digital_monitor();
++	test_fm_monitor_latch_not_dmr_hear_all();
+ 	test_scan_dmr_kept_timing();
+ 	test_scan_dmr_noise_deaf();
+ 	test_scan_dmr_high_floor();

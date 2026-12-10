@@ -1,0 +1,462 @@
+--- a/core/input/keyassign.c
++++ b/core/input/keyassign.c
+@@ -24,6 +24,9 @@
+ #if CONFIG_DMR_REPLAY
+ 	[KEYFN_DMR_REPLAY] = ACT_DMR_REPLAY,
+ #endif
++#if CONFIG_YSF
++	[KEYFN_DGID_UP] = ACT_DGID_UP, [KEYFN_DGID_DOWN] = ACT_DGID_DOWN,
++#endif
+ };
+ 
+ bool keyassign_allowed(uint8_t fn, bool hold)
+@@ -43,6 +46,10 @@
+ 	if (fn == KEYFN_DMR_REPLAY)
+ 		return false;
+ #endif
++#if !CONFIG_YSF
++	if (fn == KEYFN_DGID_UP || fn == KEYFN_DGID_DOWN)
++		return false;
++#endif
+ 	if (fn == KEYFN_RECENT_CALLS || fn == KEYFN_ENTER_TG)
+ 		return true;
+ 	return hold ? fn != KEYFN_MONITOR && fn != KEYFN_TONE_BURST : fn != KEYFN_EMERGENCY;
+--- a/core/input/keyassign.h
++++ b/core/input/keyassign.h
+@@ -49,6 +49,8 @@
+ 	KEYFN_MONITOR_TOGGLE,	// latch FM monitor or toggle digital monitor
+ 	KEYFN_RECENT_CALLS,
+ 	KEYFN_ENTER_TG,
++	KEYFN_DGID_UP,
++	KEYFN_DGID_DOWN,
+ 	KEYFN_COUNT
+ } keyfn_t;
+ 
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -303,6 +303,21 @@
+ msgstr "Solo una zona"
+ 
+ #: core/ui/ui_app.c
++msgctxt "KEYFN_WHY_YSF_ONLY"
++msgid "DG-ID: YSF channels only"
++msgstr "DG-ID: solo canales YSF"
++
++#: core/ui/ui_app.c core/ui/ui_menus.c
++msgctxt "WHY_NOT_IN_BUILD"
++msgid "Not in this build"
++msgstr "No incluido en esta versión"
++
++#: core/ui/ui_app.c
++msgctxt "KEYFN_TOAST_DGID"
++msgid "DG-ID "
++msgstr "DG-ID "
++
++#: core/ui/ui_app.c
+ msgctxt "VFO_TOAST_COPIED"
+ msgid "Copied to VFO"
+ msgstr "Copiado a VFO"
+@@ -442,11 +457,6 @@
+ msgid "Key saved: OK uses it"
+ msgstr "Clave guardada: OK la usa"
+ 
+-#: core/ui/ui_app.c core/ui/ui_menus.c
+-msgctxt "WHY_NOT_IN_BUILD"
+-msgid "Not in this build"
+-msgstr "No incluido en esta versión"
+-
+ #: core/ui/ui_app.c
+ msgctxt "WHY_COLOR_CODE_NOT_IN_BUILD"
+ msgid "Color code: not in this build"
+@@ -4657,6 +4667,16 @@
+ msgid "Monitor toggle"
+ msgstr "Monitor fijo"
+ 
++#: core/ui/ui_menus.c
++msgctxt "KEYFN_VALUE_DGID_UP"
++msgid "DG-ID up"
++msgstr "DG-ID arriba"
++
++#: core/ui/ui_menus.c
++msgctxt "KEYFN_VALUE_DGID_DOWN"
++msgid "DG-ID down"
++msgstr "DG-ID abajo"
++
+ #: core/ui/ui_menus.c core/ui/ui_screens.c
+ msgctxt "TITLE_EMERGENCY"
+ msgid "Emergency"
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -303,6 +303,21 @@
+ msgstr "Une seule zone"
+ 
+ #: core/ui/ui_app.c
++msgctxt "KEYFN_WHY_YSF_ONLY"
++msgid "DG-ID: YSF channels only"
++msgstr "DG-ID : canaux YSF seulement"
++
++#: core/ui/ui_app.c core/ui/ui_menus.c
++msgctxt "WHY_NOT_IN_BUILD"
++msgid "Not in this build"
++msgstr "Non disponible"
++
++#: core/ui/ui_app.c
++msgctxt "KEYFN_TOAST_DGID"
++msgid "DG-ID "
++msgstr "DG-ID "
++
++#: core/ui/ui_app.c
+ msgctxt "VFO_TOAST_COPIED"
+ msgid "Copied to VFO"
+ msgstr "Copié vers le VFO"
+@@ -442,11 +457,6 @@
+ msgid "Key saved: OK uses it"
+ msgstr ""
+ 
+-#: core/ui/ui_app.c core/ui/ui_menus.c
+-msgctxt "WHY_NOT_IN_BUILD"
+-msgid "Not in this build"
+-msgstr "Non disponible"
+-
+ #: core/ui/ui_app.c
+ msgctxt "WHY_COLOR_CODE_NOT_IN_BUILD"
+ msgid "Color code: not in this build"
+@@ -4657,6 +4667,16 @@
+ msgid "Monitor toggle"
+ msgstr "Moniteur verrouillé"
+ 
++#: core/ui/ui_menus.c
++msgctxt "KEYFN_VALUE_DGID_UP"
++msgid "DG-ID up"
++msgstr "DG-ID suivant"
++
++#: core/ui/ui_menus.c
++msgctxt "KEYFN_VALUE_DGID_DOWN"
++msgid "DG-ID down"
++msgstr "DG-ID précédent"
++
+ #: core/ui/ui_menus.c core/ui/ui_screens.c
+ msgctxt "TITLE_EMERGENCY"
+ msgid "Emergency"
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -303,6 +303,21 @@
+ msgstr "Una sola zona"
+ 
+ #: core/ui/ui_app.c
++msgctxt "KEYFN_WHY_YSF_ONLY"
++msgid "DG-ID: YSF channels only"
++msgstr "DG-ID: solo canali YSF"
++
++#: core/ui/ui_app.c core/ui/ui_menus.c
++msgctxt "WHY_NOT_IN_BUILD"
++msgid "Not in this build"
++msgstr "Non incluso in questa versione"
++
++#: core/ui/ui_app.c
++msgctxt "KEYFN_TOAST_DGID"
++msgid "DG-ID "
++msgstr "DG-ID "
++
++#: core/ui/ui_app.c
+ msgctxt "VFO_TOAST_COPIED"
+ msgid "Copied to VFO"
+ msgstr "Copiato nel VFO"
+@@ -442,11 +457,6 @@
+ msgid "Key saved: OK uses it"
+ msgstr ""
+ 
+-#: core/ui/ui_app.c core/ui/ui_menus.c
+-msgctxt "WHY_NOT_IN_BUILD"
+-msgid "Not in this build"
+-msgstr "Non incluso in questa versione"
+-
+ #: core/ui/ui_app.c
+ msgctxt "WHY_COLOR_CODE_NOT_IN_BUILD"
+ msgid "Color code: not in this build"
+@@ -4657,6 +4667,16 @@
+ msgid "Monitor toggle"
+ msgstr "Monitor fisso"
+ 
++#: core/ui/ui_menus.c
++msgctxt "KEYFN_VALUE_DGID_UP"
++msgid "DG-ID up"
++msgstr "DG-ID su"
++
++#: core/ui/ui_menus.c
++msgctxt "KEYFN_VALUE_DGID_DOWN"
++msgid "DG-ID down"
++msgstr "DG-ID giù"
++
+ #: core/ui/ui_menus.c core/ui/ui_screens.c
+ msgctxt "TITLE_EMERGENCY"
+ msgid "Emergency"
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -305,6 +305,21 @@
+ msgstr "只有一个区域"
+ 
+ #: core/ui/ui_app.c
++msgctxt "KEYFN_WHY_YSF_ONLY"
++msgid "DG-ID: YSF channels only"
++msgstr "DG-ID：仅限YSF信道"
++
++#: core/ui/ui_app.c core/ui/ui_menus.c
++msgctxt "WHY_NOT_IN_BUILD"
++msgid "Not in this build"
++msgstr "本版本无"
++
++#: core/ui/ui_app.c
++msgctxt "KEYFN_TOAST_DGID"
++msgid "DG-ID "
++msgstr "DG-ID "
++
++#: core/ui/ui_app.c
+ msgctxt "VFO_TOAST_COPIED"
+ msgid "Copied to VFO"
+ msgstr "已复制到 VFO"
+@@ -444,11 +459,6 @@
+ msgid "Key saved: OK uses it"
+ msgstr ""
+ 
+-#: core/ui/ui_app.c core/ui/ui_menus.c
+-msgctxt "WHY_NOT_IN_BUILD"
+-msgid "Not in this build"
+-msgstr "本版本无"
+-
+ #: core/ui/ui_app.c
+ msgctxt "WHY_COLOR_CODE_NOT_IN_BUILD"
+ msgid "Color code: not in this build"
+@@ -4659,6 +4669,16 @@
+ msgid "Monitor toggle"
+ msgstr "锁定监听"
+ 
++#: core/ui/ui_menus.c
++msgctxt "KEYFN_VALUE_DGID_UP"
++msgid "DG-ID up"
++msgstr "DG-ID 上"
++
++#: core/ui/ui_menus.c
++msgctxt "KEYFN_VALUE_DGID_DOWN"
++msgid "DG-ID down"
++msgstr "DG-ID 下"
++
+ #: core/ui/ui_menus.c core/ui/ui_screens.c
+ msgctxt "TITLE_EMERGENCY"
+ msgid "Emergency"
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -1105,6 +1105,34 @@
+ 	zone_go((uint16_t)((view->zone_index + n + dir) % n), false);
+ }
+ 
++#if CONFIG_YSF
++// The DG-ID side keys: the next or previous DG-ID of a YSF channel or VFO, 0 to 99 round as the Quick code selector
++// steps it, through the same request. A DG-ID the field holds above 99 (it holds 0 to 127) goes to the end it steps
++// toward. Other modes: a toast, nothing changes
++static void ysf_dgid_step(int dir)
++{
++	if (view->ch.mode != RADIO_MODE_YSF) {
++		ui_toast(TR(KEYFN_WHY_YSF_ONLY, "DG-ID: YSF channels only"));
++		return;
++	}
++	uint32_t cur = view->ysf.rx_dgid, hi = RADIO_YSF_DGID_USER_MAX, next;
++	if (cur > hi)
++		next = dir > 0 ? 0 : hi;
++	else
++		next = (cur + (uint32_t)(dir + (int)hi + 1)) % (hi + 1u);
++	if (!ui_svc_air_code(next)) {
++		ui_toast(TR(WHY_NOT_IN_BUILD, "Not in this build"));
++		return;
++	}
++	static char msg[16];
++	sbuf_t b;
++	sb_init(&b, msg, sizeof msg);
++	sb_str(&b, TR(KEYFN_TOAST_DGID, "DG-ID "));
++	sb_u32(&b, next, 2);
++	ui_toast(msg);
++}
++#endif
++
+ // Copy to VFO (quick tile 4 on a channel, the Copy to VFO key): what is in effect on the channel becomes the VFO's
+ // own settings and the VFO opens on Home. A channel the VFO can't hold is refused with the reason, nothing changes
+ static void copy_to_vfo(void)
+@@ -3102,6 +3130,12 @@
+ 		case ACT_SCAN_SKIP:
+ 			scan_skip_key();
+ 			return;
++#if CONFIG_YSF
++		case ACT_DGID_UP:
++		case ACT_DGID_DOWN:
++			ysf_dgid_step(ev->action == ACT_DGID_UP ? 1 : -1);
++			return;
++#endif
+ 		case ACT_MONITOR_TOGGLE:
+ #if CONFIG_DMR
+ 			if (digital_monitor_mode(view->ch.mode)) {
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -9223,6 +9223,9 @@
+ 					 KEYFN_DMR_REPLAY,
+ #endif
+ 					 KEYFN_SCAN_SKIP, KEYFN_MONITOR_TOGGLE,
++#if CONFIG_YSF
++					 KEYFN_DGID_UP, KEYFN_DGID_DOWN,
++#endif
+ };
+ static const tr_id_t n_keyfn_press[] = { TRN(VALUE_DEFAULT, "Default"),
+ 	TRN(HASH_HOLD_RECENT, "Recent calls"), TRN(HASH_HOLD_ENTER_TG, "Enter talkgroup"), TRN(KEYFN_VALUE_NOTHING, "Nothing"),
+@@ -9250,6 +9253,9 @@
+ #endif
+ 					     TRN(KEYFN_VALUE_SCAN_SKIP, "Scan skip"),
+ 					     TRN(KEYFN_VALUE_MONITOR_TOGGLE, "Monitor toggle"),
++#if CONFIG_YSF
++					     TRN(KEYFN_VALUE_DGID_UP, "DG-ID up"), TRN(KEYFN_VALUE_DGID_DOWN, "DG-ID down"),
++#endif
+ };
+ const char *ui_keyfn_press_name(uint8_t fn)
+ {
+@@ -9278,6 +9284,9 @@
+ 					KEYFN_DMR_REPLAY,
+ #endif
+ 					KEYFN_SCAN_SKIP, KEYFN_MONITOR_TOGGLE,
++#if CONFIG_YSF
++					KEYFN_DGID_UP, KEYFN_DGID_DOWN,
++#endif
+ };
+ static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"),
+ 	TRN(HASH_HOLD_RECENT, "Recent calls"), TRN(HASH_HOLD_ENTER_TG, "Enter talkgroup"), TRN(KEYFN_VALUE_NOTHING, "Nothing"),
+@@ -9304,6 +9313,9 @@
+ #endif
+ 					    TRN(KEYFN_VALUE_SCAN_SKIP, "Scan skip"),
+ 					    TRN(KEYFN_VALUE_MONITOR_TOGGLE, "Monitor toggle"),
++#if CONFIG_YSF
++					     TRN(KEYFN_VALUE_DGID_UP, "DG-ID up"), TRN(KEYFN_VALUE_DGID_DOWN, "DG-ID down"),
++#endif
+ };
+ #endif
+ static const int16_t v_updown[] = { 0, 1, 2 };
+--- a/docs/spec/open-firmware-cps.md
++++ b/docs/spec/open-firmware-cps.md
+@@ -362,7 +362,7 @@
+ | 0x7518 | 1 | Boot screen type: 0x01 text, 0x00 picture. This byte is also the start of the 7 byte boot PIN block read from 0x7518 |
+ | 0x7519 | 1 | Bit 0: boot password (PIN) enabled |
+ | 0x751C | 3 | Boot PIN as BCD digits, high nibble first. A nibble of 0xF ends the PIN. Up to 6 digits |
+-| 0x7524 | 10 x 2 | Quick-key slots (LE). The CPS's function ids there aren't documented here. RadioFoundry uses the slots for its key assignment: slot 0 the marker 0x4B02, slots 1-9 one per assignable key, the press's `keyfn_t` (18 Tone burst, press only; 20 Replay call; 21 Scan skip; 22 Monitor toggle) in the low byte and the long press's in the high byte (`core/input/keyassign.h`, `ui.md` 3.1). Layout 1 (marker 0x4B01, a slot each for the press and long press of three keys) is read and rewritten as layout 2 on the first change |
++| 0x7524 | 10 x 2 | Quick-key slots (LE). The CPS's function ids there aren't documented here. RadioFoundry uses the slots for its key assignment: slot 0 the marker 0x4B02, slots 1-9 one per assignable key, the press's `keyfn_t` (18 Tone burst, press only; 20 Replay call; 21 Scan skip; 22 Monitor toggle; 23 Recent calls; 24 Enter talkgroup; 25 DG-ID up; 26 DG-ID down) in the low byte and the long press's in the high byte (`core/input/keyassign.h`, `ui.md` 3.1). Layout 1 (marker 0x4B01, a slot each for the press and long press of three keys) is read and rewritten as layout 2 on the first change |
+ | 0x7540 | 16 | Boot text line 1 |
+ | 0x7550 | 16 | Boot text line 2 |
+ | 0x7590 | 0x38 | VFO A, channel record format (7.3.3) |
+--- a/docs/spec/ui.md
++++ b/docs/spec/ui.md
+@@ -506,6 +506,7 @@
+ | Replay call (20) | DMR_REPLAY: local replay when built | yes | yes |
+ | Scan skip (21) | SCAN_SKIP: skip the last channel that stopped the active scan until that scan ends; no channel edit | yes | yes |
+ | Monitor toggle (22) | MONITOR_TOGGLE: latch the FM squelch open or closed; toggle digital monitor on digital channels | yes | yes |
++| DG-ID up (25), DG-ID down (26) | DGID_UP, DGID_DOWN (`CONFIG_YSF`): the YSF channel's or VFO's DG-ID one step, 0 to 99 round, through the request the Quick code selector sends (`ui_svc_air_code`); a DG-ID the field holds above 99 goes to the end it steps toward. Other modes: a toast, nothing changes | yes | yes |
+ 
+ POWER, ZONE_UP, ZONE_DOWN, SCAN, SCAN_SKIP, MONITOR_TOGGLE, CALL_BACK, HOME_ZONE, COPY_VFO, VFO_TOGGLE and TALK_LABEL do the same on a press and a long
+ press and work on any screen. LOCK also gets through while the keys are locked, to unlock them. TALK_TARGET opens the picker on
+--- a/docs/user/17-settings.md
++++ b/docs/user/17-settings.md
+@@ -170,8 +170,8 @@
+ | Long press time | 400 to 1200 ms, steps of 100 | 600 ms | How long you hold a key for a long press | Works |
+ | Key repeat | 60 to 300 ms, steps of 20 | 120 ms | The repeat rate of **Up** and **Down** while held | Works |
+ | Up/Down on Home | Channel, Zone, Talk target | Channel | What **Up** and **Down** change on Home. Talk target steps through the channel's contact and its listen list on DMR channels. On FM channels they change the channel | Works |
+-| One row per key, named as on the radio (SK1, SK2, ...) | Default, Nothing, Monitor, Talk target, Power level, Next zone, Prev zone, Scan, Key lock, Home zone, Tone burst, Copy to VFO, VFO/Channel, Call back, TG name / number, Scan skip, Monitor toggle | Default | What a press of the key does. Default is what the [key roles](23-radios.md#key-roles) say. Monitor opens the squelch while you hold the key on FM, and turns digital monitor on or off on DMR. Key lock locks and unlocks the keys. Call back talks to the last call heard. Home zone goes to the codeplug's first zone: put your home zone first in the CPS. Copy to VFO copies the channel to the VFO and opens it ([the VFO](07-channels-zones-vfo.md#copy-a-channel-to-the-vfo)); in the VFO it says "Already in VFO". VFO/Channel goes between the channel and the VFO, as a **VFO/MR** key does ([the VFO](07-channels-zones-vfo.md#the-vfo)). TG name / number switches Home's talk line between the talkgroup's name first and its number first (Settings > Display > Talkgroup name first). The list offers both on radios with a VFO | Works |
+-| The key's name and "hold" (SK1 hold, ...) | Default, Nothing, Talk target, Power level, Next zone, Prev zone, Scan, Emergency, Key lock, Home zone, Copy to VFO, VFO/Channel, Call back, TG name / number, Scan skip, Monitor toggle | Default | What holding the key does. Emergency needs a 1.5 s hold. With Monitor as the press, **Monitor toggle** and **Scan skip** also work on an FM hold. Monitor toggle leaves the squelch open after release; hold it again to close it. Other hold functions work on digital channels | Works |
++| One row per key, named as on the radio (SK1, SK2, ...) | Default, Nothing, Monitor, Talk target, Power level, Next zone, Prev zone, Scan, Key lock, Home zone, Tone burst, Copy to VFO, VFO/Channel, Call back, TG name / number, Scan skip, Monitor toggle, DG-ID up, DG-ID down | Default | What a press of the key does. Default is what the [key roles](23-radios.md#key-roles) say. Monitor opens the squelch while you hold the key on FM, and turns digital monitor on or off on DMR. Key lock locks and unlocks the keys. Call back talks to the last call heard. Home zone goes to the codeplug's first zone: put your home zone first in the CPS. Copy to VFO copies the channel to the VFO and opens it ([the VFO](07-channels-zones-vfo.md#copy-a-channel-to-the-vfo)); in the VFO it says "Already in VFO". VFO/Channel goes between the channel and the VFO, as a **VFO/MR** key does ([the VFO](07-channels-zones-vfo.md#the-vfo)). TG name / number switches Home's talk line between the talkgroup's name first and its number first (Settings > Display > Talkgroup name first). The list offers both on radios with a VFO | Works |
++| The key's name and "hold" (SK1 hold, ...) | Default, Nothing, Talk target, Power level, Next zone, Prev zone, Scan, Emergency, Key lock, Home zone, Copy to VFO, VFO/Channel, Call back, TG name / number, Scan skip, Monitor toggle, DG-ID up, DG-ID down | Default | What holding the key does. Emergency needs a 1.5 s hold. With Monitor as the press, **Monitor toggle** and **Scan skip** also work on an FM hold. Monitor toggle leaves the squelch open after release; hold it again to close it. Other hold functions work on digital channels | Works |
+ 
+ The list has a row pair for each key the menus don't need; [the radio's list](23-radios.md#key-roles) says which. On a
+ radio whose arrows are printed P1 and P2, they have rows too: what you set works on Home, and in the menus they stay
+@@ -191,6 +191,9 @@
+ 
+ **Monitor toggle** is the latched monitor: on FM it keeps the squelch open until toggled off or the ordinary
+ Monitor key is tapped; it is not saved across a restart. On digital channels it toggles digital monitor.
++
++**DG-ID up** and **DG-ID down** step the DG-ID of a YSF channel or VFO from 00 to 99 and round, as the Quick menu's DG-ID does, and show the new one. On other modes they do nothing but say so. They need a build with YSF.
++
+ **Scan skip** omits the last channel that stopped the current scan until that scan ends. Both functions can be
+ assigned to SK1 or SK2, on a press or a hold, without changing the other slot. Existing defaults stay unchanged.
+ 
+--- a/hal/hal_input.h
++++ b/hal/hal_input.h
+@@ -33,6 +33,8 @@
+ 	ACT_DMR_REPLAY,		// play the most recent locally retained DMR voice
+ 	ACT_SCAN_SKIP,		// skip the last channel that stopped this scan
+ 	ACT_MONITOR_TOGGLE,	// latch FM monitor or toggle digital monitor
++	ACT_DGID_UP,		// YSF: the next DG-ID (a side key function, CONFIG_YSF)
++	ACT_DGID_DOWN,		// YSF: the previous DG-ID
+ 	ACT_COUNT
+ } input_action_t;
+ 
+--- a/tests/host/keyassignTest.c
++++ b/tests/host/keyassignTest.c
+@@ -154,12 +154,15 @@
+ 		{ KEYFN_COPY_VFO, 14, ACT_COPY_VFO }, { KEYFN_DUAL_WATCH, 15, ACT_DUAL_WATCH }, { KEYFN_AB, 16, ACT_AB },
+ 		{ KEYFN_VFO_TOGGLE, 17, ACT_VFO_TOGGLE }, { KEYFN_TALK_LABEL, 19, ACT_TALK_LABEL },
+ 		{ KEYFN_SCAN_SKIP, 21, ACT_SCAN_SKIP }, { KEYFN_MONITOR_TOGGLE, 22, ACT_MONITOR_TOGGLE },
++#if CONFIG_YSF
++		{ KEYFN_DGID_UP, 25, ACT_DGID_UP }, { KEYFN_DGID_DOWN, 26, ACT_DGID_DOWN },
++#endif
+ 	};
+ 	// Stored in the codeplug's slots: append only, so every value that shipped keeps its number
+ 	CHECK(KEYFN_DEFAULT == 0 && KEYFN_NONE == 1 && KEYFN_MONITOR == 2 && KEYFN_TALK_TARGET == 3 &&
+ 	      KEYFN_POWER == 4 && KEYFN_ZONE_UP == 5 && KEYFN_ZONE_DOWN == 6 && KEYFN_SCAN == 7 && KEYFN_EMERGENCY == 8);
+ 	CHECK(KEYFN_HEAR_ALL == 9 && KEYFN_MONITOR_LATCH == 10 && KEYFN_DMR_REPLAY == 20);
+-	CHECK(KEYFN_RECENT_CALLS == 23 && KEYFN_ENTER_TG == 24 && KEYFN_COUNT == 25);
++	CHECK(KEYFN_RECENT_CALLS == 23 && KEYFN_ENTER_TG == 24 && KEYFN_DGID_UP == 25 && KEYFN_DGID_DOWN == 26 && KEYFN_COUNT == 27);
+ 	for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+ 		uint16_t s[KEYASSIGN_SLOTS] = { 0 };
+ 		CHECK(t[i].fn == t[i].value);
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -3338,6 +3338,9 @@
+ 	{ "vfokey", ACT_VFO_TOGGLE },		// a VFO/MR key in the board's key map, or a side key set to VFO/Channel
+ 	{ "labelkey", ACT_TALK_LABEL },
+ 	{ "skipkey", ACT_SCAN_SKIP }, { "monkey", ACT_MONITOR_TOGGLE },
++#if CONFIG_YSF
++	{ "dgid+", ACT_DGID_UP }, { "dgid-", ACT_DGID_DOWN },	// side keys set to DG-ID up / down
++#endif
+ 	{ "volkey", ACT_VOLUME },
+ 	{ "0", ACT_DIGIT_0 }, { "1", ACT_DIGIT_1 }, { "2", ACT_DIGIT_2 }, { "3", ACT_DIGIT_3 }, { "4", ACT_DIGIT_4 },
+ 	{ "5", ACT_DIGIT_5 }, { "6", ACT_DIGIT_6 }, { "7", ACT_DIGIT_7 }, { "8", ACT_DIGIT_8 }, { "9", ACT_DIGIT_9 },
+@@ -3347,7 +3350,7 @@
+ {
+ 	if ((action >= ACT_POWER && action <= ACT_VOLUME) || action == ACT_VFO_TOGGLE || action == ACT_DUAL_WATCH ||
+ 	    action == ACT_AB || action == ACT_TALK_TARGET || action == ACT_TALK_LABEL || action == ACT_DMR_REPLAY ||
+-	    action == ACT_SCAN_SKIP || action == ACT_MONITOR_TOGGLE)
++	    action == ACT_SCAN_SKIP || action == ACT_MONITOR_TOGGLE || action == ACT_DGID_UP || action == ACT_DGID_DOWN)
+ 		// any side key can be set to send these; the few-key map has none, but a radio with side keys and no QUICK key
+ 		// is the case the key lock needs on it
+ 		return board.side_key_count != 0 || cur_map == SIM_MAP_F;
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1592,6 +1592,9 @@
+ #if CONFIG_DMR_REPLAY
+ 	  " ok"
+ #endif
++#if CONFIG_YSF
++	  " ok ok"	// DG-ID up and down, the last two values
++#endif
+ 	  , "ok", "set47=0", 1,
+ 	  false },
+ 	{ "K top key hold: TG name / number after call back", "ok 7 8 up up up up up ok ok ok ok ok ok ok ok ok ok ok ok", "ok",
+@@ -1632,6 +1635,16 @@
+ 	{ "K monitor toggle digital again", "monkey", "monkey", "hearall=0 toast=Digital_monitor_off", 1, false },
+ 	{ "K monitor toggle digital long", "", "long:monkey", "hearall=1", 1, false },
+ 	{ "K monitor toggle respects key lock", "lockkey", "monkey", "hearall=0 locked=1", 1, false },
++#if CONFIG_YSF
++	// DG-ID up / down side keys (KEYFN_DGID_UP, KEYFN_DGID_DOWN): the Quick selector's request and range, 00 to 99 round
++	{ "K DG-ID up on a YSF channel", "dlmode:ysf", "dgid+", "aircode=1 toast=DG-ID_01", 1, false },
++	{ "K DG-ID up, long press", "dlmode:ysf", "long:dgid+", "aircode=1", 1, false },
++	{ "K DG-ID down wraps from 00 to 99", "dlmode:ysf", "dgid-", "aircode=99 toast=DG-ID_99", 1, false },
++	{ "K DG-ID up wraps from 99 to 00", "dlmode:ysf quick 2 9 9 ok back", "dgid+", "aircode=0 toast=DG-ID_00", 1, false },
++	{ "K DG-ID down steps back", "dlmode:ysf quick 2 5 ok back", "dgid-", "aircode=4 toast=DG-ID_04", 1, false },
++	{ "K DG-ID up from a menu", "dlmode:ysf ok 7", "dgid+", "aircode=1", 1, false },
++	{ "K DG-ID key on a DMR channel does nothing", "", "dgid+", "toast=DG-ID:_YSF_channels_only mode=dmr", 1, false },
++#endif
+ 	// VFO/Channel (KEYFN_VFO_TOGGLE) sends what a VFO/MR key does, on a press or a long press, on any screen
+ 	{ "K a key set to VFO/Channel", "", "vfokey", "vfo=1 toast=VFO", 1, false },
+ 	{ "K a key set to VFO/Channel, back", "vfokey", "vfokey", "vfo=0 toast=Back_to_channels", 1, false },

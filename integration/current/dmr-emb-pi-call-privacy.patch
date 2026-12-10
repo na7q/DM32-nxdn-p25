@@ -1,0 +1,226 @@
+diff --git a/core/dmr/call/dmr_call.c b/core/dmr/call/dmr_call.c
+index 57accb6..4fb310d 100644
+--- a/core/dmr/call/dmr_call.c
++++ b/core/dmr/call/dmr_call.c
+@@ -88,6 +88,8 @@ static struct {
+ 	uint8_t rx;
+ 	uint8_t call_lc[DMR_LC_BYTES];
+ 	int8_t call_ts;
++	bool emb_private;	// a good EMB PI marked the call while no LC named it (RAS): kept to its end, named or not
++	bool sf_pi;		// a good EMB PI on burst B-E of this superframe: burst F's PI is privacy only then
+ 	bool rx_cc_known;	// view.rx_cc came from a burst that carries a color code (not burst A)
+ 	bool have_index;
+ 	uint8_t next_index;
+@@ -620,6 +622,7 @@ static void rx_end(uint32_t now)
+ 	s.last_call_end_ms = now;
+ 	s.call_end_seen = true;
+ 	s.rx = RXC_NONE;
++	s.emb_private = s.sf_pi = false;
+ 	s.view.rx_decrypt = false;
+ 	s.view.rx_privacy_blocked = false;
+ 	s.have_index = false;
+@@ -673,6 +676,7 @@ static void rx_lc(const uint8_t lc[DMR_LC_BYTES], const dmr_burst_t *b, bool lat
+ 	s.last_rx_ms = now;
+ 	if (new_talker) {
+ 		dmr_ta_reset(&s.ta);
++		s.emb_private = false;
+ 		s.view.rx_decrypt = false;
+ 		s.view.rx_privacy_blocked = false;
+ 		s.view.caller.gps_valid = false;
+@@ -685,7 +689,11 @@ static void rx_lc(const uint8_t lc[DMR_LC_BYTES], const dmr_burst_t *b, bool lat
+ 	c->to_us = !c->group && l.dst == s.cfg.own_id;
+ 	c->fid = l.fid;
+ 	c->svc = l.svc;
+-	bool was_encrypted = (same_voice && c->encrypted) || (late && !continuing && s.le_private);
++	// A good EMB PI in the late entry's run marks only a call no LC names (rx_no_lc: a RAS repeater's). An LC that
++	// decoded names the call's privacy itself: a stray PI in the run must not silence a clear call (#321)
++	if (late && !continuing && s.le_private && l.src == 0 && l.dst == 0)
++		s.emb_private = true;
++	bool was_encrypted = (same_voice && c->encrypted) || s.emb_private;
+ 
+ 	c->encrypted = (l.svc & DMR_SVC_PRIVACY) != 0 || was_encrypted;
+ 	c->emergency = (l.svc & DMR_SVC_EMERGENCY) != 0;
+@@ -860,11 +868,28 @@ static void rx_play(const dmr_burst_t *b, uint32_t now, uint32_t slot)
+ 	s.last_voice_ms = now;
+ 	s.last_voice_slot = slot;
+ 
+-	bool enc = (b->pi && b->crc_ok) || s.view.caller.encrypted;
+-
+-	if (enc && !s.view.caller.encrypted) {
+-		s.view.caller.encrypted = true;
+-		stats.rx_encrypted_calls++;
++	// This burst's privacy. A call its LC named is protected by that LC's privacy service option or its PI header; a
++	// good EMB PI marks only its own burst, as the HR_C7000's PI is unreliable on voice (modem-hrc7000.md 2.7): a
++	// stray one on a clear call withholds that burst, never the rest of the call (#321). A call no LC named (digital
++	// monitor's RAS call) keeps a good EMB PI to its end, named later or not (air-encryption.md, Basic Privacy and RAS).
++	// Burst F's EMB with LCSS 00 and PI 1 is also a reverse channel, which a repeater sends on clear calls (dmr-modem.md,
++	// reverse channel): there PI is privacy only when B-E of the same superframe carried it too
++	if (i == 0)
++		s.sf_pi = false;
++	bool emb_pi = b->pi && b->crc_ok && (i != 5 || s.sf_pi);
++	if (emb_pi && i != 5)
++		s.sf_pi = true;
++	bool named = s.view.caller.src != 0 || s.view.caller.dst != 0;
++
++	if (emb_pi && !named)
++		s.emb_private = true;
++	bool enc = emb_pi || s.emb_private ||
++		   (named ? (s.view.caller.svc & DMR_SVC_PRIVACY) != 0 || s.view.caller.pi_header : s.view.caller.encrypted);
++
++	if (enc != s.view.caller.encrypted) {
++		if (enc && !named)
++			stats.rx_encrypted_calls++;	// a named call is counted from its LC and PI header (rx_lc)
++		s.view.caller.encrypted = enc;
+ 		s.dirty = true;
+ 	}
+ 	bool aes = false;
+@@ -1072,9 +1097,13 @@ static void rx_late_entry(const dmr_burst_t *b, uint32_t now, uint32_t slot)
+ 		s.le_ts = b->ts;
+ 		s.le_run = 1;
+ 	}
++	if (i == 0)
++		s.sf_pi = false;
+ 	if (cc_known(b) && b->crc_ok) {
+ 		s.le_cc = (int8_t)b->cc;
+-		s.le_private |= b->pi;
++		// Burst F's PI alone is a reverse channel, not privacy (rx_play)
++		if (b->pi && i != 5)
++			s.le_private = s.sf_pi = true;
+ 	}
+ 	s.le_held = false;
+ 	s.le_last_index = i;
+diff --git a/docs/spec/air-encryption.md b/docs/spec/air-encryption.md
+index 777ad2f..894a072 100644
+--- a/docs/spec/air-encryption.md
++++ b/docs/spec/air-encryption.md
+@@ -186,7 +186,11 @@ keyring references intact and omit the Basic key number and raw traffic keys.
+ 
+ Motorola Basic Privacy uses the existing AMBE+2 transform. Key 179 uses table seed `0xDCB9`. Digital Monitor
+ can acquire six sequential voice bursts when RAS invalidates the LC. A valid EMB privacy bit stays effective
+-through the rest of that call, including burst A, which carries voice sync in place of EMB. The configured Motorola
++through the rest of that call, including burst A, which carries voice sync in place of EMB, and also once an LC names
++the call. A call whose LC decoded takes its privacy from that LC and its PI header: an EMB privacy bit there marks
++only its own burst, so one stray bit never silences a clear call. Burst F's privacy bit counts only when B-E of
++the same superframe carried one too: alone it is a reverse channel, which repeaters also send on clear calls.
++The configured Motorola
+ Basic key also applies to an unidentified call on the configured color code and slot when the repeater omits the EMB
+ privacy bit. Without signalling an unidentified clear call on the same color code and slot cannot be distinguished
+ from Basic Privacy. A burst from another slot or color code never contributes to an active call's privacy state.
+diff --git a/docs/spec/dmr-voice.md b/docs/spec/dmr-voice.md
+index 8fb6439..389da7c 100644
+--- a/docs/spec/dmr-voice.md
++++ b/docs/spec/dmr-voice.md
+@@ -214,6 +214,11 @@ is XORed onto the 49 AMBE+2 parameter bits of each frame by superframe position:
+ encoder's bits as they are), on RX before the voice sink (after the FEC decode, `core/dmr/ambe/ambeFec.c`). With a key
+ loaded our calls carry FID 0x10 and the privacy service option (0x40), and received calls with the privacy service
+ option (or PI) are descrambled. Without a key such bursts are never played; they count as `rx_enc_dropped`.
++On a call whose LC decoded, the privacy service option and a PI header protect the whole call; an EMB PI bit marks
++only its own burst, so a stray one on a clear call withholds that burst and the rest plays. Only a call no LC names
++(a RAS repeater's, [air-encryption.md](air-encryption.md)) keeps a valid EMB PI for the rest of the call.
++Burst F's PI counts only when bursts B-E of the same superframe carried PI too: alone, LCSS 00 with PI 1 there is a
++reverse channel ([dmr-modem.md](dmr-modem.md)), which a repeater also sends on clear calls.
+ The Home padlock marks Basic Privacy, Enhanced Privacy or AES-256 with a usable transmit key. The transmit screen
+ shows it during encrypted voice PTT. On receive it marks a caller whose protected burst was passed to the voice decoder
+ through the configured privacy path. This is a playback indicator and does not authenticate the key. When the cipher
+diff --git a/tests/host/dmrCallTest.c b/tests/host/dmrCallTest.c
+index 9db3913..adbedc0 100644
+--- a/tests/host/dmrCallTest.c
++++ b/tests/host/dmrCallTest.c
+@@ -2475,6 +2475,88 @@ static void test_privacy_hook(void)
+ 	CHECK(privacy_calls > 0);
+ }
+ 
++// A stray EMB PI bit on a clear call (issue 321): a call its LC named, with no privacy service option and no PI header,
++// takes its privacy from that LC; a voice burst whose EMB says PI (the HR_C7000's PI is unreliable on voice) is
++// withheld alone, and the rest of the call plays. Digital monitor on, as reported, with the header and by late entry
++// (the PI came in the run before burst F's LC). A call no LC named (RAS) still keeps a valid EMB PI for the rest of
++// the call, also once an LC names it (air-encryption.md, Basic Privacy and RAS)
++static void test_stray_emb_pi(void)
++{
++	dmr_call_config_t c = base_cfg();
++	uint8_t lc[9];
++	unsigned frame = 1;
++
++	c.listen.hear_all = c.listen.any_cc = c.listen.both_ts = true;
++	mk_lc(lc, 0, TG_TALK, 9997030);
++	for (int late = 0; late < 2; late++) {
++		setup(&c);
++		if (!late) {
++			rx_header(lc, 1, 0, DMR_SYNC_MS, false);
++			run_ms(60);
++		}
++		for (int sf = 0; sf < 4; sf++)
++			for (int i = 0; i < 6; i++) {
++				rx_voice((uint8_t)i, 1, 0, DMR_SYNC_MS, &frame, i == 5 ? lc : NULL, sf == !late && i == 2);
++				run_ms(60);
++			}
++		// With the header: 24 bursts, the one with PI withheld. Late: played from burst F's LC on (19 bursts)
++		CHECK(sink_log.begins == 1 && sink_log.frames == (late ? 19u : 23u) * 3u);
++		CHECK(V()->caller.src == 9997030 && !V()->caller.encrypted && !V()->rx_privacy_blocked);
++	}
++
++	// A RAS call (no LC decodes) with a key: EMB PI on the second superframe's B; every burst after it is protected
++	c.privacy = privacy_xor;
++	setup(&c);
++	privacy_calls = 0;
++	for (int sf = 0; sf < 3; sf++)
++		for (int i = 0; i < 6; i++) {
++			rx_voice((uint8_t)i, 1, 0, DMR_SYNC_MS, &frame, NULL, sf == 1 && i == 1);
++			run_ms(60);
++		}
++	CHECK(V()->caller.encrypted && V()->caller.src == 0 && V()->caller.dst == 0 && privacy_calls == 11);
++	// ... and still once burst F's LC names the call
++	for (int sf = 0; sf < 2; sf++)
++		for (int i = 0; i < 6; i++) {
++			rx_voice((uint8_t)i, 1, 0, DMR_SYNC_MS, &frame, i == 5 ? lc : NULL, false);
++			run_ms(60);
++		}
++	CHECK(V()->caller.encrypted && V()->caller.src == 9997030 && privacy_calls == 23);
++	// (the LC that names it restarts the sink: two begins, every burst played)
++	CHECK(sink_log.begins == 2 && sink_log.frames == (1u + 12u + 12u) * 3u);
++}
++
++// Burst F's EMB with LCSS 00 and PI 1 is a reverse channel (dmr-modem.md): a repeater sends it on clear calls too. It
++// must never make a clear call private, named by its LC or not (a RAS call heard on digital monitor), with the header
++// or by late entry (issue 321): every burst plays as it does with no reverse channel at all
++static void test_reverse_channel_pi(void)
++{
++	dmr_call_config_t c = base_cfg();
++	uint8_t lc[9];
++	unsigned frame = 1;
++
++	c.listen.hear_all = c.listen.any_cc = c.listen.both_ts = true;
++	mk_lc(lc, 0, TG_TALK, 9997030);
++	for (int kind = 0; kind < 3; kind++) {	// 0 with its header, 1 late entry, 2 no LC decodes (RAS)
++		unsigned frames[2];
++		for (int rc = 0; rc < 2; rc++) {
++			setup(&c);
++			if (kind == 0) {
++				rx_header(lc, 1, 0, DMR_SYNC_MS, false);
++				run_ms(60);
++			}
++			for (int sf = 0; sf < 4; sf++)
++				for (int i = 0; i < 6; i++) {
++					rx_voice((uint8_t)i, 1, 0, DMR_SYNC_MS, &frame, i == 5 && kind != 2 ? lc : NULL,
++						 rc && i == 5);
++					run_ms(60);
++				}
++			frames[rc] = sink_log.frames;
++			CHECK(!V()->caller.encrypted && !V()->rx_privacy_blocked);
++		}
++		CHECK(frames[0] > 0 && frames[1] == frames[0]);
++	}
++}
++
+ // An emergency call (docs/spec/dmr-emergency.md 3): the emergency service option in the voice LC headers, the embedded
+ // LC and the terminator, sent with impolite access as the radio core sets it in emergency
+ static void test_emergency_tx(void)
+@@ -3898,6 +3980,8 @@ int main(void)
+ 	test_late_entry();
+ 	test_alias_and_privacy();
+ 	test_privacy_hook();
++	test_stray_emb_pi();
++	test_reverse_channel_pi();
+ 	test_emergency_tx();
+ 	test_impolite_over_call();
+ 	test_modem_color_code();
