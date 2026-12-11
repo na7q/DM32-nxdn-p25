@@ -299,6 +299,11 @@ Usa el ID del commit del fork (el comentario del ZIP de GitHub) y su fecha Unix 
 
 La imagen queda en `build/current/build/dm32/rfoundry_dm32.bin`. Detalle del cifrado: `docs/spec/air-encryption.md` dentro del árbol `build/current`.
 
+**Burbujas rosa** es el estilo visual predeterminado. En **Ajustes › Pantalla › Estilo visual** hay nueve
+paletas de burbujas más y se pueden elegir los diseños anteriores. RadioFoundry y Factory Classic usan rosa
+con el tema predeterminado. Noche, Alto contraste y Negro/naranja siguen disponibles como temas de pantalla.
+P25 Fase 2 usa las mismas paletas con una variante compacta que reutiliza los menús y la doble escucha existentes.
+
 El flasher ofrece **Completa**, **Multimodo** (FM, DMR, P25, NXDN y YSF) y **DMR + FM**. Las tres conservan APRS.
 Para compilar una de ellas, usa `--variant full`, `--variant multimode` o `--variant dmr-fm`. Las variantes reducidas
 quedan en `build/current/build/dm32-<variante>/rfoundry_dm32.bin`.

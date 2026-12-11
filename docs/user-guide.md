@@ -48,6 +48,15 @@ for which the tuner rejects the frequency leaves the receiver on control. To rea
 `python3 tools/rfoundry_debug.py view --section nxdn_trunk` from the composed RadioFoundry tree. The firmware
 handles voice. Data, status and short-message transactions use other NXDN services.
 
+## Frequency Copy on the DM-32UV
+
+On the listening radio, select an FM channel or set the VFO to FM in the band to search. Open **Tools → Frequency Copy**
+and transmit nearby in FM on the other radio. The copy tool searches 136–174 MHz or 400–480 MHz, according to the
+selected band. It displays the detected frequency and any standard CTCSS or DCS tone it finds.
+
+Choose **Save RX Only** to create a new FM memory with the detected receive frequency and tone. Add it to a zone
+from the channel editor. Leaving the tool restores the channel you were using.
+
 ## Aviation AM receive
 
 Air band (108-136 MHz) is received in AM with a dedicated filter and an automatic gain loop that keeps the AM

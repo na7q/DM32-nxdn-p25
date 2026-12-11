@@ -450,8 +450,20 @@ def prepare(tree, dstar=False):
 	run('git', 'apply', '--binary', PATCH_DIR / 'stock-dcs-bcd.patch', cwd=tree)
 	# DMR without an AES engine (DMR + FM preset): refuse AES and Enhanced Privacy channels with the mode reason (#338)
 	run('git', 'apply', '--binary', PATCH_DIR / 'dmr-aes-not-in-build.patch', cwd=tree)
-	# The fork already has scan lists for its expanded DM32 codeplug. Keep that implementation.
-	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
+	# DMR: once an LC names a call only its privacy option and a PI header decide; the EMB PI bit is not privacy (#321)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dmr-emb-pi-named-call.patch', cwd=tree)
+	# VFO: manual AM on every receivable frequency and the 25/8.33 kHz airband step setting (#346, #347)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'vfo-am-rx-and-airband-step.patch', cwd=tree)
+	# Zone scan: dwell on the control channel of a P25 trunked channel (#324)
+	run('git', 'apply', '--binary', PATCH_DIR / 'p25-trunk-zone-scan.patch', cwd=tree)
+	# The graphics tests link radio_am.c, which now calls radio_bcast_band
+	run('git', 'apply', '--binary', PATCH_DIR / 'vfo-am-rx-gfx-link.patch', cwd=tree)
+	# AUTO acquisition and the adaptive empty-stop path shared by VFO and zone scans
+	run('git', 'apply', '--binary', PATCH_DIR / 'auto-scan-acquisition.patch', cwd=tree)
+	# DM32's hardware-assisted FM frequency and tone capture
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'frequency-copy.patch', cwd=tree)
+	if dstar:
+		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-tx-gmsk.patch', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 
@@ -504,6 +516,8 @@ def main():
 	                help='enable a module (repeatable; Frequency Scan and Morse are already on): ' + ', '.join(EXPERIMENTAL_MODULES))
 	ap.add_argument('--dstar', action=argparse.BooleanOptionalAction, default=True,
 	                help='build experimental D-STAR DV for the VFO and stored channels (RF unverified)')
+	ap.add_argument('--dstar-tx-gmsk', action='store_true',
+	                help='use the experimental Gaussian D-STAR transmitter through the modem FM sample RAM')
 	ap.add_argument('--no-m17', action='store_true', help='build with CONFIG_M17=n (M17 voice; Codec 2 real time on the MCU unverified)')
 	ap.add_argument('--no-mdc1200', action='store_true', help='build with CONFIG_MDC1200=n (MDC-1200 ID on FM channels)')
 	ap.add_argument('--p25-phase2', action='store_true',
@@ -530,7 +544,6 @@ def main():
 			ap.error('--build-tag must contain 1 to 6 lowercase letters or digits')
 		version += '-' + args.build_tag
 	check_monitor_cw()
-	tree = (args.tree or ROOT / 'build' / ('p25-phase2' if args.p25_phase2 else 'current')).resolve()
 	disabled = set(args.without)
 	if not args.dstar or args.variant != 'full' or 'p25' in disabled:
 		disabled.add('dstar')
@@ -541,19 +554,32 @@ def main():
 	if args.no_mdc1200 or 'aprs' in disabled:
 		disabled.add('mdc1200')
 	dstar = 'dstar' not in disabled
+	if args.dstar_tx_gmsk and not dstar:
+		ap.error('--dstar-tx-gmsk requires the full build with D-STAR enabled')
+	build_tree = 'p25-phase2' if args.p25_phase2 else 'current'
+	if args.dstar_tx_gmsk:
+		build_tree += '-dstar-gmsk'
+	tree = (args.tree or ROOT / 'build' / build_tree).resolve()
 	prepare(tree, dstar)
 	if args.p25_phase2:
 		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2.patch', cwd=tree)
+		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-follow-clock.patch', cwd=tree)
 		if args.p25_phase2_calibration:
 			from p25_phase2_profiles import write_profiles
 			try:
 				write_profiles(tree, 'dm32', args.p25_phase2_calibration)
 			except (KeyError, OSError, TypeError, ValueError) as error:
 				ap.error(str(error))
+	for patch in ('ui-bubble-palettes.patch', 'startup-cat.patch'):
+		run('git', 'apply', '--binary', '-C1', PATCH_DIR / patch, cwd=tree)
+	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	p25_phase2_options = ()
 	if args.p25_phase2:
 		version += '-p25p2'
 		p25_phase2_options = ('CONFIG_P25=y', 'CONFIG_P25_TRUNK=y', 'CONFIG_DMR_REPLAY=n', 'CONFIG_AIR_RAW=n')
+	if args.dstar_tx_gmsk:
+		# The CPS firmware-version field carries at most 15 characters.
+		version = version[:7] + '-p2gmsk' if args.p25_phase2 else version + '-gmsk'
 	# Reserve more main RAM for the private D-STAR build while keeping the host link and APRS enabled.
 	dstar_options = ('CONFIG_NET_HTTP=n', 'CONFIG_SFR=n') if dstar or 'satellite' in args.with_modules or args.p25_phase2 else ()
 	variant = ('VARIANT=' + args.variant,) if args.variant != 'full' else ()
@@ -562,12 +588,15 @@ def main():
 		variant_suffix = '' if args.variant == 'full' else '-' + args.variant
 		bench_options = (f'BUILD=build/dm32{variant_suffix}-bench-1p25m',)
 		version += '-bench-1p25m'
-	custom = args.without or args.with_modules or not args.dstar or args.no_m17 or args.no_mdc1200 or bench_options or args.p25_phase2
+	custom = (args.without or args.with_modules or not args.dstar or args.no_m17 or args.no_mdc1200 or bench_options
+	          or args.p25_phase2 or args.dstar_tx_gmsk)
 	preset = 'custom' if custom else args.variant
 	options = {name: 'n' for key, name in OPTIONAL_MODULES.items() if key in disabled}
 	options['M17'] = 'n' if 'm17' in disabled else 'y'
 	options['MDC1200'] = 'n' if 'mdc1200' in disabled else 'y'
 	options['DSTAR'] = 'y' if dstar else 'n'
+	if args.dstar_tx_gmsk:
+		options['DSTAR_TX_GMSK'] = 'y'
 	options.update({name: 'y' if key in args.with_modules or (key in SIGNAL_MODULES and key not in disabled)
 	                else 'n' for key, name in EXPERIMENTAL_MODULES.items()})
 	run('make', '-j%d' % args.jobs, 'BOARD=dm32', 'CROSS=' + args.cross, 'GITVERSION=' + version,

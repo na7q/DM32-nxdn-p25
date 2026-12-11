@@ -19,6 +19,21 @@ profile. Do not substitute an unverified FD6818 register value or change
 deviation to imitate a narrower receive filter. Occupied bandwidth and actual
 filter response still require measurements on hardware.
 
+### Gaussian transmit waveform
+
+With D-STAR enabled, the firmware sends the 4800-symbol/s stream through the
+HR_C7000 FM sample RAM with BT 0.5 Gaussian pulse shaping. It bypasses the FM
+voice filter and pre-emphasis and scales the calibrated two-point modulator
+setting for the profile's nominal ±1.2 kHz. The sample path's actual RF gain
+and frequency response still need measurement. Build with
+`MAKEFLAGS=CONFIG_DSTAR_TX_GMSK=n python3 tools/build_current.py --tree build/dstar-rrc`
+to compare with the modem's original DMR pulse filter.
+
+For a bench comparison, record DM32 and Icom IQ at the same tuned frequency,
+receiver bandwidth and gain. Compare carrier offset, symbol deviation and
+occupied bandwidth, and verify that the Icom decodes the opening header and
+continuous voice.
+
 The incoming source appears on the home screen after a valid header. The VFO
 and channels with both repeater fields blank use direct routing. With URCALL
 blank, the radio sends `CQCQCQ`.
