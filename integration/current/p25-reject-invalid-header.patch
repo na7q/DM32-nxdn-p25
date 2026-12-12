@@ -1,0 +1,34 @@
+--- a/core/p25/p25_call.c
++++ b/core/p25/p25_call.c
+@@ -122,21 +122,21 @@
+ #endif
+ 	switch (u->duid) {
+ 	case P25_DUID_HDU:
+-		// A header opens a call, also on top of one whose terminator was missed
++		// Preserve any active call until the new header's payload is verified.
++		if (p25_hdu_get(u->air, buf) < 0)
++			return;
+ 		call_end(c);
+ 		call_start(c, u, false);
+ 		fresh = true;
+-		if (p25_hdu_get(u->air, buf) >= 0) {
+-			c->call.have_alg = true;
+-			c->call.algid = buf[10];
+-			c->call.kid = (uint16_t)(buf[11] << 8 | buf[12]);
+-			c->call.lc.mfid = buf[9];
+-			c->call.lc.tgid = (uint16_t)(buf[13] << 8 | buf[14]);
++		c->call.have_alg = true;
++		c->call.algid = buf[10];
++		c->call.kid = (uint16_t)(buf[11] << 8 | buf[12]);
++		c->call.lc.mfid = buf[9];
++		c->call.lc.tgid = (uint16_t)(buf[13] << 8 | buf[14]);
+ #if CONFIG_AIR_AES
+-			if (p25_cipher_key_bytes(c->call.algid))
+-				mi_take(c, buf);	// the first superframe's indicator
++		if (p25_cipher_key_bytes(c->call.algid))
++			mi_take(c, buf);	// the first superframe's indicator
+ #endif
+-		}
+ 		break;
+ 	case P25_DUID_LDU1:
+ 	case P25_DUID_LDU2:

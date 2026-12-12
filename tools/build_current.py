@@ -410,6 +410,7 @@ def prepare(tree, dstar=False):
 	              'morse-audio-receive.patch', 'morse-rx-source-ui.patch', 'morse-request-test.patch'):
 		run('git', 'apply', '--binary', PATCH_DIR / patch, cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'ysf-station-info.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'ysf-voice-start.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'auto-digital.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / ('auto-digital-dstar.patch' if dstar else 'auto-digital-nodstar.patch'), cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'auto-mappings.patch', cwd=tree)
@@ -462,8 +463,16 @@ def prepare(tree, dstar=False):
 	run('git', 'apply', '--binary', PATCH_DIR / 'auto-scan-acquisition.patch', cwd=tree)
 	# DM32's hardware-assisted FM frequency and tone capture
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'frequency-copy.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'fd6818-dcs-copy.patch', cwd=tree)
+	# Home names the last P25 and NXDN call, a scan says SCAN not DMon (#363); the channel editor offers dPMR (#362)
+	run('git', 'apply', '--binary', PATCH_DIR / 'ui-air-last-heard-scan-word-dpmr.patch', cwd=tree)
 	if dstar:
 		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-tx-gmsk.patch', cwd=tree)
+		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-rfb-interop.patch', cwd=tree)
+		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-rfa-2100.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'talkaround-key-vfo-home.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'battery-poll.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'p25-trunk-display.patch', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 
@@ -520,10 +529,12 @@ def main():
 	                help='use the experimental Gaussian D-STAR transmitter through the modem FM sample RAM')
 	ap.add_argument('--no-m17', action='store_true', help='build with CONFIG_M17=n (M17 voice; Codec 2 real time on the MCU unverified)')
 	ap.add_argument('--no-mdc1200', action='store_true', help='build with CONFIG_MDC1200=n (MDC-1200 ID on FM channels)')
+	ap.add_argument('--weak-uhf-rx', action=argparse.BooleanOptionalAction, default=True,
+	                help='experimental adaptive receive gain on 600-900 MHz (default on)')
 	ap.add_argument('--p25-phase2', action='store_true',
 	                help='enable experimental P25 Phase 2 trunked voice')
 	ap.add_argument('--p25-phase2-calibration', type=Path, metavar='FILE',
-	                help='measured per-board RF profiles for Phase 2 transmit')
+	                help='override the measured Phase 2 TX profiles in targets/dm32-p25-phase2-tx.json')
 	ap.add_argument('--bench-tx-1p25m', action='store_true',
 	                help='write the 220–230 MHz bench build with a separate name and output directory')
 	ap.add_argument('--monitor-cw-tests-only', action='store_true',
@@ -560,18 +571,42 @@ def main():
 	if args.dstar_tx_gmsk:
 		build_tree += '-dstar-gmsk'
 	tree = (args.tree or ROOT / 'build' / build_tree).resolve()
-	prepare(tree, dstar)
+	# Release presets share the same prepared source tree; CONFIG_DSTAR selects what is compiled.
+	prepare(tree, dstar=True)
 	if args.p25_phase2:
 		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2.patch', cwd=tree)
+		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-rx-acquisition.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-follow-clock.patch', cwd=tree)
-		if args.p25_phase2_calibration:
+		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-sync-fade.patch', cwd=tree)
+		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-display-test.patch', cwd=tree)
+		run('git', 'apply', '--binary', PATCH_DIR / 'p25-retry-voice-tap.patch', cwd=tree)
+		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-factory-tx.patch', cwd=tree)
+		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-build-budget.patch', cwd=tree)
+		calibration = args.p25_phase2_calibration
+		default_calibration = ROOT / 'targets' / 'dm32-p25-phase2-tx.json'
+		if calibration is None and default_calibration.is_file():
+			calibration = default_calibration
+		if calibration is not None:
 			from p25_phase2_profiles import write_profiles
 			try:
-				write_profiles(tree, 'dm32', args.p25_phase2_calibration)
+				write_profiles(tree, 'dm32', calibration)
 			except (KeyError, OSError, TypeError, ValueError) as error:
-				ap.error(str(error))
-	for patch in ('ui-bubble-palettes.patch', 'startup-cat.patch'):
+				ap.error(f'P25 Phase 2 TX calibration {calibration}: {error}')
+	if args.weak_uhf_rx:
+		run('git', 'apply', '--binary', PATCH_DIR / 'weak-uhf-rx.patch', cwd=tree)
+	for patch in ('ui-bubble-palettes.patch', 'startup-cat.patch', 'ui-bubble-light-pink.patch'):
 		run('git', 'apply', '--binary', '-C1', PATCH_DIR / patch, cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'zone-history-reception.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'p25-retry-rx-open.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'nxdn-passive-type-d.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'broadcast-rds.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'codec2-share-q15-rom.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'reject-erased-modulation.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'rfkv-tag-continuation.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'ysf-vw-mic-start.patch', cwd=tree)
+	# FM: reject isolated noise spikes on DM32 and hold a new dual-watch reply before the next peek.
+	run('git', 'apply', '--binary', PATCH_DIR / 'fm-rx-continuity.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'p25-reject-invalid-header.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	p25_phase2_options = ()
 	if args.p25_phase2:
