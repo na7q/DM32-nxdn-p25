@@ -361,7 +361,6 @@ def prepare(tree, dstar=False):
 	run('git', 'apply', '--binary', PATCH_DIR / 'mike-scan2-forward.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'battery-saver-ratios.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'battery-saver-long-ratios.patch', cwd=tree)
-	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'focused-menu-scroll.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'hash-hold-talkgroup.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'keypad-shortcuts.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'keypad-shortcut-actions.patch', cwd=tree)

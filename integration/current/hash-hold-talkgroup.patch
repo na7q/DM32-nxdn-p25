@@ -703,20 +703,18 @@
  
  static void no_battery_checks(void)
  {
-@@ -3062,6 +3098,9 @@
+@@ -3062,5 +3098,8 @@
  	factory_classic_checks();
  	battery_saver_choices();
- 	focused_menu_scroll();
 +#if CONFIG_KEY_ASSIGN && CONFIG_DMR
 +	hash_hold_shortcuts();
 +#endif
  	factory_menu_icon_checks();
  	factory_digital_checks();
  	factory_wiresx_checks();
-@@ -3161,6 +3200,9 @@
+@@ -3161,5 +3200,8 @@
  	no_battery_checks();
  	battery_saver_choices();
- 	focused_menu_scroll();
 +#if CONFIG_KEY_ASSIGN && CONFIG_DMR
 +	hash_hold_shortcuts();
 +#endif

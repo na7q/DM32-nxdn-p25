@@ -22,10 +22,11 @@
  	char value[44];		// may hold text alternates (font.h); an empty last alternate leaves the value out
 --- a/core/ui/ui_screens.c
 +++ b/core/ui/ui_screens.c
-@@ -5698,6 +5698,16 @@
+@@ -5698,6 +5698,17 @@
  			rf = L->tiny;
  #endif
- 		int text_y = ry + (row_h - rf->h) / 2, right = w - (kawaii() ? 8 : 0);
+-		row_text(rf, x, ry + (row_h - rf->h) / 2, w - (kawaii() ? 8 : 0), it.label, val, fg, vfg,
++		int text_y = ry + (row_h - rf->h) / 2, right = w - (kawaii() ? 8 : 0);
 +		if (it.flags & UI_ITEM_CHECK) {
 +			// Seven pixels wide, with space for the list's right-edge scroll marks.
 +			right -= 12;
@@ -36,9 +37,10 @@
 +			for (int j = 0; j < 5; j++)
 +				gfx_fill(mark_x + 2 + j, mark_y + 4 - j, 1, 2, vfg);
 +		}
- 		bool preview = (it.flags & UI_ITEM_PREVIEW) != 0;
- 		if (focus && l->scroll_focus && !preview && scroll_menu_row(rf, x, text_y, right, &it, val, i, s->now_ms, fg, vfg)) {
- 			scrolling = true;
++		row_text(rf, x, text_y, right, it.label, val, fg, vfg,
+ 			(it.flags & UI_ITEM_PREVIEW) != 0);
+ 	}
+ 	// Scroll marks: more above / below
 --- a/tests/host/uiFlowTest.c
 +++ b/tests/host/uiFlowTest.c
 @@ -1375,7 +1375,7 @@
