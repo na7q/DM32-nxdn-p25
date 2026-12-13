@@ -1746,6 +1746,20 @@
     "DM-1701": "2,780*"
    },
    "notes": "Bench only, never in a release (debuglink.md 3.28)"
+  },
+  {
+   "name": "P25_PHASE2",
+   "needs": {
+    "all": [
+     "P25_TRUNK"
+    ],
+    "any": []
+   },
+   "bytes": {},
+   "notes": "",
+   "title": "P25 Phase 2 reception (experimental)",
+   "group": "Radio and voice",
+   "help": "experimental TDMA voice reception on P25T channels; Phase 2 transmit requires a measured RF profile for the radio"
   }
  ],
  "reported": []

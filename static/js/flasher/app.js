@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 lyra XE1POC (changes)
 // The web flasher: a step-by-step page over the modules beside it. Three tasks:
 //
 //   update    a radio that runs RadioFoundry: connect once, keep its build (or edit it), write the current release
@@ -21,45 +22,46 @@ import { supportAfterSuccess } from "../support.js?v=10ba9525e4";
 import { hex, sha256, toHex, fromHex, startsWith, sleep } from "./bytes.js?v=c16ffd9bbf";
 import { unzip } from "./zip.js?v=c16ffd9bbf";
 import * as stockfw from "./stockfw.js?v=c16ffd9bbf";
-import { openVendorFile, describe as describeVendorFile, analysisCandidate, offerFile, logId, whyNot } from "./vendorfile.js?v=c16ffd9bbf";
+import { openVendorFile, describe as describeVendorFile, analysisCandidate, offerFile, logId, whyNot } from "./vendorfile.js?v=45dbaf244e";
 import { pickProblem, errorProblem, vendorContext, supportedFiles, foldSupported, keepNote, nowFor, nowChoice, OFFER } from "./explain.js?v=c16ffd9bbf";
 import { confirmNoCodec } from "./nocodec.js?v=c16ffd9bbf";
 import { makePlan, KEEP, MERGE } from "./plan.js?v=c16ffd9bbf";
 import { radioPicture, holdKeys, hasNoScreen } from "./radiotop.js?v=c16ffd9bbf";
 import { validRef, refShort, defaultRef, firmwareName, betaLink } from "./version.js?v=c16ffd9bbf";
-import { verify, segments, forDevBuild } from "./manifest.js?v=c16ffd9bbf";
+import { verify, segments, forDevBuild } from "./manifest.js?v=885d0048e2";
 import { Dfu, DfuError, NormalModeError, WebUsbTransport, checkKey, usbSupported } from "./dfu.js?v=c16ffd9bbf";
-import { Link, LinkError, CableError, SerialStream, RFOUNDRY_USB, RFOUNDRY_NET, probe, whyNoAnswer, noAnswerKey, serialSupported, serialApi, browserErrorKey, knownRadioPort } from "./link.js?v=c16ffd9bbf";
-import { readRadio, makeBundle, openBundle, bundleFolder, notBundle, bundleName, describeFirmware, CODEPLUG_SPAN } from "./backup.js?v=c16ffd9bbf";
-import { targets, planInternal, planStock, codeplugSectors, writeCodeplug, codeplugLayout } from "./restore.js?v=1c017b3d05";
+import { Link, LinkError, CableError, SerialStream, RFOUNDRY_USB, RFOUNDRY_NET, probe, whyNoAnswer, noAnswerKey, serialSupported, serialApi, browserErrorKey, knownRadioPort } from "./link.js?v=7d53ac3c88";
+import { readRadio, makeBundle, openBundle, bundleFolder, notBundle, bundleName, describeFirmware, CODEPLUG_SPAN } from "./backup.js?v=45dbaf244e";
+import { targets, planInternal, planStock, codeplugSectors, writeCodeplug, codeplugLayout } from "./restore.js?v=45dbaf244e";
 import { Selection } from "./select.js?v=c16ffd9bbf";
 import { codecPresent, decideCodec, DecisionError } from "./decide.js?v=c16ffd9bbf";
 import { tooBig } from "./buildfit.js?v=c16ffd9bbf";
 import { suggestPack, packCode, startCode, startLanguages, startLanguage, setStartLanguage } from "./langsuggest.js?v=c16ffd9bbf";
 import { readBootKey } from "./bootkey.js?v=c16ffd9bbf";
 import { codecSegments, loadCodec, readCodec, saveCodec } from "./codecsave.js?v=c16ffd9bbf";
-import { FakeRadio, simulation, randomBytes, rng } from "./fake.js?v=c16ffd9bbf";
+import { FakeRadio, simulation, randomBytes, rng } from "./fake.js?v=45dbaf244e";
 import { t, tOr, num, LANG, ROOT, HOME, h, download, filePicker, progressBar, stopBars, logBox, notice, button, spinner, panel, localTime, partNames, barsRunning } from "./dom.js?v=c16ffd9bbf";
 import { stepHistory } from "./stephistory.js?v=c16ffd9bbf";
-import * as c7ui from "./c7000ui.js?v=c49d878a5f";
-import { variantWarning, variantVerdict } from "./iapui.js?v=c16ffd9bbf";
+import * as c7ui from "./c7000ui.js?v=45dbaf244e";
+import { variantWarning, variantVerdict } from "./iapui.js?v=45dbaf244e";
 import { groups as variantGroups } from "./variant.js?v=c16ffd9bbf";
-import { FakeC7000, c7000Simulation, fakeC7000Options } from "./fakec7000.js?v=c16ffd9bbf";
+import { FakeC7000, c7000Simulation, fakeC7000Options } from "./fakec7000.js?v=45dbaf244e";
 import { APP_ENTRY } from "./iap.js?v=c16ffd9bbf";
-import { slotBytes, locateCodec } from "./c7000.js?v=c16ffd9bbf";
-import { Stub, StubError } from "./stub.js?v=c16ffd9bbf";
-import { F4Stub, f4Image, registerShort, withCodec } from "./f4stub.js?v=c16ffd9bbf";
-import { f4LoaderReader } from "./readers.js?v=c16ffd9bbf";
+import { slotBytes, locateCodec } from "./c7000.js?v=45dbaf244e";
+import { Stub, StubError } from "./stub.js?v=45dbaf244e";
+import { F4Stub, f4Image, registerShort, withCodec } from "./f4stub.js?v=45dbaf244e";
+import { f4LoaderReader } from "./readers.js?v=45dbaf244e";
 import * as openfw from "./openfw.js?v=c16ffd9bbf";
 import { register, backendOf, bundleBackend, allBackends } from "./backends.js?v=c16ffd9bbf";
 import * as diag from "../diag.js?v=c16ffd9bbf";
 import { initReporting, reportLine, reportingActive, errorNotice, reportButton, setAdapter } from "../report.js?v=c16ffd9bbf";
-import * as adapter from "./adapter.js?v=c16ffd9bbf";
-import * as crumbs from "./trail.js?v=c16ffd9bbf";
-import { missingApi, kitPanel, kitLine } from "./manual.js?v=c16ffd9bbf";
+import * as adapter from "./adapter.js?v=9e66d8c399";
+import * as crumbs from "./trail.js?v=45dbaf244e";
+import { missingApi, kitPanel, kitLine } from "./manual.js?v=f4df8634cb";
 import { showBetaNotice } from "./beta.js?v=c16ffd9bbf";
 import { DROP_OK, START_KEEP, currentBuild, planUpdate } from "./update.js?v=c16ffd9bbf";
-import { availableModules, customFirmwareRelease, isStandardPreset, localBuildCommand, moduleEnabled, moduleMissingDependency, moduleOmissions } from "./custommodes.js?v=8d01b5d2f8";
+import { loadReleaseCatalog } from "./releases.js?v=9edbe74371";
+import { availableModules, customFirmwareRelease, hasDstarGaussianTx, isPhase2Release, isStandardPreset, localBuildCommand, moduleEnabled, moduleMissingDependency, moduleOmissions, phase2Omissions, preferredFirmwarePreset } from "./custommodes.js?v=3ec0737735";
 import { readDfuInfo, choiceFor, hwoptAction, pendingHwopt, majorsFor, runsOriginal, BOOTLOADER } from "./origversion.js?v=c16ffd9bbf";
 import { readOriginal, deviceKind, spiSeconds, Guard } from "./origbackup.js?v=c16ffd9bbf";
 import { toSerial, CLICK_WAIT_MS } from "./netmode.js?v=c16ffd9bbf";
@@ -392,38 +394,21 @@ const backend = () => backendOf(S.radio);
 // A radio without a display: what the page tells the user to look at can't be its screen
 const noScreen = () => hasNoScreen(S.radio);
 
-
-async function loadReleaseCatalog(fresh = false) {
-	// The sync workflow updates the Git branch before a Pages deployment can serve the same firmware files.
-	const roots = [ROOT];
-	const catalogs = await Promise.allSettled(roots.map(async (releaseRoot) => {
-		const query = fresh ? `?check=${Date.now()}` : "";
-		const res = await fetch(`${releaseRoot}data/releases.json${query}`, {
-			cache: fresh ? "no-store" : "default",
-			signal: AbortSignal.timeout(4500),
-		});
-		if (!res.ok) throw new Error(`releases.json: HTTP ${res.status}`);
-		const { releases } = await res.json();
-		if (!Array.isArray(releases)) throw new Error("Invalid firmware catalog");
-		return { releases, releaseRoot };
-	}));
-	const valid = catalogs.filter((result) => result.status === "fulfilled").map((result) => result.value);
-	if (!valid.length) throw catalogs[0].reason;
-	return valid.sort((left, right) => (right.releases[0]?.git_time || 0) - (left.releases[0]?.git_time || 0)
-		|| right.releases.length - left.releases.length)[0];
-}
-
 async function loadData() {
 	const get = async (name) => (await fetch(`${ROOT}data/${name}`)).json();
-	const [radios, features, variants, fb, site, catalog] = await Promise.all([
-		...["radios.json", "features.json", "variants.json", "flash-boards.json", "site.json"].map(get),
-		loadReleaseCatalog(),
+	const [radios, features, variants, fb, site, dm36, releases] = await Promise.all([
+		...["radios.json", "features.json", "variants.json", "flash-boards.json", "site.json", "flash-dm36.json"].map(get),
+		loadReleaseCatalog(ROOT),
 	]);
+	Object.assign(fb.boards, dm36.boards);
+	Object.assign(fb.c7000.boards, dm36.c7000.boards);
+	fb.c7000.profiles.push(...dm36.c7000.profiles);
+	Object.assign(fb.c7000.codec_maps, dm36.c7000.codec_maps);
 	// repository texts in the page's language where the catalog overrides them (feature.<SWITCH>.*, variant.<id>.*)
 	const feats = features.features.map((f) => ({ ...f, title: tOr(`feature.${f.name}.title`, f.title), help: tOr(`feature.${f.name}.help`, f.help) }));
 	const vars = variants.variants.map((v) => ({ ...v, title: tOr(`variant.${v.id}.title`, v.title), summary: tOr(`variant.${v.id}.summary`, v.summary) }));
 	return { radios: radios.radios, features: feats, groups: features.groups, reported: features.reported || [],
-		variants: vars, fb, site, ...catalog };
+		variants: vars, fb, site, releases };
 }
 
 const fb = () => (S.sim ? S.sim.fb : S.data.fb);
@@ -447,7 +432,7 @@ register({
 
 // The STM32F4 loader route (f4stub.js): the radio runs RadioFoundry with stub entry and its codec, the image leaves the codec
 // alone, and nobody asked for a bootloader mode. Everything else, a stock radio first of all, uses the bootloader.
-const f4Board = () => fb().f4stub?.boards[S.board?.id];
+const f4Board = () => S.radio?.flash.dfu_only ? null : fb().f4stub?.boards[S.board?.id];
 // A chip whose flash size register reads less than the firmware's flash: the loader would refuse the top sectors
 const shortRegister = () => !!(f4Board() && S.now?.kind === "rfoundry" && registerShort(S.now.flashKb, f4Board().owned));
 // The radio reports a codec where an earlier release kept it (board.codec.former): partly in flash this release's
@@ -474,16 +459,22 @@ const f4StubJson = async () => (f4Json ||= await (await fetch(`${ROOT}data/f4-st
 // running RadioFoundry reports by its debug link name
 const buildOptions = () => S.radio?.flash.build_options || [];
 const optionsChosen = () => buildOptions().every((o) => S.buildOptions?.[o.name]);
+const probedOption = (option, probe) => option.values.find((value) => value.board_name === probe.board);
+function radioFromProbe(p) {
+	return S.data.radios.find((radio) => S.data.fb.boards[radio.flash.board]?.debuglink_names.includes(p.board)
+		&& (radio.flash.build_options || []).every((option) => !radio.flash.fixed_options?.[option.name]
+			|| radio.flash.fixed_options[option.name] === probedOption(option, p)?.id));
+}
 function optionsFromProbe(p) {
 	for (const o of buildOptions()) {
-		const v = o.values.find((x) => x.board_name === p.board);
-		if (v) S.buildOptions = { ...S.buildOptions, [o.name]: v.id };
+		const v = probedOption(o, p);
+		if (v && !S.radio.flash.fixed_options?.[o.name]) S.buildOptions = { ...S.buildOptions, [o.name]: v.id };
 	}
 }
 // the option a radio's debug link name says, if it contradicts the one chosen: [option, value] or null
 function optionMismatch(p) {
 	for (const o of buildOptions()) {
-		const v = o.values.find((x) => x.board_name === p.board);
+		const v = probedOption(o, p);
 		if (v && S.buildOptions?.[o.name] && S.buildOptions[o.name] !== v.id) return [o, v];
 	}
 	return null;
@@ -855,7 +846,9 @@ function render() {
 	S.reportStep = here;
 	// a step this browser can't run (no WebUSB or Web Serial): the manual install kit in its place
 	const missing = S.radio && !S.sim && missingApi(S.radio, S.task, step, { usb: usbSupported(), serial: serialSupported(), stub: stubRoute() });
-	const view = (missing && (() => kitView(missing))) || (step === "restore" && bundleBackend(S.bundle)?.views.restore) || (S.radio && backend().views[step])
+	const view = (missing && (() => S.radio.id === "dm36" ? panel(t("flash.prerelease.title"),
+		notice(t("flash.dm36.serial"), "info"), h("a", { href: ROOT + "firmware/dm36/source/dm36.md" }, t("flash.dm36.guide")))
+		: kitView(missing))) || (step === "restore" && bundleBackend(S.bundle)?.views.restore) || (S.radio && backend().views[step])
 		|| { update: updateView, radio: radioView, build: buildView, bundle: bundleView, symptom: symptomView, recover: recoverView, restart: restartView }[step];
 	if (!missing && transferStep()) app.append(h("p", { class: "notice bad" }, h("strong", {}, t("flash.stay_on_page"))));
 	app.append(view());
@@ -880,8 +873,13 @@ function betaNotice() {
 }
 
 // A radio still in development (board.toml [status] below supported): on every step after it is picked
+const experimentalText = (radio, label) => t(`flash.${radio.flash.experiment || radio.id}.${label}`, { radio: radio.name });
 function prereleaseNotice() {
 	const repo = S.data.site.repo;
+	if (S.radio.flash.experimental) return h("div", { class: "notice prerelease", role: "note" },
+		h("p", {}, h("strong", {}, experimentalText(S.radio, "experimental")), " ", experimentalText(S.radio, "notice")),
+		h("p", {}, h("a", { href: new URL(S.radio.flash.experimental_guide || "firmware/dm36/source/dm36.md", new URL(ROOT, document.baseURI)).href },
+			experimentalText(S.radio, "guide"))));
 	return h("div", { class: "notice prerelease", role: "note" },
 		h("p", {}, h("strong", {}, t("flash.prerelease.title")), " ", t("flash.prerelease.text", { radio: S.radio.name })),
 		S.radio.flash.notice ? h("p", {}, h("strong", {}, S.radio.flash.notice)) : null,
@@ -920,7 +918,8 @@ function startView() {
 		...support,
 		panel(t("flash.start.title"),
 			h("div", { class: "choice-grid" }, choice("update", "⟳"), choice("install", "⤓"), choice("backup", "⎘"), choice("restore", "↺"), choice("restart", "⏻"),
-				choice("help", "?"), h("a", { class: "choice", href: `${HOME}codeplug/index.html#startup-image` },
+				choice("help", "?"), h("a", { class: "choice", href: HOME + "codeplug/index.html#dm32-clone" },
+					h("strong", {}, t("flash.dm32.clone")), h("span", { class: "small muted" }, t("flash.dm32.clone_text"))), h("a", { class: "choice", href: `${HOME}codeplug/index.html#startup-image` },
 					h("strong", {}, t("flash.task.startup_image")), h("span", { class: "small muted" }, t("flash.task.startup_image.text"))))),
 		h("details", { class: "small" }, h("summary", {}, t("flash.start.privacy_title")), h("p", {}, t("flash.start.privacy"))),
 		h("p", { class: "small muted" }, S.sim ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); location.hash = ""; location.reload(); } }, t("flash.sim.leave"))
@@ -956,8 +955,8 @@ async function connectForUpdate(status) {
 		if (!serialSupported()) throw new Error(t("flash.err.no_serial"));
 		if (await networkModeSeen() && !(await leaveNetworkMode())) throw new NetworkModeError();
 		// a port granted before where RadioFoundry answers needs no chooser
-		const known = await knownRadioPort([RFOUNDRY_USB, ...c7ui.CABLES]);
-		stream = known?.stream || await SerialStream.open(await serialApi().requestPort({ filters: [RFOUNDRY_USB, ...c7ui.CABLES] }));
+		const known = await knownRadioPort([RFOUNDRY_USB, ...adapter.CABLES]);
+		stream = known?.stream || await SerialStream.open(await serialApi().requestPort({ filters: [RFOUNDRY_USB, ...adapter.CABLES] }));
 		link = new Link(stream, { timeout: 1200 });
 	}
 	status.replaceChildren(h("p", { class: "muted" }, t("flash.now.connecting")));
@@ -965,7 +964,7 @@ async function connectForUpdate(status) {
 	try {
 		p = await probe(link);
 		if (!p) throw await noAnswer(link);
-		r = S.data.radios.find((x) => S.data.fb.boards[x.flash.board]?.debuglink_names.includes(p.board));
+		r = radioFromProbe(p);
 		if (!r) throw new Error(t("flash.err.unknown_board", { board: p.board }));
 	} catch (e) {
 		// the port isn't S.link's or the cable session's yet, so dropSerial and dropC7 can't close it: the next Connect
@@ -991,12 +990,18 @@ async function connectForUpdate(status) {
 	S.current = currentBuild(p, r, S.data.releases.filter((x) => x.board === r.id), S.data.reported, record);
 	S.decided = {};
 	planUpdate(S.current, S.selection, S.decided);
-	if (p.version?.preset === "custom") {
+	// The board can report the Phase 2 image as custom, and feature matching can
+	// mistake an older -p25p2 build for another preset after the catalog changes.
+	const installedPreset = /-p25p2$/.test(p.version?.release || "") && firmwareReleases().some(isPhase2Release)
+		? "p25-phase2" : S.current.preset || p.version?.preset;
+	S.firmware = null;
+	S.build = null;
+	const preferred = preferredFirmwarePreset(firmwareReleases(), r.id, installedPreset, p.features, p.version?.release);
+	if (preferred === "custom" && !S.radio.flash.experimental) {
 		S.firmwarePreset = "custom";
 		S.omittedModules = moduleOmissions(S.current.off, p.features);
 	} else {
-		S.firmwarePreset = S.current.preset || "full";
-		if (!firmwareReleases().some((r) => firmwarePresetId(r) === S.firmwarePreset)) S.firmwarePreset = "full";
+		S.firmwarePreset = preferred === "custom" ? preferredFirmwarePreset(firmwareReleases(), r.id) : preferred;
 	}
 	S.editBuild = false;
 	diag.note("update: radio", { board: p.board, git: p.git, git_time: p.version?.git_time ?? null, said: p.version?.preset ?? null,
@@ -1122,7 +1127,7 @@ function updateView() {
 			h("dl", { class: "kv-list" },
 				h("dt", {}, t("flash.update.radio")), h("dd", {}, S.radio.name),
 				h("dt", {}, t("flash.update.version")), h("dd", {}, t("flash.update.from_to", { from: firmwareName(p.version), to: updateVersion() }))),
-			firmwarePresetPicker(draw), custom ? customFirmwareOptions(draw) : null, backup, backupPanel, image, status));
+			firmwarePresetPicker(draw), firmwarePresetNotice(), custom ? customFirmwareOptions(draw) : null, backup, backupPanel, image, status));
 		const busy = building && !S.build.error;
 		const go = async () => {
 			if (!S.firmware && custom && !selectedFirmwareRelease()) return;
@@ -1148,16 +1153,21 @@ function radioView() {
 			onclick: () => { selectRadio(r); next(); } },
 		h("img", { src: ROOT + r.image, alt: "" }), h("strong", {}, r.name),
 		h("span", { class: "small muted" }, r.also.join(", ")),
-		h("span", { class: "small" }, ok ? t(`status.${r.status}`) : t("flash.radio.not_yet")),
+		h("span", { class: "small" }, r.flash.experimental && ok ? experimentalText(r, "experimental")
+			: ok ? t(`status.${r.status}`) : t("flash.radio.not_yet")),
+		r.flash.experimental && ok ? h("span", { class: "small muted" }, experimentalText(r, "card")) : null,
 		...variantLines(r));
 	}));
+	// This firmware has its own BTF installer. Keep it outside the RadioFoundry board/codec pipeline.
+	const rt950 = S.task === "install" && !S.sim;
+	if (rt950) list.append(rt950Card());
 	const detect = button(t("flash.radio.detect"), async () => {
 		status.replaceChildren(h("p", { class: "muted" }, t("flash.now.connecting")));
 		try {
 			const link = await connectSerial();
 			const p = await probe(link);
 			if (!p) throw await noAnswer(link);
-			const r = S.data.radios.find((x) => S.data.fb.boards[x.flash.board]?.debuglink_names.includes(p.board));
+			const r = radioFromProbe(p);
 			if (!r) throw new Error(t("flash.err.unknown_board", { board: p.board }));
 			selectRadio(r);
 			optionsFromProbe(p);
@@ -1172,8 +1182,26 @@ function radioView() {
 	}, { quiet: true });
 	const status = h("div");
 	S.forward(null);	// picking a radio is the step's action
-	return panel(t("flash.radio.title"), list,
+	return panel(t("flash.radio.title"), list, rt950 ? rt950SourceLinks() : null,
 		S.task === "help" ? null : h("p", { class: "small muted detect" }, t("flash.radio.detect_hint"), " ", detect), status);
+}
+
+const RT950_FLASHER = "https://donttellmeimcute.github.io/RT-950-Pro-Web-Flasher/";
+const RT950_SOURCE = "https://github.com/donttellmeimcute/RT-950-Pro-Web-Flasher/blob/main/firmware/README.md";
+const RT950_LICENSE = "https://github.com/Hertzz58/Radtel-RT950-Pro-Firmware/blob/6c4d419b71eba8e227d9c0de322a51bbb1b755fc/LICENSE";
+
+function rt950Card() {
+	return h("a", { class: "choice", href: RT950_FLASHER, "data-radio": "rt950pro" },
+		h("strong", {}, "Radtel RT-950 Pro"),
+		h("span", { class: "small" }, t("flash.rt950pro.experimental")),
+		h("span", { class: "small muted" }, t("flash.rt950pro.card")),
+		h("span", { class: "small" }, t("flash.rt950pro.open")));
+}
+
+function rt950SourceLinks() {
+	return h("p", { class: "small muted" }, "RT-950 Pro: ",
+		h("a", { href: RT950_SOURCE, target: "_blank", rel: "noopener noreferrer" }, t("flash.rt950pro.source")), " · ",
+		h("a", { href: RT950_LICENSE, target: "_blank", rel: "noopener noreferrer" }, t("flash.rt950pro.license")));
 }
 
 // A radio card's hardware variants (board.toml [hardware] variants): which codes are supported, which in development,
@@ -1197,8 +1225,8 @@ function selectRadio(r) {
 	S.selection.useVariant("full");
 	S.langAdded = null;
 	S.firmware = null;
-	S.buildOptions = {};
-	S.firmwarePreset = "full";
+	S.buildOptions = { ...r.flash.fixed_options };
+	S.firmwarePreset = preferredFirmwarePreset(S.data.releases, r.id);
 	S.omittedModules = moduleOmissions();
 	S.ownManifest = null;
 	S.ownImageRequest = null;
@@ -1217,7 +1245,10 @@ function selectedFirmwareRelease() {
 }
 
 function firmwarePresetPicker(redraw) {
-	const presets = [...new Set([...firmwareReleases().map(firmwarePresetId).filter(isStandardPreset), "custom"])];
+	const presets = [...new Set(firmwareReleases()
+		.filter((release) => release.variant !== "p25-phase2" || isPhase2Release(release))
+		.map(firmwarePresetId).filter((id) => isStandardPreset(id) || id === S.firmwarePreset))];
+	if (!S.radio.flash.experimental) presets.push("custom");
 	return h("label", { class: "form-row" },
 		h("span", {}, t("flash.preset.label")),
 		h("select", { disabled: !!S.build && !S.build.error, onchange: (e) => {
@@ -1230,6 +1261,19 @@ function firmwarePresetPicker(redraw) {
 			redraw();
 		} }, presets.map((id) => h("option", { value: id, selected: id === S.firmwarePreset },
 			tOr(`flash.preset.${id}`, id)))));
+}
+
+function firmwarePresetNotice() {
+	const release = S.firmware?.manifest || selectedFirmwareRelease();
+	const paragraphs = [];
+	if (isPhase2Release(release)) {
+		const omitted = phase2Omissions(release).map((name) => tOr(`flash.phase2.omits.${name}`, name));
+		paragraphs.push(h("p", {}, t("flash.phase2.receive")));
+		if (omitted.length) paragraphs.push(h("p", {}, t("flash.phase2.omits", { names: omitted.join(", ") })));
+		paragraphs.push(h("p", {}, t("flash.phase2.setup")));
+	}
+	if (hasDstarGaussianTx(release)) paragraphs.push(h("p", {}, t("flash.dstar.gaussian_tx")));
+	return paragraphs.length ? h("div", { class: "notice info" }, ...paragraphs) : null;
 }
 
 function ownFirmwareFields(redraw) {
@@ -1294,6 +1338,7 @@ function buildView() {
 			: S.sim && !custom ? h("p", { class: "small muted" }, t("flash.sim.image")) : null;
 		wrap.replaceChildren(panel(t("flash.fw.title"),
 			firmwarePresetPicker(draw),
+			firmwarePresetNotice(),
 			custom ? customFirmwareOptions(draw) : rel ? h("dl", { class: "kv-list" },
 				h("dt", {}, t("flash.fw.version")), h("dd", {}, (rel.name || rel.version)),
 				h("dt", {}, t("flash.fw.size")), h("dd", {}, t("flash.fw.kb", { n: Math.round(rel.size / 1024) })),
@@ -1303,7 +1348,7 @@ function buildView() {
 			h("p", { class: "small muted" }, t("flash.fw.codec")),
 			image,
 			custom ? null : h("details", { class: "small" }, h("summary", {}, t("flash.build.self_title")),
-				h("p", {}, t("flash.fw.self_text")), ownFirmwareFields(draw))));
+				h("p", {}, S.radio.flash.experimental ? experimentalText(S.radio, "own_image") : t("flash.fw.self_text")), ownFirmwareFields(draw))));
 	};
 	draw();
 	return wrap;
@@ -1377,26 +1422,32 @@ const selectionKey = (sel) => `${VERSION_REF || ""}:${sel.radio.id}:${JSON.strin
 // Download the selected preset and verify it against the release catalog and its manifest.
 async function requestBuild(redraw) {
 	const key = selectionKey(S.selection);
-	S.build = { selection: key, text: t("flash.fw.loading") };
+	const pending = S.build = { selection: key, text: t("flash.fw.loading") };
+	const preset = S.firmwarePreset;
+	const current = () => S.build === pending && preset === S.firmwarePreset && key === selectionKey(S.selection);
 	redraw();
 	try {
-		Object.assign(S.data, await loadReleaseCatalog(true));
+		const catalog = await loadReleaseCatalog(ROOT, true);
+		if (!current()) return;
+		S.data.releases = catalog;
 		const rel = selectedFirmwareRelease();
 		if (!rel) throw new Error(t("flash.build.no_image"));
 		const get = async (url) => {
-			const r = await fetch(S.data.releaseRoot + url, { cache: "no-cache" });
+			const r = await fetch(rel.releaseRoot + url, { cache: "no-cache" });
 			if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
 			return r;
 		};
 		const [m, img] = await Promise.all([get(rel.manifest).then((r) => r.json()),
 			get(rel.image).then((r) => r.arrayBuffer()).then((x) => new Uint8Array(x))]);
-		if (m.image?.sha256 !== rel.sha256 || firmwarePresetId(m) !== firmwarePresetId(rel))
+		if (m.image?.sha256 !== rel.sha256 || firmwarePresetId(m) !== firmwarePresetId(rel) || m.version !== rel.version)
 			throw new Error(`${rel.manifest} is not the manifest releases.json lists`);
-		await verify(m, img, fb(), S.board.id);
-		S.firmware = { manifest: m, image: img, source: t("flash.fw.source", { version: m.version }), origin: "release", variant: m.variant || "full" };
+		await verify(m, img, fb(), S.board.id, S.radio.flash?.fixed_options);
+		if (!current()) return;
+		S.firmware = { manifest: m, image: img, source: rel.name || t("flash.fw.source", { version: m.version }),
+			origin: "release", variant: m.variant || "full" };
 		S.build = null;
 	} catch (e) {
-		if (S.build?.selection === key) S.build.error = { text: t("flash.fw.unavailable", { error: errorText(e) }), rec: diag.currentError() };
+		if (current()) S.build.error = { text: t("flash.fw.unavailable", { error: errorText(e) }), rec: diag.currentError() };
 	}
 	redraw();
 }
@@ -1425,11 +1476,12 @@ async function loadOwnImage(f, redraw) {
 		return redraw();
 	}
 	try {
+		if (S.radio.flash.experimental && !manifest) throw new Error(experimentalText(S.radio, "own_image"));
 		// an image merged with its codec (tools/hrc7000_codec.py): the backend keeps the codec, the rest is the image
 		if (backend().ownImage) f = { ...f, data: await backend().ownImage(fb(), S.radio.flash.board, f.data) };
 		if (request !== S.ownImageRequest) return;
 		const m = manifest || await forDevBuild(S.board, f.data);
-		const board = await verify(m, f.data, fb(), S.board.id);
+		const board = await verify(m, f.data, fb(), S.board.id, S.radio.flash?.fixed_options);
 		if (request !== S.ownImageRequest) return;
 		S.firmware = { manifest: m, image: f.data, source: f.name, origin: "own", board };
 	} catch (e) {
@@ -2262,7 +2314,7 @@ function bootloaderPanel(title, makePlanFn, onDone, what, { inline = false } = {
 		// through h(): the DOM's own replaceChildren writes a null as the text "null"
 		box.replaceChildren(...h("div", {}, inline ? null : h("h2", {}, title),
 			h("h3", {}, t("flash.write.bootloader_title")),
-			withPicture(h("ol", { class: "steps" }, S.radio.flash.bootloader.map((s) => h("li", {}, s)),
+			withPicture(h("ol", { class: "steps" }, S.radio.flash.bootloader.map((s) => h("li", {}, tOr(s, s))),
 				h("li", {}, t("flash.write.then_connect")))),
 			S.fakeRadio ? h("p", {}, button(t("flash.sim.enter_bootloader"), () => { S.fakeRadio.enterBootloader(); log.add("(simulated) radio in update mode"); }, { quiet: true })) : null,
 			winHelp, inline ? slot : null, fp, status,
@@ -2547,7 +2599,7 @@ async function bringChannels(status, { finish }) {
 	const saved = S.backupDone ? S.backupParts?.find((x) => x.what === "spi-flash")?.data : null;
 	let m;
 	try {
-		m = await import("./migrate.js?v=723d0ff51a");
+		m = await import("./migrate.js?v=45dbaf244e");
 	} catch (e) {
 		diag.error("flash/channels load", e);
 	}
@@ -3052,7 +3104,7 @@ function updateModeCheck(go) {
 	}, { primary: true });
 	S.forward([giveUp, check]);
 	return panel(t("flash.help.um_title"), h("p", {}, t("flash.help.um_lead")),
-		withPicture(h("ol", { class: "steps" }, S.radio.flash.bootloader.map((x) => h("li", {}, x)), h("li", {}, t("flash.help.um_then")))),
+		withPicture(h("ol", { class: "steps" }, S.radio.flash.bootloader.map((x) => h("li", {}, tOr(x, x))), h("li", {}, t("flash.help.um_then")))),
 		S.fakeRadio ? h("p", {}, button(t("flash.sim.enter_bootloader"), () => S.fakeRadio.enterBootloader(), { quiet: true })) : null, status);
 }
 
@@ -3110,7 +3162,7 @@ function fixChooser(st, go) {
 function stuckInUpdateMode() {
 	return h("div", {}, h("p", {}, t("flash.help.iap_cause")), h("p", {}, t("flash.help.iap_nokeys")),
 		h("p", { class: "small" }, t("flash.help.iap_enter")),
-		withPicture(h("ol", { class: "steps small" }, S.radio.flash.bootloader.map((x) => h("li", {}, x)))),
+		withPicture(h("ol", { class: "steps small" }, S.radio.flash.bootloader.map((x) => h("li", {}, tOr(x, x))))),
 		h("p", { class: "small muted" }, t("flash.help.iap_original")));
 }
 
@@ -3170,7 +3222,10 @@ const kitArgs = () => ({ radio: S.radio, board: S.board, firmware: S.firmware, s
 // Under a failed install (also c7000ui.js): the kit, for a radio rfoundry installs. Never in practice mode, whose image
 // is random bytes
 function manualKitLine() {
-	return S.sim || !S.radio ? null : kitLine(kitArgs);
+	if (S.sim || !S.radio) return null;
+	if (S.radio.id === "dm36")
+		return h("p", {}, h("a", { href: ROOT + "firmware/dm36/source/dm36.md" }, t("flash.dm36.guide")));
+	return kitLine(kitArgs);
 }
 
 function kitView(api) {

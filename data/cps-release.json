@@ -1,0 +1,17 @@
+{
+  "version": "2026.12.13-d3e4d5f2",
+  "digest": "sha256:1cec6bcf134f8e1d7a2f5f4a1c57cd8b8c885149cb68f1c2ce8c23055e3a21a0",
+  "editor_digest": "sha256:99c3a56880d19136a8b6131ea7ccc2fc501012227635d61676238945c98d88a0",
+  "overlays": [
+    "dm36-bluetooth",
+    "auto-digital",
+    "serial-cable-filters",
+    "p25-key-id-format",
+    "rt950-native-cps-v1",
+    "rt10-talkaround",
+    "rfkv-channel-continuation",
+    "dm32-expanded-2048-160"
+  ],
+  "upstream_web_commit": "c18d5845cb61e9795039c8a53ca43078375bbd92",
+  "firmware_commit": "816c34b108cacc628ce08eaa8305e60193d25401"
+}

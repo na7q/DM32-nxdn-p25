@@ -1,3 +1,4 @@
+import { isRt950Image } from "./rt950-format.js";
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
 // What layout a codeplug image or SPI flash dump holds (docs/spec/codeplug-stock-tyt.md 2): the open-firmware layout
@@ -8,10 +9,10 @@
 import {
 	LIMITS, CH_SIZE, bankBitmap, channelAddr, decodeChannel, zoneLayout, ZONE_BITMAP, ZONE_DATA, CONTACTS,
 	CONTACT_SIZE, decodeContact, LIST_COUNTS, LISTS, LIST_SIZE, GENERAL,
-} from "./records.js?v=4a6f63fa1c";
-import { getBcdId } from "./fields.js?v=c16ffd9bbf";
-import { STOCK, stockBytes, stockEvidence, stockDmrId, RDT_MD380, RDT_UV380 } from "./stock_tyt.js?v=a41dac85a2";
-import { DM32_STOCK, stockEvidence as dm32Evidence } from "./stock_baofeng.js?v=10efe00bbf";
+} from "./records.js";
+import { getBcdId } from "./fields.js";
+import { STOCK, stockBytes, stockEvidence, stockDmrId, RDT_MD380, RDT_UV380 } from "./stock_tyt.js";
+import { DM32_STOCK, stockEvidence as dm32Evidence } from "./stock_baofeng.js";
 
 // A Latin-1 name field: {text, ok}; ok when the text is printable and only 0x00 or 0xFF follow it
 export function latinName(b, off, len) {
@@ -67,7 +68,7 @@ export function openfwEvidence(b) {
 		if (!has(a, LIST_SIZE)) break;
 		const count = b[LIST_COUNTS + n - 1];
 		if (count === 0 || count === 0xFF) continue;
-		if (count > LIMITS.baseListContacts + 1) bad++;
+		if (count > LIMITS.rxListContacts + 1) bad++;
 		else named(latinName(b, a, 16));
 	}
 	return { good, bad };
@@ -84,6 +85,7 @@ export const formatName = (f) => NAMES[f] || f;
 
 // {layout: "openfw" | "blank" | "tyt-uv380" | "tyt-md380" | "tyt-uv380-rdt" | DM32_STOCK | "unknown", good, bad}
 export function classify(bytes) {
+	if (isRt950Image(bytes)) return { layout: "openfw", good: 1, bad: 0, radio: "rt950" };
 	if (bytes.length === RDT_UV380) return { layout: "tyt-uv380-rdt", good: 0, bad: 0 };
 	const ev = bytes.length === RDT_MD380 ? { good: 0, bad: 0 } : openfwEvidence(bytes);
 	const sb = stockBytes(bytes);

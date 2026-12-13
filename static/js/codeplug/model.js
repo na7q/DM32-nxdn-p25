@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
-// Copyright (c) 2026 lyra XE1POC (changes)
 // The editing model: a whole codeplug as plain objects. Records keep their number (channel 1..1024, contact
 // 1..1024, list 1..76, DTMF contact 1..63, APRS configuration 1..8) so an edit rewrites only what changed. References
 // are the referenced objects themselves, so deleting or renumbering a record can't leave a reference pointing at the
@@ -8,29 +7,29 @@
 // the image it came from and touches only records whose fields changed, so an unedited codeplug round-trips byte for
 // byte.
 
-import { CodeplugImage, isExpanded } from "./image.js?v=c16ffd9bbf";
+import { isRt950Image, decodeRt950Image, encodeRt950Model, rt950Problems, configureRt950Model } from "./rt950-format.js";
+import { CodeplugImage } from "./image.js";
 import {
 	LIMITS, CH_SIZE, DMR_PRIV, bankBitmap, channelAddr, decodeChannel, encodeChannel, zoneLayout, decodeZone, encodeZone,
-	zoneBit, zoneAddress, ZONE_DATA, ZONE_RECORD, CONTACTS, CONTACT_SIZE, decodeContact, encodeContact, LIST_COUNTS, LISTS,
+	ZONE_BITMAP, ZONE_DATA, ZONE_RECORD, CONTACTS, CONTACT_SIZE, decodeContact, encodeContact, LIST_COUNTS, LISTS,
 	LIST_SIZE, decodeList, encodeList, DTMF_CONTACTS, decodeDtmf, encodeDtmf, validDtmf, APRS_BASE, APRS_SIZE,
 	decodeAprs, encodeAprs, decodeGeneral, encodeGeneral, VFO, LUCZ,
-} from "./records.js?v=4a6f63fa1c";
-import { parseTone } from "./fields.js?v=c16ffd9bbf";
-import { readHeader } from "./iddb.js?v=c16ffd9bbf";
-import { decodeArea, keyValid, KEYS, RECORD_KEYS, recordValid } from "./kv.js?v=0b03c0496e";
-import { decodeModes, encodeModes, syncModes, setKind, removeModes, validateModes, MODE_LIMITS } from "./channelmodes.js?v=dfce712279";
+} from "./records.js";
+import { parseTone } from "./fields.js";
+import { readHeader } from "./iddb.js";
+import { decodeArea, keyValid, KEYS, RECORD_KEYS, recordValid } from "./kv.js";
+import { decodeModes, encodeModes, syncModes, setKind, removeModes, validateModes, MODE_LIMITS } from "./channelmodes.js";
 
-import { encodeBootColor } from "./bootimage.js?v=e2482525d8";
-
-export const limitsFor = (expanded) => expanded ? { ...LIMITS, channels: 2048, zones: 160 } : LIMITS;
+import { encodeBootColor } from "./bootimage.js";
 
 const REFS = ["contact", "rxList", "aprs"];
 
+configureRt950Model({ empty, newChannel, newContact, numberAll, refNumber, encode, decode });
+
 export function decode(image) {
+	if (isRt950Image(image.bytes)) return decodeRt950Image(image);
 	const b = image.bytes;
-	const expanded = isExpanded(b), limits = limitsFor(expanded);
 	const m = {
-		expanded,
 		general: decodeGeneral(b),
 		channels: [], vfo: [], zones: [], contacts: [], rxLists: [], dtmfContacts: [], aprs: [], systems: [],
 		iddb: readHeader(b),
@@ -54,7 +53,7 @@ export function decode(image) {
 		const d = decodeDtmf(b.subarray(DTMF_CONTACTS + (n - 1) * 32, DTMF_CONTACTS + n * 32));
 		if (d) m.dtmfContacts.push({ number: n, ...d });
 	}
-	for (let n = 1; n <= limits.channels; n++) {
+	for (let n = 1; n <= LIMITS.channels; n++) {
 		if (!channelUsed(b, n)) continue;
 		const c = decodeChannel(b.subarray(channelAddr(n), channelAddr(n) + CH_SIZE), true);
 		if (c) m.channels.push(linkRefs(m, { number: n, ...c }));
@@ -66,11 +65,9 @@ export function decode(image) {
 	}
 	const per = zoneLayout(b);
 	const rec = 16 + 2 * per;
-	for (let slot = 0; slot < limits.zones; slot++) {
-		const [bitmap, bit, inverted] = zoneBit(slot);
-		if (Boolean(b[bitmap] & bit) === inverted) continue;
-		const address = zoneAddress(slot, rec);
-		const r = b.subarray(address, address + rec);
+	for (let slot = 0; slot < LIMITS.zones; slot++) {
+		if (!(b[ZONE_BITMAP + (slot >> 3)] & (1 << (slot & 7)))) continue;
+		const r = b.subarray(ZONE_DATA + slot * rec, ZONE_DATA + (slot + 1) * rec);
 		if (r[0] === 0x00 || r[0] === 0xFF) continue;
 		const z = decodeZone(r, per);
 		m.zones.push({ name: z.name, channels: z.channels.map((x) => find(m.channels, x)), slot });
@@ -84,9 +81,8 @@ export function empty() {
 
 // The names of the channels an image stores, by number
 function channelNames(b) {
-	const limits = limitsFor(isExpanded(b));
 	const out = new Map();
-	for (let n = 1; n <= limits.channels; n++) {
+	for (let n = 1; n <= LIMITS.channels; n++) {
 		if (!channelUsed(b, n)) continue;
 		const c = decodeChannel(b.subarray(channelAddr(n), channelAddr(n) + CH_SIZE), true);
 		if (c) out.set(n, c.name);
@@ -96,7 +92,7 @@ function channelNames(b) {
 
 function channelUsed(b, n) {
 	const bank = Math.floor((n - 1) / 128), k = (n - 1) % 128;
-	return Boolean(b[bankBitmap(bank) + (k >> 3)] & (1 << (k & 7))) !== (bank >= 8);
+	return (b[bankBitmap(bank) + (k >> 3)] & (1 << (k & 7))) !== 0;
 }
 
 function find(list, n) {
@@ -132,7 +128,7 @@ export function assignNumbers(list, max) {
 }
 
 export function numberAll(m) {
-	assignNumbers(m.channels, limitsFor(m.expanded).channels);
+	assignNumbers(m.channels, LIMITS.channels);
 	assignNumbers(m.contacts, LIMITS.contacts);
 	assignNumbers(m.rxLists, LIMITS.rxLists);
 	assignNumbers(m.dtmfContacts, LIMITS.dtmfContacts);
@@ -148,15 +144,13 @@ function same(a, b, keys) {
 const CHANNEL_KEYS = [
 	"name", "rxHz", "txHz", "mode", "power", "tot", "rxTone", "txTone", "bw", "rxOnly", "allSkip", "zoneSkip", "vox",
 	"squelch", "colorCode", "timeslot", "contact", "rxList", "aprs", "dmrId", "dmrPrivacy", "dmrPrivacyKey", "noBeep", "noEco", "dmo", "roam",
-	"aliasTs1", "aliasTs2", "useLocation", "lat", "lon", "sfr", "sfrA", "sfrB", "toneBurst", "aniType", "aniSend", "aniDecode", "aniId", "acceptBadCrc", "crcRejects",
+	"aliasTs1", "aliasTs2", "useLocation", "lat", "lon", "sfr", "sfrA", "sfrB", "toneBurst", "acceptBadCrc",
 ];
 
 function flatChannel(c) {
 	const dmr = c.mode === "dmr" && !c.kind;
 	const privacy = dmr ? (c.dmrPrivacy ?? (c.dmrAesKid ? DMR_PRIV.aes : 0)) || undefined : undefined;
 	const out = { ...c, dmrPrivacy: privacy, dmrPrivacyKey: privacy ? c.dmrPrivacyKey ?? c.dmrAesKid ?? 0 : undefined };
-	// The BCD record holds the lower 10 Hz point. The receive-only tag restores the last 5 Hz.
-	if ((c.kind === 10 || c.kind === 11) && c.rxHz % 10 === 5) out.rxHz = out.txHz = c.rxHz - 5;
 	delete out.dmrAesKid;
 	for (const k of REFS) out[k] = refNumber(c[k]);
 	return out;
@@ -169,40 +163,36 @@ function putChannel(r, c, memory = false) {
 
 // The model written onto a copy of the image it was decoded from: the new image
 export function encode(m) {
+	if (m.rt950) return encodeRt950Model(m);
 	numberAll(m);
 	const img = m.base.clone();
 	const b = img.bytes;
 
 	// Channels: records first, then the in-use bitmaps. A channel of a kind keeps its safe stand-in record
 	syncModes(m);
-	const limits = limitsFor(m.expanded);
-	const bits = new Uint8Array(limits.channels / 8);
+	const bits = new Uint8Array(LIMITS.channels / 8);
 	for (const c of m.channels) {
 		if (!c.number) continue;
 		bits[(c.number - 1) >> 3] |= 1 << ((c.number - 1) & 7);
 		putChannel(b.subarray(channelAddr(c.number), channelAddr(c.number) + CH_SIZE), c, true);
 	}
-	for (let bank = 0; bank < limits.channels / 128; bank++) {
-		const bitmap = bits.subarray(bank * 16, bank * 16 + 16);
-		b.set(bank < 8 ? bitmap : bitmap.map((byte) => byte ^ 0xFF), bankBitmap(bank));
-	}
+	for (let bank = 0; bank < 8; bank++) b.set(bits.subarray(bank * 16, bank * 16 + 16), bankBitmap(bank));
 	m.vfo.forEach((c, i) => c && putChannel(b.subarray(VFO[i], VFO[i] + CH_SIZE), c));
 
 	// Zones: packed into slots 0..n-1 in model order, the 80-channel layout. A 16-channel table is rewritten whole
 	const per = zoneLayout(b);
 	if (per !== 80 && m.zones.length) b.fill(0, ZONE_DATA, ZONE_DATA + LIMITS.zones * ZONE_RECORD);
-	const zones = m.zones.slice(0, limits.zones);
+	const zones = m.zones.slice(0, LIMITS.zones);
 	zones.forEach((z, slot) => {
-		const address = zoneAddress(slot, ZONE_RECORD);
-		const r = b.subarray(address, address + ZONE_RECORD);
+		const r = b.subarray(ZONE_DATA + slot * ZONE_RECORD, ZONE_DATA + (slot + 1) * ZONE_RECORD);
 		const want = { name: z.name, channels: z.channels.map(refNumber).filter((n) => n) };
 		const have = per === 80 ? decodeZone(r, 80) : null;
 		if (!have || have.name !== want.name || have.channels.join() !== want.channels.join()) encodeZone(want, r);
 		z.slot = slot;
 	});
-	for (let slot = 0; slot < limits.zones; slot++) {
-		const [a, bit, inverted] = zoneBit(slot);
-		b[a] = (slot < zones.length) !== inverted ? b[a] | bit : b[a] & ~bit;
+	for (let slot = 0; slot < LIMITS.zones; slot++) {
+		const a = ZONE_BITMAP + (slot >> 3), bit = 1 << (slot & 7);
+		b[a] = slot < zones.length ? b[a] | bit : b[a] & ~bit;
 	}
 
 	// Contacts: a number without a contact is erased, as the radio deletes one
@@ -223,7 +213,7 @@ export function encode(m) {
 			if (count !== 0 && count !== 0xFF) b[LIST_COUNTS + n - 1] = 0;
 			continue;
 		}
-		const want = { name: l.name, contacts: l.contacts.map(refNumber).filter((x) => x).slice(0, LIMITS.baseListContacts) };
+		const want = { name: l.name, contacts: l.contacts.map(refNumber).filter((x) => x).slice(0, 32) };
 		const have = count !== 0 && count !== 0xFF ? decodeList(r, count) : null;
 		if (!have || have.name !== want.name || have.contacts.join() !== want.contacts.join()) {
 			encodeList(want, r);
@@ -278,7 +268,7 @@ export function newChannel(fields = {}) {
 		txTone: "", bw: 12.5, rxOnly: false, allSkip: false, zoneSkip: false, vox: false, squelch: 0, colorCode: 1,
 		timeslot: 1, contact: null, rxList: null, aprs: null, dmrId: 0, noBeep: false, noEco: false, dmo: false,
 		roam: false, aliasTs1: 0, aliasTs2: 0, useLocation: false, lat: 0, lon: 0, sfr: false, sfrA: 0, sfrB: 0,
-		toneBurst: false, aniType: 0, aniSend: 0, aniDecode: false, aniId: 0, acceptBadCrc: false, kind: 0, ...fields,
+		toneBurst: false, acceptBadCrc: false, kind: 0, ...fields,
 	};
 }
 
@@ -331,7 +321,7 @@ export function validate(m, { bands = null, features = null } = {}) {
 	const g = m.general;
 	if (!g.dmrId) warn("general", null, "dmrId", "no_dmr_id");
 	else if (g.dmrId > 0xFFFFFF) err("general", null, "dmrId", "id_range");
-	if (g.radioName.length > LIMITS.radioName) err("general", null, "radioName", "too_long", { max: LIMITS.radioName });
+	if (g.radioName.length > (m.rt950 ? 10 : LIMITS.radioName)) err("general", null, "radioName", "too_long", { max: LIMITS.radioName });
 	// the settings area's keys (codeplug-settings.md 3): null is an absent key
 	const areaKeys = KEYS.filter((row) => g[row.name] != null);
 	for (const row of areaKeys) {
@@ -346,9 +336,8 @@ export function validate(m, { bands = null, features = null } = {}) {
 		err("general", null, recKeys[0].name, "settings_area_newer");
 	if (areaKeys.length && m.base && decodeArea(m.base.bytes).state === "newer") warn("general", null, areaKeys[0].name, "settings_area_newer");
 
-	const limits = limitsFor(m.expanded);
-	const counts = [["channels", limits.channels], ["contacts", LIMITS.contacts], ["rxLists", LIMITS.rxLists],
-		["zones", limits.zones], ["dtmfContacts", LIMITS.dtmfContacts], ["aprs", LIMITS.aprs]];
+	const counts = [["channels", LIMITS.channels], ["contacts", LIMITS.contacts], ["rxLists", LIMITS.rxLists],
+		["zones", LIMITS.zones], ["dtmfContacts", LIMITS.dtmfContacts], ["aprs", LIMITS.aprs]];
 	for (const [t, max] of counts) if (m[t].length > max) err(t, null, null, "too_many", { max, count: m[t].length });
 
 	for (const c of m.channels) {
@@ -400,6 +389,10 @@ export function validate(m, { bands = null, features = null } = {}) {
 		if (!a.name) err("aprs", a, "name", "no_name");
 		if (a.name.length > LIMITS.aprsName) err("aprs", a, "name", "too_long", { max: LIMITS.aprsName });
 		if (a.comment.length > LIMITS.aprsComment) err("aprs", a, "comment", "too_long", { max: LIMITS.aprsComment });
+	}
+	if (m.rt950 || String(features || "").split(",").includes("RT950_CPS")) {
+		out.push(...rt950Problems(m));
+		return out; // Native records have their own capacity, not the common KV area.
 	}
 	validateModes(m, err, warn, { features, baseNames: () => (m.base ? channelNames(m.base.bytes) : new Map()) });
 	return out;

@@ -1,1 +1,177 @@
-<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=codeplug/"><title>DM32 Web Tools</title><a href="codeplug/">Codeplug Editor</a> · <a href="flash/">Flasher</a>
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NXDN-P25-DM32 · DM32 Web CPS &amp; Flasher</title>
+<meta name="description" content="Update the Baofeng DM-32UV and edit its channels with the NXDN-P25-DM32 web flasher and codeplug editor.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="DM32 Web CPS &amp; Flasher">
+<meta property="og:title" content="NXDN-P25-DM32 · DM32 Web CPS &amp; Flasher">
+<meta property="og:description" content="Update the Baofeng DM-32UV and edit its channels with the NXDN-P25-DM32 web flasher and codeplug editor.">
+<meta property="og:url" content="https://theconnectdesk.com/dm32/en/">
+<meta property="og:locale" content="en_US">
+<meta name="generator" content="site/build_dm32.py (RadioFoundry site generator) e89121e9">
+<link rel="alternate" hreflang="es" href="https://theconnectdesk.com/dm32/">
+<link rel="alternate" hreflang="en" href="https://theconnectdesk.com/dm32/en/">
+<link rel="alternate" hreflang="x-default" href="https://theconnectdesk.com/dm32/">
+<link rel="manifest" href="../manifest.webmanifest">
+<link rel="icon" href="../static/img/favicon-lyra.png?v=c5918d4d68" type="image/png" sizes="180x180">
+<link rel="apple-touch-icon" href="../static/img/favicon-lyra.png?v=c5918d4d68">
+<link rel="stylesheet" href="../static/css/tokens.css?v=c5918d4d68">
+<link rel="stylesheet" href="../static/css/site.css?v=6276ed067d">
+<link rel="stylesheet" href="../static/css/station.css?v=38feb0b1f5">
+<script>try{var t=localStorage.getItem("rfoundry-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body class="page-home" data-root="../" data-home="../en/" data-gl-more="More">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+	<div class="wrap header-row">
+		<a class="brand" href="../en/index.html">
+			<img class="brand-avatar" src="../static/img/lyra.png?v=c5918d4d68" alt="" width="36" height="36">
+			<span>DM32 <b>Web CPS &amp; Flasher</b></span>
+		</a>
+		<div class="header-tools">
+			<a class="support-nav" href="#support-project"><span aria-hidden="true">♥</span> <span>Support</span></a>
+			<details class="lang-switch"><summary aria-label="Language" title="Language">EN</summary><nav aria-label="Language"><a href="../index.html" lang="es" hreflang="es" data-hint="Este sitio también está en español." data-go="Ver en español" data-no="No, gracias">Español</a><a href="../en/index.html" aria-current="true" lang="en" hreflang="en" data-hint="This site is also in English." data-go="View in English" data-no="No, thanks">English</a></nav></details>
+			<button class="theme-toggle" type="button" aria-label="Switch light and dark" title="Switch light and dark">◐</button>
+			<button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+		</div>
+		<nav id="site-nav" class="site-nav" aria-label="Main">
+			<a href="../en/index.html" aria-current="page">Home</a><a href="../en/flash/index.html">Flasher</a><a href="../en/codeplug/index.html">Codeplug editor</a>
+		<a href="satellite/index.html?check=tle">Satellite TLE Update</a>
+		</nav>
+	</div>
+</header>
+<main id="main">
+<section class="home-hero">
+	<div class="wrap hero-layout">
+		<div class="hero-copy">
+			<p class="eyebrow">BAOFENG  /  DM-32UV</p>
+			<h1>Program<br><em>your radio.</em></h1>
+			<p class="lead">Install NXDN-P25-DM32 firmware and edit your codeplug directly in the browser. Your radio data and backups stay on your computer.</p>
+			<div class="actions">
+				<a class="btn btn-primary" href="../en/flash/index.html">Open flasher <span aria-hidden="true">→</span></a>
+				<a class="btn btn-ghost" href="../en/codeplug/index.html">Codeplug editor</a>
+				<a class="support-primary" href="https://ko-fi.com/lyraarsgoetia" target="_blank" rel="noopener noreferrer"><span aria-hidden="true">♥</span> Support on Ko-fi</a>
+			</div>
+			<p class="hero-requirements">Needs Chrome or Edge on a desktop computer (Web Serial) and the radio&#x27;s programming cable.</p>
+		</div>
+		<figure class="station-art" aria-hidden="true"><span class="signal-field"><i></i><i></i><i></i></span><img src="../static/img/radios/voxel-station.png" width="550" height="420" alt=""></figure>
+	</div>
+</section>
+
+<section class="wrap home-section" aria-labelledby="served-firmware">
+	<div class="release-card">
+		<div>
+			<h2 id="served-firmware"><span class="release-dot" aria-hidden="true"></span>Firmware served by this flasher</h2>
+			<p class="release-name">NXDN-P25-DM32 <code id="fw-version">2026.12.13-d3e4d5f2</code></p>
+		</div>
+		<dl class="release-meta">
+			<div><dt>Image size</dt><dd id="fw-size">849012 B</dd></div>
+			<div><dt>SHA-256</dt><dd><code id="fw-sha256">7d040004e0da53711ac9562c445f7ab26f576fd4d065eb64eaa0c65035567c11</code></dd></div>
+		</dl>
+		<div class="release-links">
+			<a class="btn" id="fw-image" href="../firmware/dm32/rfoundry-dm32-2026.12.13-d3e4d5f2.bin" download>Download .bin <span aria-hidden="true">↓</span></a>
+			<div>
+				<a id="fw-manifest" href="../firmware/dm32/rfoundry-dm32-2026.12.13-d3e4d5f2.json">Manifest</a>
+				<a id="fw-notes" href="https://github.com/donttellmeimcute/DM32-nxdn-p25/releases/tag/v2026.12.13-d3e4d5f2">Release notes</a>
+			</div>
+		</div>
+	</div>
+</section>
+
+<section class="wrap home-section" aria-labelledby="tools-title">
+	<h2 id="tools-title">Radio tools</h2>
+	<div class="home-tools">
+		<a class="tool-card" href="../en/flash/index.html">
+			<h3>Flasher</h3>
+			<p>Install or update firmware, back up your radio, restore a backup, or try the simulator.</p>
+			<span class="tool-arrow" aria-hidden="true">→</span>
+		</a>
+		<a class="tool-card" href="../en/codeplug/index.html">
+			<h3>Codeplug editor</h3>
+			<p>Read and write channels, zones, contacts, AES-256 keys and the DMR ID database. Import or export files and edit them offline.</p>
+			<span class="tool-arrow" aria-hidden="true">→</span>
+		</a>
+	</div>
+</section>
+
+<section class="wrap creator-wrap" aria-labelledby="support-project">
+  <div class="creator-card">
+    <div class="heart-stage" aria-hidden="true"><span class="heart-shadow"></span><span class="heart-block"></span></div>
+    <div class="creator-copy">
+      <h2 id="support-project" tabindex="-1">Help build the next release.</h2>
+      <p>I’m Lyra. If these tools helped you, buying me a coffee supports firmware development and testing on real radios.</p>
+      <div class="creator-actions">
+        <a class="support-primary" href="https://ko-fi.com/lyraarsgoetia" target="_blank" rel="noopener noreferrer" data-thanks="Was this helpful? Buy me a coffee on Ko-fi"><span aria-hidden="true">♥</span> Buy me a coffee <span aria-hidden="true">↗</span></a>
+        <a class="support-secondary" href="https://boosty.to/lyraarsgoetia" target="_blank" rel="noopener noreferrer">Support me on Boosty <span aria-hidden="true">↗</span></a>
+        <a class="support-secondary" href="https://throne.com/lyraarsgoetia" target="_blank" rel="noopener noreferrer">See gear on Throne <span aria-hidden="true">↗</span></a>
+        <a class="support-secondary" href="https://youtube.com/@ariasgrimoire?si=F1r_N3sRqsizXtdW" target="_blank" rel="noopener noreferrer">YouTube · @ariasgrimoire <span aria-hidden="true">↗</span></a>
+      </div>
+      <section class="kofi-supporters" data-kofi-supporters hidden aria-labelledby="kofi-supporters-title">
+        <h3 id="kofi-supporters-title">Ko-fi supporters</h3>
+        <ul role="list"></ul>
+      </section>
+    </div>
+  </div>
+</section>
+
+<section class="wrap home-section" aria-labelledby="modes-title">
+	<h2 id="modes-title">Radio modes</h2>
+	<ul class="mode-list">
+		<li><b>D-STAR</b><span>DV digital voice</span></li>
+		<li><b>M17</b><span>Codec2 digital voice</span></li>
+		<li><b>YSF</b><span>C4FM voice in V/D-1, DN and VW</span></li>
+		<li><b>NXDN</b><span>Conventional digital voice</span></li>
+		<li><b>P25</b><span>Conventional voice and trunking</span></li>
+		<li><b>DMR</b><span>Digital voice, contacts and talkgroups</span></li>
+		<li><b>FM</b><span>Analog voice</span></li>
+		<li><b>AM</b><span>Airband reception</span></li>
+	</ul>
+</section>
+
+<section class="wrap home-section home-help" aria-label="Flashing and recovery">
+	<div class="setup-card">
+		<h2>DM-32UV update mode</h2>
+		<ol>
+			<li>Switch the radio off and connect the programming cable to the computer.</li>
+			<li>Hold PTT and SK1 while you switch the radio on.</li>
+			<li>A green LED means the radio is in update mode.</li>
+		</ol>
+		<p class="small muted">The flasher tells you what to do with the radio at each step. Usually switching it off and on when asked is enough; update mode is the factory loader&#x27;s fallback route.</p>
+	</div>
+	<div class="setup-card">
+		<h2>Where the AMBE codec comes from</h2>
+		<p class="muted">This site only hosts the firmware image without the AMBE codec (proprietary to DVSI). The flasher takes the codec from your radio&#x27;s memory (read during the backup) or from the original Baofeng firmware file you pick, and merges it with the image inside the browser. The codec is never uploaded to any server or distributed here.</p>
+		<p class="notice warn"><strong>Experimental firmware.</strong> Keep the recovery backup the flasher offers. YSF voice changes have been tested in software and still need an on-air check.</p>
+	</div>
+	<details class="project-credits">
+		<summary>Credits</summary>
+		<ul>
+			<li><a href="https://github.com/radiofoundry/radiofoundry">RadioFoundry</a> — the original web flasher and codeplug editor (MIT, The RadioFoundry Authors).</li>
+			<li><a href="https://github.com/tylerwatt12/Open25-DM32">Open25-DM32</a> — the firmware base (GPL-3.0).</li>
+			<li><a href="https://github.com/donttellmeimcute/DM32-nxdn-p25">DM32-nxdn-p25 (lyra XE1POC)</a> — the P25 and NXDN derivative, and this adaptation of the site.</li>
+			<li>Thanks to W5ADH for helping with the flasher’s new look.</li>
+		</ul>
+	</details>
+</section>
+
+</main>
+<footer class="site-footer">
+	
+	<div class="wrap footer-row">
+		<p>Site MIT (The RadioFoundry Authors) · firmware GPL-3.0-or-later · <a href="https://github.com/donttellmeimcute/DM32-nxdn-p25">Firmware source</a> · <a href="https://github.com/donttellmeimcute/dm32-web-cps-flasher">Site source</a></p>
+		<div class="footer-support">
+			<a href="https://ko-fi.com/lyraarsgoetia" target="_blank" rel="noopener" aria-label="Support lyra XE1POC on Ko-fi: development of the firmware and flasher (opens in a new tab)">Support me on Ko-fi</a>
+			<a href="https://boosty.to/lyraarsgoetia" target="_blank" rel="noopener noreferrer" aria-label="Support me on Boosty (opens in a new tab)">Boosty</a>
+			<a href="https://throne.com/lyraarsgoetia" target="_blank" rel="noopener" aria-label="lyra XE1POC&#x27;s Throne wishlist: gift a radio and get firmware for it (opens in a new tab)">Gift me a radio on Throne</a>
+		</div>
+		<p class="build-stamp"><a href="https://github.com/na7q/DM32-nxdn-p25/commits/mike/sync2">Changelog</a> · NXDN-P25-DM32 pcpack · <time datetime="2026-12-13T21:25Z">2026-12-13 21:25 UTC</time></p>
+	</div>
+</footer>
+<script type="module" src="../static/js/site.js?v=20261118r1"></script>
+<script type="module" src="../static/js/pwa.js?v=d48f1f6a34"></script>
+</body>
+</html>

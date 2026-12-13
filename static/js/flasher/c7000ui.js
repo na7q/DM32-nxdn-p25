@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 lyra XE1POC (changes)
 // The flasher's steps for the HR_C7000 radios, which install through the C7 stub over the
 // programming cable instead of a bootloader (stub.js, c7000.js):
 //
@@ -17,29 +18,27 @@
 
 import { h, t, notice, button, panel, progressBar, logBox, download, filePicker, localTime, partNames } from "./dom.js?v=c16ffd9bbf";
 import { hex, sha256, sleep } from "./bytes.js?v=c16ffd9bbf";
-import { SerialStream, Link, CableError, probe, serialSupported, serialApi, knownRadioPort, grantedPorts } from "./link.js?v=c16ffd9bbf";
-import { Stub, stubImages, univForBoard, StubError, DONE_LED, MEM, ROM_REPEAT, hasRomFlag } from "./stub.js?v=c16ffd9bbf";
-import * as c7 from "./c7000.js?v=c16ffd9bbf";
-import { openVendorFile, describe as describeVendorFile, analysisCandidate, whyNot } from "./vendorfile.js?v=c16ffd9bbf";
+import { SerialStream, Link, CableError, probe, serialSupported, serialApi, knownRadioPort, grantedPorts } from "./link.js?v=7d53ac3c88";
+import { Stub, stubImages, univForBoard, StubError, DONE_LED, MEM, ROM_REPEAT, hasRomFlag } from "./stub.js?v=45dbaf244e";
+import * as c7 from "./c7000.js?v=45dbaf244e";
+import { openVendorFile, describe as describeVendorFile, analysisCandidate, whyNot } from "./vendorfile.js?v=45dbaf244e";
 import { pickProblem } from "./explain.js?v=c16ffd9bbf";
-import { upgradeSlot } from "./c7000v1.js?v=c16ffd9bbf";
+import { upgradeSlot } from "./c7000v1.js?v=45dbaf244e";
 import { radioTop, hasNoScreen } from "./radiotop.js?v=c16ffd9bbf";
 import { putBlob, getBlob } from "./codecsave.js?v=c16ffd9bbf";
-import { makeBundle, describeFirmware, bundleName } from "./backup.js?v=c16ffd9bbf";
+import { makeBundle, describeFirmware, bundleName } from "./backup.js?v=45dbaf244e";
 import { register } from "./backends.js?v=c16ffd9bbf";
-import { makeStockRoutes, variantVerdict, noCodecNotice } from "./iapui.js?v=c16ffd9bbf";
+import { makeStockRoutes, variantVerdict, noCodecNotice } from "./iapui.js?v=45dbaf244e";
 import { confirmNoCodec } from "./nocodec.js?v=c16ffd9bbf";
 import { versionText, writable } from "./variant.js?v=c16ffd9bbf";
-import { Usmart, stockVersion, stockName } from "./usmart.js?v=c16ffd9bbf";
+import { Usmart, stockVersion, stockName } from "./usmart.js?v=45dbaf244e";
 import { Iap, checkInstallImage } from "./iap.js?v=c16ffd9bbf";
 import { BfLoader } from "./bfloader.js?v=c16ffd9bbf";
 import { errorNotice, reportLine, reportButton } from "../report.js?v=c16ffd9bbf";
 import * as diag from "../diag.js?v=c16ffd9bbf";
-import { fromSerialInfo, isCh340 } from "./adapter.js?v=c16ffd9bbf";
-import * as crumbs from "./trail.js?v=c16ffd9bbf";
+import { CABLES, fromSerialInfo, isCh340 } from "./adapter.js?v=9e66d8c399";
+import * as crumbs from "./trail.js?v=45dbaf244e";
 
-// USB-serial chips found in programming cables (tools/serial_loader.py USB_SERIAL), for the port chooser
-export const CABLES = [0x0403, 0x1A86, 0x10C4, 0x067B].map((usbVendorId) => ({ usbVendorId }));
 const CH340 = 0x1A86;
 const ROM_WAIT = 180000;		// how long the page listens for the boot ROM per try
 const BOOT_MS = 9000;			// a soft reset to RadioFoundry answering its debug link (bench 2026-10-15: 8-9 s)
@@ -75,6 +74,14 @@ const LOADERS = {
 		appMax: C().app_end - C().app_start, appStart: C().app_start, protect: C().boards[boardId()].protect }) },
 };
 const updateMode = () => !!LOADERS[flash().update_mode];
+const requireFullBackup = () => flash().experimental === true;
+// The DB25-D stores its data on NAND and correctly declares zero bytes of SPI NOR.
+// Verify the same full memory spans the connected stub was asked to read.
+export function completeBackup(c, board, programBytes, dataBytes) {
+	return c.model === board && c.backupSaved === true && programBytes > 0 && dataBytes > 0 &&
+		c.progmem?.length === programBytes && c.q128?.length === dataBytes;
+}
+const fullBackupSaved = (c) => completeBackup(c, boardId(), progSize(), dataSize());
 const stuckMode = () => !!LOADERS[flash().update_mode]?.stuck;
 const iap = (c) => LOADERS[flash().update_mode].make(c);
 const progSize = () => c7.totalSize(C(), boardId());
@@ -330,6 +337,7 @@ function connectPanel(onReady, { onUpdateMode = null, restart = false } = {}) {
 				c.rfoundry = p;
 				if (!S().board.debuglink_names.includes(p.board))
 					return cableStep({ text: t("flash.err.wrong_board", { board: p.board, name: S().board.name }) });
+				if (await Stub.rfoundryUsesCodecWindow(link, p.features)) return rfoundryFailure(null, true);
 				const offer = await Stub.rfoundryOffer(link);
 				if (offer) return fromRFoundry(offer);
 				return await restartRFoundry();
@@ -396,11 +404,17 @@ function connectPanel(onReady, { onUpdateMode = null, restart = false } = {}) {
 			c.how = "rfoundry";
 			await ready(t("flash.c7.connect.found_rfoundry_stub"), stub);
 		} catch (e) {
-			failed(() => {
-				show({ led: "off", screen: "rfoundry" }, errorNotice(t("flash.c7.connect.rfoundry_failed", { error: ctx.errorText(e) })));
-				act(button(t("flash.c7.connect.power_instead"), () => powerCycle(), { primary: true }));
-			});
+			failed(() => rfoundryFailure(e, e.code === "stub-transfer"));
 		}
+	};
+
+	const rfoundryFailure = (error, useFm) => {
+		show({ led: "off", screen: "rfoundry" },
+			error ? errorNotice(ctx.errorText(error)) : null,
+			useFm ? notice(t("flash.c7.connect.rfoundry_switch_fm"), "info") : null);
+		act(button(t("flash.iap.none.again"), find, { primary: useFm }),
+			toIap && button(t("flash.iap.none.update_mode"), toIap, { primary: !useFm }),
+			button(t("flash.iap.none.power_on"), () => powerCycle(), { quiet: useFm || !!toIap, primary: !useFm && !toIap }));
 	};
 
 	// RadioFoundry without the stub hand-over: its CPS reboot (C 0, C 6 1) is a soft reset, and a soft reset runs the boot ROM,
@@ -571,6 +585,10 @@ function connectPanel(onReady, { onUpdateMode = null, restart = false } = {}) {
 			// whose loader has no ID string is the one the page was told
 			c.model = c.rfoundry || !C().boards[boardId()].bootloader_id ? boardId()
 				: c7.bootloaderModel(C(), c.progmem || (await st.dump("progmem", 0, C().app_start)));
+			if (!c.model && requireFullBackup() && !restart) {
+				show({ led: "wait", screen }, notice(t("flash.dm36.unknown_model"), "bad"));
+				return act(leaveLoaderButton());
+			}
 			if (c.model && c.model !== boardId()) {
 				const other = Object.values(S().data.radios).find((r) => r.flash.board === c.model);
 				show({ led: "wait", screen }, notice(t("flash.c7.connect.wrong_radio", { name: S().radio.name, other: other?.name || c.model }), "bad"));
@@ -689,7 +707,7 @@ const calOneCopy = (c) => (c.calMissing ? notice(t("flash.c7.backup.cal_one_copy
 // calibration (a NAND radio's main copy), so choosing that one includes it; a program memory that holds a calibration
 // copy says so. Each says how long it takes; refresh() says it again once the radio has counted its blank sectors
 // (sizeUp).
-function backupOptions(want, { firstInstall = false, text = (k) => t(`flash.c7.backup.${k}_text`) } = {}) {
+function backupOptions(want, { firstInstall = false, full = false, text = (k) => t(`flash.c7.backup.${k}_text`) } = {}) {
 	const box = {}, times = {};
 	// restore writes back the program memory only (restoreView): without it the backup can't restore the radio's firmware
 	const noProgmem = notice(t("flash.c7.backup.no_progmem"), "info");
@@ -710,7 +728,7 @@ function backupOptions(want, { firstInstall = false, text = (k) => t(`flash.c7.b
 		calInProgmem ? opt("progmem", t("flash.c7.check.opt_progmem_whole", { size: mb(progSize()) }), t("flash.c7.check.opt_progmem_whole_text"), firstInstall)
 			: opt("progmem", t("flash.c7.check.opt_progmem", { size: mb(progSize()) }), text("progmem"), firstInstall),
 		hasCal() ? opt("cal", t("flash.c7.check.opt_cal"), t(calInProgmem ? "flash.c7.check.opt_cal_copies_text" : "flash.c7.check.opt_cal_text"), want.q128) : null,
-		opt("q128", t("flash.c7.check.opt_q128", { size: mb(dataSize()) }), text("q128")), noProgmem);
+		opt("q128", t("flash.c7.check.opt_q128", { size: mb(dataSize()) }), text("q128"), full), noProgmem);
 	if (box.cal) box.cal.checked = want.cal || want.q128;
 	showNote();
 	refresh();
@@ -781,8 +799,10 @@ export function checkView() {
 	const top = radioTop(S().radio, viaIap() ? { led: "off", screen: "any" } : { led: "wait", screen: screenNow() });
 	const firstInstall = !c.rfoundry;
 	// an update reads nothing but the codec slot unless the user asked for a backup (S.updateBackup)
-	const update = S().task === "update" && !S().updateBackup;
+	const full = requireFullBackup();
+	const update = S().task === "update" && !S().updateBackup && !full;
 	const want = (S().c7want ||= update ? { progmem: false, cal: false, q128: false } : backupChoices(firstInstall, hasCal()));
+	if (full) Object.assign(want, { progmem: true, cal: true, q128: true });
 	if (viaIap() && !c.analysis) c.analysis = { firmware: "unknown", slot: null, codec: null };
 	const items = {};
 	const item = (key, title) => (items[key] = h("li", { "data-state": "" }, h("span", {}, h("b", {}, title), h("span", { class: "small muted" }))));
@@ -794,12 +814,12 @@ export function checkView() {
 		item("q128", t("flash.c7.check.q128")), item("what", t("flash.c7.check.what")), item("codec", t("flash.c7.check.codec")), item("saved", t("flash.c7.check.saved")));
 	const prog = progressBar();
 	const status = h("div");
-	const options = backupOptions(want, { firstInstall,
+	const options = backupOptions(want, { firstInstall: firstInstall || full, full,
 		text: (k) => t(k === "q128" ? "flash.c7.check.opt_q128_text" : firstInstall ? "flash.c7.check.opt_progmem_first" : "flash.c7.check.opt_progmem_text") });
 	const run = button(t("flash.c7.check.run"), () => go(), { primary: true });
 	// A first install may take the codec from the stock file instead of the program memory read: before the reading
 	// starts, or by stopping it. The firmware in the radio is then not backed up; the stock file restores it.
-	const canSkip = firstInstall && !viaIap() && !!c.stub;
+	const canSkip = firstInstall && !full && !viaIap() && !!c.stub;
 	let reading = null;	// the program memory read's AbortController, while it runs
 	const skipTitle = h("b");
 	const skip = canSkip ? h("div", { class: "notice action" }, h("p", {}, skipTitle),
@@ -922,7 +942,9 @@ export function checkView() {
 			}
 			// redundancy: before anything is written, this browser keeps the program memory and the codec
 			if (c.progmem) {
-				const kept = await putBlob(store(firstInstall ? "progmem-before-rfoundry" : "progmem"), c.progmem);
+				// An unidentified reinstall must not replace the known factory image kept for recovery.
+				const factoryCopy = firstInstall && (boardId() !== "dm36" || !!c.analysis.codec);
+				const kept = await putBlob(store(factoryCopy ? "progmem-before-rfoundry" : "progmem"), c.progmem);
 				if (c.analysis.codec) await putBlob(store("slot"), c7.slotBytes(C(), boardId(), c.analysis.codec));
 				await saveBundle();
 				say("saved", "ok", t(kept ? "flash.c7.check.saved_both" : "flash.c7.check.saved_download", { name: c.backupName }));
@@ -994,13 +1016,26 @@ export function checkView() {
 			}
 		});
 		// the way to a codec: pick a file, or go on without one. Drawn again, with a fresh picker, under a pick that gave none
-		const action = () => d ? null : h("div", { class: "notice action" }, h("strong", {}, t("flash.c7.codec.action")), h("p", {}, codecActionText()), makePick(),
+		const dm36Recovery = boardId() === "dm36" && !d ? button(t("flash.dm36.saved_codec"), async () => {
+			try {
+				const dump = await getBlob(store("progmem-before-rfoundry"));
+				const codec = await backupCodec(dump, C(), boardId());
+				if (!codec) throw new Error(t("flash.dm36.choose_backup"));
+				c.fileCodec = codec;
+				await decideView();
+			} catch (error) {
+				fill(status, notice(error.message, "bad"), action());
+			}
+		}) : null;
+		const action = () => d ? null : h("div", { class: "notice action" }, h("strong", {}, t("flash.c7.codec.action")), h("p", {}, codecActionText()), dm36Recovery, makePick(),
 			h("p", { class: "small" }, h("a", { href: "#", onclick: async (e) => { e.preventDefault(); S().c7none = true; await decideView(); } }, t("flash.c7.codec.without"))));
 		fill(status, untriedOffer(c), action(),
 			d && d.mode === "none" ? noCodecNotice(c.analysis?.notRead) : null,
 			c.progmem ? h("p", { class: "small" }, h("a", { href: "#", onclick: (e) => { e.preventDefault(); saveBundle(); } }, t("flash.c7.check.download_again"))) : null,
 			h("details", { class: "small" }, h("summary", {}, t("flash.c7.log")), c.log.el));
-		forward(button(t("flash.nav.to_write"), () => ctx.next(), { primary: true, disabled: !d }));
+		const missingBackup = full && !fullBackupSaved(c);
+		if (missingBackup) status.append(notice(t("flash.dm36.backup_required"), "bad"));
+		forward(button(t("flash.nav.to_write"), () => ctx.next(), { primary: true, disabled: !d || missingBackup }));
 		// an update that keeps the codec has nothing to decide here: on to the write, once (Back still shows this step)
 		if (update && d?.mode === "keep" && !c.autoNext) {
 			c.autoNext = true;
@@ -1012,6 +1047,7 @@ export function checkView() {
 	// Why no codec was found, and what to select instead. A stock radio whose codec is a build without a recipe is
 	// named, so the message says that the backup is fine and only the codec needs a file
 	function codecActionText() {
+		if (boardId() === "dm36") return t("flash.dm36.choose_backup");
 		if (viaIap()) return t(`flash.factory.codec_${factoryRoute(S().radio, S().data.fb).needs}`);
 		if (c.analysis?.notRead) return t("flash.c7.codec.action_stock");
 		if (!stockRadio()) return t("flash.c7.codec.action_text");
@@ -1193,6 +1229,8 @@ export function writeView() {
 	const c = session();
 	const fw = S().firmware;
 	const d = c.decision;
+	if (requireFullBackup() && !fullBackupSaved(c))
+		return panel(t("flash.c7.write.title"), notice(t("flash.dm36.backup_required"), "bad"));
 	const top = radioTop(S().radio, { led: "wait", screen: screenNow() });
 	const map = sectorMap(C());
 	const prog = progressBar();
@@ -1228,7 +1266,7 @@ export function writeView() {
 		top.el), h("details", { class: "small" }, h("summary", {}, t("flash.c7.log")), c.log.el));
 	S().forward(go);
 	// an update was asked for with its button: it writes at once, once per cable session (a failed write retries by hand)
-	if (S().task === "update" && d.mode === "keep" && !c.autoWrite) {
+	if (S().task === "update" && d.mode === "keep" && !requireFullBackup() && !c.autoWrite) {
 		c.autoWrite = true;
 		setTimeout(() => write(), 0);
 	}
@@ -1287,6 +1325,13 @@ export function writeView() {
 // ---------------------------------------------------------------------------------------------------------------
 // done: the radio restarts; RadioFoundry on it says what it runs
 
+export function voiceModes(features) {
+	const flags = new Set(String(features || "").split(/[,\s]+/));
+	return [["FM", "FM"], ["AM_RX", "AM (RX)"], ["DMR", "DMR"], ["P25", "P25"],
+		["NXDN", "NXDN"], ["YSF", "YSF"], ["DSTAR", "D-STAR"], ["M17", "M17"]]
+		.filter(([flag]) => flags.has(flag)).map(([, name]) => name).join(", ");
+}
+
 export function doneView() {
 	const c = session();
 	const top = radioTop(S().radio, { led: "off", screen: "off" });
@@ -1329,6 +1374,7 @@ export function doneView() {
 				tries > 1 ? ctx.helpLink() : null, tries > 1 ? reportLine() : null);
 			return S().forward(button(t("flash.c7.done.check"), check, { primary: true }));
 		}
+		const modes = voiceModes(p.features || (p.git && p.git === S().firmware?.manifest?.git && S().firmware.manifest.features));
 		const wantCodec = c.decision?.mode !== "none";
 		const good = !wantCodec || (p.codec && !["absent", "none"].includes(p.codec));
 		diag.note(...crumbs.verify(p, good));
@@ -1336,7 +1382,7 @@ export function doneView() {
 		top.set({ led: "off", screen: "rfoundry" });
 		fill(status, 
 			h("dl", { class: "kv-list" }, h("dt", {}, t("flash.now.firmware")), h("dd", {}, p.git)),
-			notice(good ? t("flash.c7.done.ready") : t("flash.c7.done.no_codec"), good ? "ok" : "bad"), good ? null : ctx.helpLink(), good ? null : reportLine(),
+			notice(!wantCodec ? t("flash.c7.done.no_codec") : good ? (modes ? t("flash.c7.done.modes", { modes }) : t("flash.c7.done.ready")) : t("flash.c7.done.no_codec"), !wantCodec ? "warn" : good ? "ok" : "bad"), good ? null : ctx.helpLink(), good ? null : reportLine(),
 			// a backup taken from a radio that ran RadioFoundry holds that RadioFoundry build, not the original firmware
 			c.backupSaved ? h("p", { class: "small muted" }, t(c.rfoundry ? "flash.c7.done.backup_kept_rfoundry" : "flash.c7.done.backup_kept")) : null,
 			// not asked of the radio: any STUB command parks RadioFoundry's codec until the next restart (platform stub_region, core/stubentry)
@@ -1356,14 +1402,14 @@ export function doneView() {
 // A failure leaves RadioFoundry running as it was, and the stock codeplug where it is
 async function bringChannels(c, status, left) {
 	const lay = calLayout();
-	if (S().task !== "install" || c.rfoundry || !lay?.area || !S().radio.codeplug || !c.stream) return;
+	if (S().task !== "install" || requireFullBackup() || c.rfoundry || !lay?.area || !S().radio.codeplug || !c.stream) return;
 	const box = h("div");
 	status.append(box);
 	const prog = progressBar();
 	let m, tr, conv;
 	const from = c.calArea ? "backup" : "radio";
 	try {
-		m = await import("./migrate.js?v=723d0ff51a");
+		m = await import("./migrate.js?v=45dbaf244e");
 		const { CpsSerial } = await import("../codeplug/transport.js?v=c646c8ea83");
 		tr = new CpsSerial(c.stream, { cable: true });
 		let stock = c.calArea;
@@ -1521,6 +1567,12 @@ export function backupView() {
 
 // ---------------------------------------------------------------------------------------------------------------
 // restore task: the program memory from a backup (the application area and the codec slot; never the bootloader)
+
+export async function backupCodec(dump, config, board) {
+	if (!dump || dump.length !== c7.totalSize(config, board)) return null;
+	const codec = await c7.locateCodec(c7.lowPart(config, dump), config, board);
+	return codec && c7.codecMap(config, codec) ? codec : null;
+}
 
 export function hasC7Backup(bundle) {
 	return !!bundle?.parts.get("c7000-progmem");

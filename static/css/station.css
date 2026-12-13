@@ -135,11 +135,13 @@ body { background: var(--bg); }
   min-height: 42px; font-weight: 720; text-decoration: none; line-height: 1.25;
 }
 .support-nav {
-  padding: .45rem .85rem; border-radius: 2rem; color: #502234; background: #ffdee0;
-  border: 1px solid #eeb5bc; font-size: .88rem; white-space: nowrap;
+  padding: .5rem .9rem; border-radius: .65rem; color: #fff; background: #9b244b;
+  border: 1px solid #ad395e; box-shadow: 0 2px 0 #64142f; font-size: .94rem; white-space: nowrap;
 }
-.support-nav:hover { background: #ffc6cb; color: #402030; text-decoration: none; }
-.support-nav span:first-child { color: #a53852; }
+.support-nav:hover, .support-nav:focus-visible { background: #781b39; color: #fff; text-decoration: none; }
+.support-nav span:first-child { color: #ffe0e9; }
+.support-nav:focus-visible, .hero-copy .support-primary:focus-visible { outline: 3px solid #ecae45; outline-offset: 3px; }
+.hero-copy .support-primary { align-self: center; }
 .home-hero, .page-head {
   background-color: #171320;
   background-image: radial-gradient(ellipse at 73% 105%,#a4678b4f,transparent 48%),

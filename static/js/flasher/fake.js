@@ -10,8 +10,8 @@
 import { BLOCK, FIRST_BLOCK } from "./plan.js?v=c16ffd9bbf";
 import { concat, crc32, equal, fromHex, le32, sha256, u16be, u32le } from "./bytes.js?v=c16ffd9bbf";
 import { frame, parseFrames } from "./link.js?v=c16ffd9bbf";
-import { STUB_MAGIC } from "./stub.js?v=c16ffd9bbf";
-import { APP_BASE, F4_MAGIC, f405Sectors } from "./f4stub.js?v=c16ffd9bbf";
+import { STUB_MAGIC } from "./stub.js?v=45dbaf244e";
+import { APP_BASE, F4_MAGIC, f405Sectors } from "./f4stub.js?v=45dbaf244e";
 import { moveCode, moveBranches, putBl, relocate } from "./codecmap.js?v=c16ffd9bbf";
 import { carve, descriptor, forms, place, placedWindows } from "./stockfw.js?v=c16ffd9bbf";
 

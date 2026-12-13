@@ -110,7 +110,6 @@ export class Grid {
 				onchange: (e) => {
 					e.target.checked ? this.selected.add(r) : this.selected.delete(r);
 					tr.classList.toggle("selected", e.target.checked);
-					this.moveTo(i, this.focus.col);
 					this.onSelect?.(this.selection());
 				},
 			});

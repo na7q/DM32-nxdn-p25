@@ -23,14 +23,6 @@ export const SETTINGS_AREA = [EE + 0x0E000, EE + 0x0F000];
 export const EDITOR_REGIONS = [...REGIONS, SETTINGS_AREA].sort((x, y) => x[0] - y[0]);
 // The DMR ID database header (7.5; format C's is 32 bytes, iddb-compact.md 3.1): enough to tell whether one is there,
 // its format and how big it is
-// Extra channel banks and zone records on expanded DM32 firmware. The four
-// bytes between the bitmap and records identify the layout in downloaded files.
-export const DM32_EXTRA_REGIONS = [[0x32000, 0x40080], [0x41000, 0x4100C], [0x41010, 0x44F50]];
-const DM32_LAYOUT_OFFSET = 0x4100C;
-const DM32_LAYOUT = [0x44, 0x4D, 0x58, 0x31]; // DMX1
-export const isExpanded = (bytes) => DM32_LAYOUT.every((byte, i) => bytes[DM32_LAYOUT_OFFSET + i] === byte);
-export const markExpanded = (image) => { image.bytes.set(DM32_LAYOUT, DM32_LAYOUT_OFFSET); return image; };
-
 export const IDDB_HEADER = [FL + 0x30000, FL + 0x30020];
 
 // The file the radio's TFTP server takes as codeplug.bin (docs/spec/tftp.md): the image up to the end of the flash

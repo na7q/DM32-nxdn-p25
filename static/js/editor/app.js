@@ -1,3 +1,4 @@
+import { blankNative, imageFromNative } from "../codeplug/rt950-format.js";
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
 // Copyright (c) 2026 lyra XE1POC (changes)
@@ -5,39 +6,39 @@
 // written back to the radio. Everything runs in the page; the codeplug never leaves it unless the user puts it in a
 // bug report (report.js). The working codeplug is kept in this browser (IndexedDB) so a reload doesn't lose edits.
 
-import { supportAfterSuccess } from "../support.js?v=10ba9525e4";
-import { h, t, ROOT, HOME, button, notice, download, progressBar, num as fmtNum, date as fmtDate } from "../flasher/dom.js?v=c16ffd9bbf";
-import { cloneFile, readClone, readPrefs, applyPrefs } from "./dm32clone.js";
-import { equal } from "../flasher/bytes.js?v=c16ffd9bbf";
-import { SerialStream, serialSupported, serialApi, RFOUNDRY_USB, browserErrorKey, knownRadioPort } from "../flasher/link.js?v=c16ffd9bbf";
-import { CodeplugImage, IDDB_HEADER } from "../codeplug/image.js?v=c16ffd9bbf";
-import { limitsFor, decode, encode, empty, remove, validate, newChannel, newContact, numberAll, assignNumbers } from "../codeplug/model.js?v=1fd60e66a2";
-import { LIMITS, decodeGeneral } from "../codeplug/records.js?v=4a6f63fa1c";
-import { BOOT_IMAGE_EDGE, packBootImage, BOOT_COLOR_EDGE, packBootColor, bootColorForWrite } from "../codeplug/bootimage.js?v=e2482525d8";
-import { CpsSerial, TransportError, estimate, keepIdentity, IDENTITY, iddbRanges } from "../codeplug/transport.js?v=c646c8ea83";
-import { FastError } from "../codeplug/fastlink.js?v=d7aaac3b33";
-import { KEYS, RECORD_KEYS, SIG_STEPS, SIG_HZ_MAX, SIG_HZ_UNIT, SIG_MS_MAX, recordValid, sameRecord } from "../codeplug/kv.js?v=ad0b2d983d";
-import { convert as convertDb, readHeader as dbHeader } from "../codeplug/iddb.js?v=c16ffd9bbf";
-import { convertIddb, iddbEnd } from "../codeplug/sources/output.js?v=57be309ad3";
-import { FakeCpsRadio } from "../codeplug/fakecps.js?v=f2317c7c75";
-import { Grid } from "./grid.js?v=d3b7e6377e";
-import { holdChannels, canPasteChannels, planChannelPaste } from "./channelclipboard.js?v=d515e574f9";
-import { History } from "./undo.js?v=c16ffd9bbf";
-import { bulkColumns, columns, channelForm, formDialog, membersDialog, refLabel, parseAreaKey } from "./views.js?v=023abcf07e";
-import { systemsTab, systemsShown, modeSettingsPart, keyringPart } from "./modesview.js?v=121b47d6ea";
-import { drawBootPreview, BOOT_PREVIEW_WIDTH, BOOT_PREVIEW_HEIGHT } from "./bootpreview.js?v=e2482525d8";
-import { syncModes, withoutSecrets } from "../codeplug/channelmodes.js?v=dfce712279";
-import { openFile, saveBytes, secretFreeBytes, settingsForWrite, isRestrictedSnapshot, writeBaseline, tftpBytes, datedName, FileError, imageFrom, saveDraft, loadDraft, clearDraft } from "./files.js?v=4cdafb8752";
-import { extensions } from "./extensions.js?v=c16ffd9bbf";
-import "./parts.js?v=5ee27a7c00";
-import * as diag from "../diag.js?v=c16ffd9bbf";
-import { initReporting, reportedLine } from "../report.js?v=c16ffd9bbf";
-import { updateFor } from "../flasher/version.js?v=c16ffd9bbf";
+import { supportAfterSuccess } from "../support.js";
+import { h, t, ROOT, HOME, button, notice, download, progressBar, num as fmtNum, date as fmtDate } from "../flasher/dom.js";
+import { equal } from "../flasher/bytes.js";
+import { SerialStream, serialSupported, serialApi, RFOUNDRY_USB, browserErrorKey, knownRadioPort } from "../flasher/link.js";
+import { CABLES } from "../flasher/adapter.js";
+import { BluetoothStream, bluetoothSupported } from "../codeplug/bluetooth.js";
+import { CodeplugImage, IDDB_HEADER, EDITOR_REGIONS } from "../codeplug/image.js";
+import { decode, encode, empty, remove, validate, newChannel, newContact, numberAll, assignNumbers } from "../codeplug/model.js";
+import { LIMITS, decodeGeneral } from "../codeplug/records.js";
+import { BOOT_IMAGE_EDGE, packBootImage, BOOT_COLOR_EDGE, packBootColor, bootColorForWrite } from "../codeplug/bootimage.js";
+import { CpsSerial, TransportError, estimate, keepIdentity, IDENTITY, iddbRanges } from "../codeplug/transport.js";
+import { FastError } from "../codeplug/fastlink.js";
+import { areaForWrite, KEYS, RECORD_KEYS, SIG_STEPS, SIG_HZ_MAX, SIG_HZ_UNIT, SIG_MS_MAX, recordValid, sameRecord } from "../codeplug/kv.js";
+import { toSerial, CLICK_WAIT_MS } from "../flasher/netmode.js";
+import { convert as convertDb, readHeader as dbHeader } from "../codeplug/iddb.js";
+import { convertIddb, iddbEnd } from "../codeplug/sources/output.js";
+import { FakeCpsRadio } from "../codeplug/fakecps.js";
+import { Grid } from "./grid.js";
+import { holdChannels, canPasteChannels, planChannelPaste } from "./channelclipboard.js";
+import { History } from "./undo.js";
+import { bulkColumns, columns, channelForm, formDialog, membersDialog, refLabel, parseAreaKey } from "./views.js";
+import { systemsTab, systemsShown, modeSettingsPart, keyringPart } from "./modesview.js";
+import { drawBootPreview, BOOT_PREVIEW_WIDTH, BOOT_PREVIEW_HEIGHT } from "./bootpreview.js";
+import { syncModes, withoutSecrets, MODE_KEY } from "../codeplug/channelmodes.js";
+import { openFile, saveBytes, secretFreeBytes, stockAesAreaForWrite, tftpBytes, datedName, FileError, imageFrom, saveDraft, loadDraft, clearDraft } from "./files.js";
+import { extensions } from "./extensions.js";
+import "./parts.js";
+import * as diag from "../diag.js";
+import { initReporting, reportedLine } from "../report.js";
+import { updateFor } from "../flasher/version.js";
 
-// Keep common adapters for reconnect, and let the user select any vendor on first connection.
-const CABLES = [0x0403, 0x1A86, 0x10C4, 0x067B].map((usbVendorId) => ({ usbVendorId }));
 const TABS = ["radio", "channels", "zones", "contacts", "rxLists", "dtmfContacts", "aprs", "systems", "iddb", "problems"];
-const tableMax = (tab) => limitsFor(S.model.expanded)[tab];
+const TABLE_MAX = { channels: LIMITS.channels, zones: LIMITS.zones, contacts: LIMITS.contacts, rxLists: LIMITS.rxLists, dtmfContacts: LIMITS.dtmfContacts, aprs: LIMITS.aprs };
 
 const S = {
 	model: null,
@@ -49,6 +50,7 @@ const S = {
 	channelClipboard: null,
 	radios: [],
 	conn: null,		// {transport, radio, image: the radio's bytes as last read or written, cable}
+	connection: "cable",	// explicit choice for this page; Bluetooth is never selected automatically
 	lastRadioImage: null,	// the last connection's image, for a bug report after it closed
 	iddbChanged: false,
 	sim: location.hash.startsWith("#sim"),		// #sim-foreign: a radio still holding stock data in its settings area
@@ -64,12 +66,11 @@ const messages = h("div", { class: "ed-messages", "aria-live": "polite" });
 
 // --- Model changes ---
 
-function load(model, name, { fromRadio = false, stockAes = false, restricted = false } = {}) {
+function load(model, name, { fromRadio = false, stockAes = false } = {}) {
 	S.model = model;
-	S.restrictedModel = restricted || isRestrictedSnapshot(model.base?.bytes);
 	S.channelClipboard = null;
 	S.stockAes = stockAes;
-	S.areaSource = fromRadio ? S.conn : null;
+	S.fromRadio = fromRadio;
 	S.fileName = name;
 	S.history.reset();
 	S.dirty = false;
@@ -129,8 +130,11 @@ function problems() {
 }
 
 // The connected radio's firmware features (its probe), which say the channel modes it runs; null without a radio
+function rt950Context() { return !!S.model?.rt950 || S.conn?.radio?.id === "rt950"; }
+function tableMax(tab) { return rt950Context() ? ({channels:990,contacts:990,zones:10}[tab] ?? TABLE_MAX[tab]) : TABLE_MAX[tab]; }
+
 function features() {
-	return S.conn ? S.conn.probe?.features ?? "" : null;
+	return S.conn ? S.conn.probe?.features ?? "" : S.model.rt950 ? "RT950_CPS,FM,DMR,M17,P25,YSF,DSTAR,AM_RX" : null;
 }
 
 function refresh() {
@@ -143,12 +147,12 @@ function refresh() {
 		systems: S.model.systems?.length || 0, iddb: S.model.iddb?.count || 0, problems: p.length,
 	};
 	// the Systems tab only where a mode that has systems is offered, or the codeplug has systems
-	tabs.replaceChildren(...TABS.filter((k) => k !== "systems" || systemsShown(S.model, features())).map((k) => {
+	tabs.replaceChildren(...TABS.filter((k) => (!rt950Context() || !["rxLists", "dtmfContacts", "aprs", "systems", "iddb"].includes(k) || S.model[k]?.length) && (k !== "systems" || systemsShown(S.model, features()))).map((k) => {
 		const b = h("button", { type: "button", role: "tab", "aria-selected": String(S.tab === k), class: k === "problems" && errors ? "has-errors" : "",
 			onclick: () => show(k) }, t(`editor.tab.${k}`), k in counts && k !== "radio" ? h("span", { class: "ed-count" }, String(counts[k])) : null);
 		return b;
 	}));
-	const conn = S.conn ? t("editor.status.connected", { radio: S.conn.radio.name }) : "";
+	const conn = S.conn ? t("editor.status.connected", { radio: S.conn.radio.name }) + (S.conn.bluetooth ? " · Bluetooth" : "") : "";
 	status.textContent = [S.fileName, S.dirty ? t("editor.status.unsaved") : t("editor.status.saved"), conn].filter(Boolean).join(" · ");
 	renderView(p);
 }
@@ -160,17 +164,26 @@ function show(tab) {
 }
 
 function renderToolbar(errors) {
+	const connection = h("select", { "aria-label": t("editor.connection"), onchange: async (event) => {
+		const value = event.target.value;
+		if (radioBusy) { event.target.value = S.connection; return; }
+		await exclusive(async () => {
+			await dropConnection();
+			S.connection = value;
+			refresh();
+			if (value === "bluetooth") say(t(bluetoothSupported() ? "editor.bluetooth.help" : "editor.radio_err.no_bluetooth"), "info");
+		});
+	} }, h("option", { value: "cable", selected: S.connection === "cable" }, t("editor.connection.cable")),
+		h("option", { value: "bluetooth", selected: S.connection === "bluetooth" }, t("editor.connection.bluetooth")));
 	const save = h("details", { class: "ed-menu" }, h("summary", { class: "btn" }, t("editor.save")),
 		h("div", { class: "ed-menu-list" },
 			button(t("editor.save.bin"), () => saveFile("bin")),
-			button(t("clone.export"), () => cloneDialog(false)),
-			button(t("clone.import"), () => cloneDialog(true)),
-			...(S.model?.expanded ? [] : [button(t("editor.save.tftp"), () => saveFile("tftp"))]),
+			rt950Context() ? null : button(t("editor.save.tftp"), () => saveFile("tftp")),
 			...extensions.saveItems(api()).map(([label, fn]) => button(label, fn))));
 	save.addEventListener("click", (e) => {
 		if (e.target.closest(".ed-menu-list button")) save.open = false;
 	});
-	const input = h("input", { type: "file", accept: ".bin,.data,.zip,.yaml,.yml,.csv,.txt,.rfcps", hidden: true, onchange: async () => {
+	const input = h("input", { type: "file", accept: ".bin,.data,.zip,.yaml,.yml,.csv,.txt", hidden: true, onchange: async () => {
 		const f = input.files?.[0];
 		input.value = "";
 		if (f) await openPicked(f.name, new Uint8Array(await f.arrayBuffer()));
@@ -181,8 +194,10 @@ function renderToolbar(errors) {
 			button(t("editor.open"), () => input.click()), input,
 			save),
 		h("div", { class: "ed-group" },
+			connection,
 			button(t("editor.read"), readRadio),
-			button(t("editor.write"), writeRadio, { primary: true })),
+			button(t("editor.write"), writeRadio, { primary: true }),
+			S.conn?.bluetooth ? button(t("editor.bluetooth.disconnect"), () => exclusive(dropConnection), { quiet: true }) : null),
 		h("div", { class: "ed-group" },
 			button(t("editor.undo"), undo, { disabled: !S.history.canUndo, quiet: true }),
 			button(t("editor.redo"), redo, { disabled: !S.history.canRedo, quiet: true })),
@@ -244,8 +259,6 @@ function tableActions(tab, g) {
 		button(t("editor.add"), () => addRecord(tab, g), { disabled: full }),
 		button(t("editor.duplicate"), () => duplicate(tab, g), { disabled: full || !hasTarget }),
 		...(tab === "channels" ? [
-			...["above", "below"].map((side) => button(t("editor.channels.insert_" + side), () => insertChannel(g, side),
-				{ disabled: full || !g.view[g.focus.row], quiet: true })),
 			button(t("editor.channels.cut"), () => stageChannels(g, true), { disabled: !hasTarget, quiet: true }),
 			button(t("editor.channels.copy"), () => stageChannels(g, false), { disabled: !hasTarget, quiet: true }),
 			button(t("editor.channels.paste_before"), () => pasteChannels(g), { disabled: !canPasteChannels(S.model, S.channelClipboard), quiet: true }),
@@ -270,25 +283,13 @@ function stageChannels(g, cut) {
 	return true;
 }
 
-function insertChannel(g, side) {
-	const target = g.view[g.focus.row];
-	if (!target) return false;
-	const row = blank("channels");
-	return placeChannels(g, holdChannels([row], false), target, side === "below", "editor.channels.insert_" + side);
-}
-
 function pasteChannels(g) {
 	const clipboard = S.channelClipboard;
-	if (!clipboard) return false;
-	return placeChannels(g, clipboard, g.view[g.focus.row] ?? null, false,
-		clipboard.cut ? "editor.undo.move" : "editor.channels.paste_before");
-}
-
-function placeChannels(g, clipboard, before, after, label) {
-	const apply = planChannelPaste(S.model, clipboard, before, after);
+	const before = g.view[g.focus.row] ?? null;
+	const apply = planChannelPaste(S.model, clipboard, before);
 	if (!apply) return false;
 	let first;
-	change(t(label), () => {
+	change(t(clipboard.cut ? "editor.undo.move" : "editor.channels.paste_before"), () => {
 		first = apply();
 		if (clipboard.cut) S.channelClipboard = null;
 		g.sort = null;
@@ -396,15 +397,6 @@ function bulkSet(tab, g) {
 			const opts = c.options(rows[0]);
 			input = h("select", {}, ...opts.map(([, label], i) => h("option", { value: String(i) }, label)));
 			input._opts = opts;
-			if (c.currentBulk) {
-				const current = c.currentBulk(rows[0]);
-				const mixed = rows.some((r) => c.currentBulk(r) !== current);
-				const selected = mixed ? -1 : opts.findIndex(([value]) => value === current);
-				if (selected < 0) {
-					input.prepend(h("option", { value: "", disabled: true }, t(mixed ? "editor.bulk_mixed_privacy" : "editor.bulk_choose_privacy")));
-					input.value = "";
-				} else input.value = String(selected);
-			}
 		} else if (c.type === "bool") {
 			input = h("select", {}, h("option", { value: "1" }, t("editor.yes")), h("option", { value: "0" }, t("editor.no")));
 		} else input = h("input", { type: "text" });
@@ -417,8 +409,7 @@ function bulkSet(tab, g) {
 		h("div", { class: "form-row" }, h("label", { for: "bulk-field" }, t("editor.field")), pickCol), slot);
 	dialog(t("editor.bulk_edit_n", { n: rows.length }), [fields, errs], t("editor.apply"), (close) => {
 		const c = cols[pickCol.selectedIndex];
-		if (c.type === "select" && input.value === "") return;
-		const v = c.type === "select" ? input._opts[Number(input.value)][0] : c.type === "bool" ? input.value === "1" : input.value;
+		const v = c.type === "select" ? input._opts[input.selectedIndex][0] : c.type === "bool" ? input.value === "1" : input.value;
 		let err = null;
 		change(t("editor.undo.edit"), () => {
 			for (const r of rows) {
@@ -446,7 +437,7 @@ function openRecord(tab, r) {
 		membersDialog(t("editor.zone_title", { name: r.name }), r.channels, [...S.model.channels].sort((a, b) => a.number - b.number), LIMITS.zoneChannels, t,
 			(c) => `${c.number} · ${c.name}`, (list) => change(t("editor.undo.edit"), () => (r.channels = list)));
 	} else if (tab === "rxLists") {
-		membersDialog(t("editor.rx_list_title", { name: r.name }) + " · " + t("editor.p25.list_scope"), r.contacts, S.model.contacts.filter((c) => c.type === "group"), LIMITS.rxListContacts, t,
+		membersDialog(t("editor.rx_list_title", { name: r.name }), r.contacts, S.model.contacts.filter((c) => c.type === "group"), LIMITS.rxListContacts, t,
 			(c) => `${c.name} (${c.id})`, (list) => change(t("editor.undo.edit"), () => (r.contacts = list)));
 	}
 }
@@ -528,6 +519,26 @@ function radioTab() {
 	// one section: a heading and its fields in a grid
 	const section = (title, ...children) => h("div", {},
 		h("h3", {}, title), h("div", { class: "form-grid" }, ...children));
+	if (rt950Context()) {
+		const enabled = h("input", { type: "checkbox", id: "g-rt950-tx", checked: g.rt950TxEnable !== false });
+		enabled.addEventListener("change", () => change(t("editor.undo.edit"), () => (S.model.general = { ...S.model.general, rt950TxEnable: enabled.checked })));
+		const assignments = ["A", "B", "C"].map((letter) => field(`rt950Channel${letter}`, t("editor.rt950.start_channel", { vfo: letter }), 3,
+			t("editor.rt950.start_channel_help"), num(0, 990)));
+		return h("div", { class: "ed-radio-form" },
+			h("p", { class: "form-note" }, t("editor.rt950.help")),
+			section(t("editor.general.section_identity"),
+				field("dmrId", t("editor.general.dmr_id"), 8, t("editor.general.dmr_id_help"), num(0, 0xFFFFFF)),
+				field("radioName", t("editor.general.radio_name"), 10, t("editor.rt950.callsign_help"), text(10)),
+				field("rt950DstarCall", t("editor.rt950.dstar_call"), 8, null, text(8))),
+			section(t("editor.general.section_modes"), ...modeSettingsPart(api(), features()),
+				h("label", { for: "g-rt950-tx" }, enabled, " ", t("editor.rt950.tx_enable"))),
+			section(t("editor.rt950.startup"), ...assignments,
+				field("rt950VfoCount",t("editor.rt950.vfo_count"),1,null,num(2,3)),
+				field("rt950ActiveVfo",t("editor.rt950.active_vfo"),1,t("editor.rt950.active_vfo_help"),num(0,2))),
+			section(t("editor.rt950.vfos"), ...S.model.vfo.map((v,i)=>v ? button(`VFO ${"ABC"[i]} · ${v.name}`,()=>
+				formDialog(`VFO ${"ABC"[i]}`,channelForm(S.model,t,{features:features()}),v,t,(work)=>change(t("editor.undo.edit"),()=>Object.assign(v,work)))) : null)));
+
+	}
 	// the boot screen as the radio shows it, drawn from the model on every render: refresh() rebuilds the tab
 	// after each change, so an edited boot line shows in the preview at once
 	const preview = h("canvas", { width: BOOT_PREVIEW_WIDTH, height: BOOT_PREVIEW_HEIGHT,
@@ -541,11 +552,25 @@ function radioTab() {
 	}
 	const modeRows = modeSettingsPart(api(), features());
 	const keyRows = keyringPart(api(), features());
+	const rt10Keys = S.conn?.radio?.id === "rt10" && features().split(",").includes("TALKAROUND")
+		? g.rt10TalkaroundKeys.map((enabled, index) => {
+			const key = index < 2 ? "SK1" : "SK2";
+			const label = t(index % 2 ? "editor.rt10.key_hold" : "editor.rt10.key_press", { key });
+			const checkbox = h("input", { type: "checkbox", checked: enabled });
+			checkbox.addEventListener("change", () => change(t("editor.undo.edit"), () => {
+				const current = S.model.general;
+				const assignments = current.rt10TalkaroundKeys.slice();
+				assignments[index] = checkbox.checked;
+				S.model.general = { ...current, rt10TalkaroundKeys: assignments };
+			}));
+			return h("label", {}, checkbox, " ", label);
+		}) : [];
 	const parts = [
 		h("div", { class: "ed-radio-form" },
 			section(t("editor.general.section_identity"),
 				field("dmrId", t("editor.general.dmr_id"), 8, t("editor.general.dmr_id_help"), num(0, 0xFFFFFF)),
 				field("radioName", t("editor.general.radio_name"), LIMITS.radioName, t("editor.general.radio_name_help"), text(LIMITS.radioName))),
+			...(rt10Keys.length ? [section(t("editor.rt10.talkaround"), ...rt10Keys)] : []),
 			section(t("editor.general.section_boot"),
 				field("bootLine1", t("editor.general.boot1"), LIMITS.bootText, null, text(LIMITS.bootText)),
 				field("bootLine2", t("editor.general.boot2"), LIMITS.bootText, null, text(LIMITS.bootText)),
@@ -784,41 +809,6 @@ async function openPicked(name, bytes) {
 	}
 }
 
-function cloneDialog(restore) {
-	const prefs = h("input", { type: "checkbox", checked: true });
-	const codeplug = h("input", { type: "checkbox", checked: true });
-	const file = h("input", { type: "file", accept: ".zip" });
-	const title = t(restore ? "clone.import" : "clone.export");
-	const body = [h("p", {}, t(restore ? "clone.import_help" : "clone.export_help")),
-		h("label", {}, prefs, " ", t("clone.settings")), h("label", {}, codeplug, " ", t("clone.codeplug"))];
-	if (restore) body.push(file);
-	dialog(title, body, title, (close) => {
-		const selected = file.files?.[0];
-		if ((!prefs.checked && !codeplug.checked) || (restore && !selected)) return;
-		close();
-		const go = () => exclusive(async () => {
-			try {
-				const data = restore ? await readClone(new Uint8Array(await selected.arrayBuffer())) : null;
-				if (restore && ((prefs.checked && !data.prefs) || (codeplug.checked && !data.image)))
-					throw new Error(t("clone.missing"));
-				let values = null;
-				if (prefs.checked) {
-					const c = await connect();
-					if (!c) return;
-					await onLine(c);
-					if (restore) await applyPrefs(c.transport.link, data.prefs);
-					else values = await readPrefs(c.transport.link);
-				}
-				if (!restore) download("dm32-portable.zip", await cloneFile(values, codeplug.checked ? encode(S.model) : null), "application/zip");
-				else if (codeplug.checked) load(decode(data.image), "dm32-portable", { restricted: true });
-				say(t(restore && codeplug.checked ? "clone.review" : "clone.done"), "ok");
-			} catch (e) { say(e.message, "bad"); }
-		});
-		if (restore && codeplug.checked && S.dirty) confirmDialog(t("editor.new_confirm"), title, go);
-		else go();
-	});
-}
-
 function saveFile(kind) {
 	const errors = problems().filter((p) => p.level === "error");
 	if (errors.length) return say(t("editor.err.fix_first", { n: errors.length }), "bad");
@@ -842,7 +832,7 @@ function saveImage(kind, img) {
 
 function newCodeplug() {
 	const go = () => {
-		load(empty(), "codeplug");
+		load(rt950Context() ? decode(imageFromNative(blankNative())) : empty(), rt950Context() ? "rt950-codeplug" : "codeplug");
 		clearDraft();
 	};
 	if (S.dirty) confirmDialog(t("editor.new_confirm"), t("editor.new"), go);
@@ -859,7 +849,7 @@ async function connect() {
 		await dropConnection();
 	}
 	if (S.conn) return S.conn;
-	let stream, cable = false;
+	let stream, cable = false, bluetooth = false;
 	if (S.sim) {
 		// #sim-compact: firmware that reads a format C ID database; &release=vYY.M: a radio that runs that release;
 		// &git_time=N: a build of a commit from that time (Unix seconds)
@@ -869,16 +859,33 @@ async function connect() {
 			features: hash.startsWith("#sim-compact") ? "FM,DMR,SPLASH_COLOR,IDDB_COMPACT,SIG_TONES" : hash.startsWith("#sim-modes") ? "FM,DMR,SPLASH_COLOR,DMR_TRUNK,P25,P25_TRUNK,NXDN,SIG_TONES" : "FM,DMR,SPLASH_COLOR,SIG_TONES", release: hash.match(/[#&]release=([\w.]+)/)?.[1],
 			gitTime: Number(hash.match(/[#&]git_time=(\d+)/)?.[1]) || 0 });
 		stream = S.fake.stream();
+	} else if (S.connection === "bluetooth") {
+		if (!bluetoothSupported()) throw new TransportError("no_bluetooth");
+		stream = await BluetoothStream.request();
+		bluetooth = true;
 	} else {
 		if (!serialSupported()) throw new TransportError("no_serial");
+		// one chooser for both links: the radio's own USB port, or a programming cable, told apart by the port's USB ID.
+		// A port granted before where RadioFoundry answers needs no chooser. A radio in USB network mode is asked for
+		// its serial port first, where WebUSB reaches it (netmode.js); it goes back when it restarts. The wait is short:
+		// the chooser below must still open in this click
+		await toSerial({ http: false, ms: CLICK_WAIT_MS });
 		const known = await knownRadioPort([RFOUNDRY_USB, ...CABLES]);
 		let port = known?.port;
 		if (!port) {
 			try {
-				port = await serialApi().requestPort({});
+				port = await serialApi().requestPort({ filters: [RFOUNDRY_USB, ...CABLES] });
 			} catch (e) {
 				if (e?.name !== "NotFoundError") throw e;
 				say(t("editor.connect.none"), "warn");
+				// the message says a radio in network mode isn't listed: the radio's own page switches it where
+				// WebUSB couldn't (netmode.js). A tab, so from a click
+				const go = button(t("flash.net.switch"), async () => {
+					go.disabled = true;
+					const r = await toSerial();
+					say(t(r.back ? "flash.net.switched" : "flash.net.switch_unseen"), r.back ? "info" : "warn");
+				});
+				messages.firstChild?.append(h("p", {}, go), h("p", { class: "small" }, t("flash.net.not_secure")));
 				return null;
 			}
 		}
@@ -887,12 +894,12 @@ async function connect() {
 		diag.note(known ? "port known" : "port chosen", { cable, ...info });
 		stream = known?.stream || await SerialStream.open(port);
 	}
-	const tr = new CpsSerial(stream, { cable });
+	const tr = new CpsSerial(stream, { cable, bluetooth });
 	try {
 		const { radio, probe } = await tr.identify(S.radios);
 		diag.note("radio found", { radio: radio.id, board: probe.board, git: probe.git, features: probe.features });
 		// dbKnown: the radio's ID database is the model's (read or written since the model was loaded)
-		S.conn = { transport: tr, radio: sizedRadio(tr), probe, image: null, uid: null, cable, dbKnown: false };
+		S.conn = { transport: tr, radio: sizedRadio(tr), probe, image: null, uid: null, cable, bluetooth, dbKnown: false };
 		return S.conn;
 	} catch (e) {
 		await tr.close();
@@ -913,8 +920,11 @@ function radioError(e) {
 		if (typeof p.addr === "number") p.addr = `0x${p.addr.toString(16).toUpperCase()}`;
 		return t(`editor.radio_err.${e.code}`, p);
 	}
-	if (e instanceof FastError && e.status === "no answer") return t("editor.radio_err.no_answer");
+	if (e instanceof FastError && e.status === "no answer") return t(S.connection === "bluetooth" ? "editor.radio_err.no_answer_bluetooth" : "editor.radio_err.no_answer");
 	if (e?.name === "NotFoundError" && !/disconnect/i.test(e.message || "")) return null;	// the user closed the port chooser
+	if (S.connection === "bluetooth" && ["NetworkError", "InvalidStateError"].includes(e?.name)) {
+		return `${t("editor.bluetooth.lost")} (${e.message})`;
+	}
 	// the browser's own serial errors (a port another program holds, a radio unplugged): what to do, then its words
 	const key = browserErrorKey(e);
 	if (key) return `${t(key)} (${e.message})`;
@@ -987,7 +997,6 @@ async function onLine(c) {
 	c.radio = sizedRadio(c.transport);
 	if (c.image && (!uid || uid !== c.uid)) {
 		diag.note("radio changed: read before write", { was: c.uid, now: uid });
-		S.areaSource = null;
 		c.image = null;
 		c.dbKnown = false;
 	}
@@ -1034,7 +1043,7 @@ async function sameCodeplug(c, img) {
 	const now = await withProgress(t("editor.reading", { radio: c.radio.name }), (bar, signal) =>
 		c.transport.read({ iddb: false, signal, cache: img, progress: (n, total) => bar.set(n, total) }));
 	const at = (x, a, b) => x.bytes.subarray(a, Math.min(b, x.bytes.length));
-	return c.transport.regions.every(([a, b]) => equal(at(now, a, b), at(img, a, b)));
+	return EDITOR_REGIONS.every(([a, b]) => equal(at(now, a, b), at(img, a, b)));
 }
 
 async function authorizeRead(c) {
@@ -1109,7 +1118,6 @@ async function readRadio() {
 			const c = await connect();
 			if (!c) return;
 			await onLine(c);
-			const restricted = c.transport.needsReadPin;
 			if (!await authorizeRead(c)) return;
 			// the ID database can be megabytes: its header first, and a long read of it offered, not made. Then one read
 			// (one progress bar) of the codeplug and, when wanted, the database
@@ -1117,7 +1125,7 @@ async function readRadio() {
 			const head = await c.transport.readIddbHeader();
 			const db = dbHeader(head.bytes);
 			const dbBytes = c.transport.iddbBytes(head);
-			const rate = c.rate || (c.cable ? 9000 : 30000);
+			const rate = c.rate || (c.bluetooth ? 1000 : c.cable ? 9000 : 30000);
 			const seconds = cached ? 0 : Math.ceil(dbBytes / rate);
 			const readDb = dbBytes > 0 && (seconds < IDDB_ASK || await askIddb(c, db, dbBytes, seconds));
 			const t0 = performance.now(), moved = c.transport.moved;
@@ -1131,12 +1139,11 @@ async function readRadio() {
 			if (!c.image && took >= 65536) c.rate = took / Math.max(0.25, (performance.now() - t0) / 1000);
 			diag.note("read done", { bytes: img.bytes.length, iddb: readDb, dbBytes, seconds });
 			c.image = img.clone();
-			c.imageRestricted = restricted;
 			if (db && !readDb) {
 				// the model without the database (its header erased): a write leaves the radio's as it is
 				img.bytes.fill(0xFF, IDDB_HEADER[0], IDDB_HEADER[1]);
 			}
-			load(decode(img), `${c.radio.id}-codeplug`, { fromRadio: true, restricted });
+			load(decode(img), `${c.radio.id}-codeplug`, { fromRadio: true });
 			c.dbKnown = !db || readDb;
 			S.iddbSkipped = db && !readDb ? { count: db.count, bytes: dbBytes, seconds } : null;
 			if (S.iddbSkipped) refresh();
@@ -1192,6 +1199,7 @@ async function offerUpdate(c) {
 	const gains = UPDATE_GAINS.filter((f) => String(rel.features || "").split(",").includes(f) && !has.includes(f));
 	diag.note("update offered", { running: v.release || v.git, release: rel.version, gains });
 	const body = [h("p", {}, t("editor.update.text", { radio: c.radio.name, version: rel.version, running }))];
+	if (c.bluetooth) body.push(h("p", {}, t("editor.bluetooth.firmware_cable")));
 	if (gains.length) body.push(h("p", {}, t("editor.update.gains")), h("ul", {}, ...gains.map((f) => h("li", {}, t(`editor.update.gain.${f}`)))));
 	dialog(t("editor.update.title"), body, t("editor.update.go"), async (close) => {
 		// the flasher's tab needs the port: this one lets go of it (opened first, in the click, so no popup blocker stops it)
@@ -1221,15 +1229,13 @@ async function planWrite() {
 		if (!await ensureStorage(c)) return;
 		stage = "encode codeplug";
 		const file = encode(S.model);
-		// The visible model still has no keys after a restricted read. Do not make
-		// a private write image its edit baseline: the next encode would remove them.
-		const editBase = S.restrictedModel ? file.clone() : null;
 		stage = "check radio";
 		await onLine(c);
-		if (c.transport.probe.version?.programming_locked === "1") throw new TransportError("programming_locked");
-		stage = "read before write";
-		await writeBaseline(c, () => withProgress(t("editor.comparing", { radio: c.radio.name }), (bar, signal) =>
-			c.transport.read({ iddb: false, signal, progress: (n, total) => bar.set(n, total) })), S.restrictedModel);
+		if (!c.image) {
+			stage = "read before write";
+			c.image = await withProgress(t("editor.comparing", { radio: c.radio.name }), (bar, signal) =>
+				c.transport.read({ iddb: false, signal, progress: (n, total) => bar.set(n, total) }));
+		}
 		// the ID database goes when it was edited, or when this radio's may differ: a file or draft opened since, or
 		// another radio on the cable. The fast protocol then sends only its blocks that differ
 		const iddb = S.iddbChanged || (!!dbHeader(file.bytes) && !c.dbKnown);
@@ -1240,9 +1246,16 @@ async function planWrite() {
 		// the same codeplug with this radio's own name, ID and boot text kept, and what each would send
 		// (compared byte for byte: two plans can send the same number of bytes. The second is planned only when there
 		// is something to keep: each plan is a pass over every block's CRC)
-		const problem = settingsForWrite(file.bytes, c.image.bytes, S.model, { fromRadio: S.areaSource === c, stockAes: S.stockAes });
-		if (problem) return say(t(`editor.stock_aes.${problem.code}`, { id: problem.id }), "bad");
-		if (c.transport.colorSplash) bootColorForWrite(file.bytes, c.image.bytes, S.model.base?.bytes, S.model.general, S.areaSource !== c);
+		if (S.stockAes) {
+			const problem = stockAesAreaForWrite(file.bytes, c.image.bytes, S.model.base?.bytes);
+			if (problem) return say(t(`editor.stock_aes.${problem.code}`, { id: problem.id }), "bad");
+		} else {
+			// An opened file is not a snapshot of the target radio. Its live standalone mode tags must travel with its channel records.
+			const forceKeys = S.fromRadio ? [] : S.model.channels.filter((ch) => ch.kind && ch.number && ch.system == null)
+				.map((ch) => MODE_KEY.tag + ch.number - 1);
+			areaForWrite(file.bytes, c.image.bytes, S.model.base?.bytes, { forceKeys });
+		}
+		if (c.transport.colorSplash) bootColorForWrite(file.bytes, c.image.bytes, S.model.base?.bytes, S.model.general, !S.fromRadio);
 		const kept = keepIdentity(file, c.image);
 		const differs = IDENTITY.some(([a, b]) => kept.bytes.subarray(a, b).some((x, i) => x !== file.bytes[a + i]));
 		const plans = { file: await c.transport.plan(file, c.image, { iddb }) };
@@ -1257,7 +1270,7 @@ async function planWrite() {
 		const summary = h("p", {});
 		const summarize = () => {
 			const { bytes } = choice();
-			const text = [t("editor.write_summary", { radio: c.radio.name, bytes: fmtNum(bytes), seconds: estimate(bytes, c.cable, choice().blocks) })];
+			const text = [t("editor.write_summary", { radio: c.radio.name, bytes: fmtNum(bytes), seconds: estimate(bytes, c.cable, choice().blocks, c.bluetooth) })];
 			if (iddb) text.push(t(c.transport.fast ? "editor.write_iddb_fast" : "editor.write_iddb", { n: dbHeader(file.bytes)?.count ?? 0 }));
 			if (older) text.push(t("editor.write_iddb_older"));
 			if (older?.dropped) text.push(t("editor.write_iddb_cut", { dropped: fmtNum(older.dropped) }));
@@ -1278,7 +1291,7 @@ async function planWrite() {
 		}
 		dialog(t("editor.write"), body, t("editor.write"), (close) => {
 			close();
-			writeChosen(c, choice(), iddb, prepared, editBase);
+			writeChosen(c, choice(), iddb, prepared);
 		});
 	} catch (e) {
 		await fail(stage, e);
@@ -1309,7 +1322,7 @@ function keepPref(v) {
 	return !!v;
 }
 
-function writeChosen(c, { want }, iddb, prepared, editBase) {
+function writeChosen(c, { want }, iddb, prepared) {
 	return exclusive(async () => {
 		let step = "write codeplug";
 		try {
@@ -1326,8 +1339,8 @@ function writeChosen(c, { want }, iddb, prepared, editBase) {
 			c.image = want.clone();
 			if (iddb) c.dbKnown = true;
 			S.iddbChanged = false;
-			S.model.base = editBase ?? want;
-			S.areaSource = c;
+			S.model.base = want;
+			S.fromRadio = true;
 			S.model.iddb = dbHeader(want.bytes);	// format N when it went to a radio that reads only that
 			S.dirty = false;
 			refresh();
@@ -1343,7 +1356,6 @@ async function dropConnection() {
 	S.lastRadioImage = S.conn.image || S.lastRadioImage;	// a bug report can still offer it
 	await S.conn.transport.close();
 	S.conn = null;
-	S.areaSource = null;
 	refresh();
 }
 
@@ -1466,10 +1478,9 @@ async function start() {
 		S.dirty = !!draft.dirty;
 		refresh();
 		say(t("editor.draft_restored", { time: fmtDate(new Date(draft.at), { dateStyle: "medium", timeStyle: "short" }) }), "info");
-	} else load(empty(), "codeplug");
-	if (!serialSupported() && !S.sim) say(t("editor.no_serial"), "info");
+	} else load(rt950Context() ? decode(imageFromNative(blankNative())) : empty(), rt950Context() ? "rt950-codeplug" : "codeplug");
+	if (!serialSupported() && !bluetoothSupported() && !S.sim) say(t("editor.no_serial"), "info");
 	if (S.sim) say(t("editor.sim"), "info");
-	if (location.hash === "#dm32-clone") cloneDialog(false);
 }
 
 start();

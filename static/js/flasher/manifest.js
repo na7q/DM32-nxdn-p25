@@ -31,13 +31,17 @@ function codecConflicts(board, lo, hi) {
 }
 
 // Returns the board the image is for. fb: data/flash-boards.json
-export async function verify(m, image, fb, boardId = null) {
+export async function verify(m, image, fb, boardId = null, expectedOptions = {}) {
 	if (m.format !== fb.manifest_format && m.format !== "odr-release/1")
 		throw new ManifestError(`unknown manifest format ${m.format} (this flasher reads ${fb.manifest_format}; reload the page)`);
 	const board = fb.boards[m.board];
 	if (!board) throw new ManifestError(`unknown radio ${m.board}`);
 	if (boardId && boardId !== board.id)
 		throw new ManifestError(`this image is for the ${board.name}, but the radio is a ${fb.boards[boardId]?.name || boardId}: refusing`);
+	for (const [name, value] of Object.entries(expectedOptions)) {
+		if (m.build_options?.[name] !== value)
+			throw new ManifestError(`this image must declare ${name}=${value} for the selected radio`);
+	}
 	if (startsWith(image, fb.magic)) throw new ManifestError("this is a stock firmware file, not a RadioFoundry image");
 	const img = m.image || {};
 	if (num(img.size) !== image.length) throw new ManifestError(`the image is ${image.length} bytes, the manifest says ${img.size}`);

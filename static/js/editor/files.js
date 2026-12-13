@@ -1,3 +1,4 @@
+import { isRt950Image, imageFromNative } from "../codeplug/rt950-format.js";
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
 // Codeplug files for the editor: what a file holds and the image in it (a codeplug image, a radio backup bundle, the
@@ -5,19 +6,17 @@
 // stock TYT-family codeplug, docs/spec/codeplug-stock-tyt.md, or a stock DM-32UV one, dm32-stock-codeplug.md) is
 // converted, or reported as foreign.
 
-import { CodeplugImage, CODEPLUG_SPAN, TFTP_SIZE } from "../codeplug/image.js?v=c16ffd9bbf";
-import { recordSize, extent, convert, readHeader } from "../codeplug/iddb.js?v=c16ffd9bbf";
-import { openBundle, bundleFolder } from "../flasher/backup.js?v=c16ffd9bbf";
-import { unzip } from "../flasher/zip.js?v=c16ffd9bbf";
-import { equal, startsWith, toHex } from "../flasher/bytes.js?v=c16ffd9bbf";
-import { classify } from "../codeplug/detect.js?v=d2dd5fb3ba";
-import { importStock, STOCK, RDT_MD380 } from "../codeplug/stock_tyt.js?v=a41dac85a2";
-import { DM32_STOCK, importStock as importDm32 } from "../codeplug/stock_baofeng.js?v=1d550a61cb";
-import { empty, encode } from "../codeplug/model.js?v=1fd60e66a2";
-import { KEY_BASE, KEY_MAX, MODE_KEY, MODE_LIMITS, P25_LIST_BASE, withoutSecrets } from "../codeplug/channelmodes.js?v=dfce712279";
-import { LIMITS } from "../codeplug/records.js?v=4a6f63fa1c";
-import { isProtectedBackup } from "../codeplug/protected-backup.js";
-import { areaForWrite, decodeArea, dedupe, getValue, putArea, KV_ADDR, KV_SIZE } from "../codeplug/kv.js";
+import { CodeplugImage, CODEPLUG_SPAN, TFTP_SIZE } from "../codeplug/image.js";
+import { recordSize, extent, convert, readHeader } from "../codeplug/iddb.js";
+import { openBundle, bundleFolder } from "../flasher/backup.js";
+import { unzip } from "../flasher/zip.js";
+import { equal, startsWith, toHex } from "../flasher/bytes.js";
+import { classify } from "../codeplug/detect.js";
+import { importStock, STOCK, RDT_MD380 } from "../codeplug/stock_tyt.js";
+import { DM32_STOCK, importStock as importDm32 } from "../codeplug/stock_baofeng.js";
+import { empty, encode } from "../codeplug/model.js";
+import { KEY_BASE, KEY_MAX, withoutSecrets } from "../codeplug/channelmodes.js";
+import { areaForWrite, decodeArea, putArea, KV_ADDR, KV_SIZE } from "../codeplug/kv.js";
 
 // code: the editor.err.* text; params: what the file was, for the error report (never its contents)
 export class FileError extends Error {
@@ -38,6 +37,7 @@ const fileFacts = (name, bytes, more = {}) => ({ ext: extOf(name), size: bytes.l
 const idDbTop = extent;
 
 export function imageFrom(bytes) {
+	if (isRt950Image(bytes)) return imageFromNative(bytes);
 	const keep = Math.max(CODEPLUG_SPAN, Math.min(bytes.length, idDbTop(bytes)));
 	return CodeplugImage.from(bytes.subarray(0, Math.min(bytes.length, keep)));
 }
@@ -50,14 +50,13 @@ export function imageFrom(bytes) {
 export function fromBytes(bytes, board = null, { offerStockAes = false, firmwareKind } = {}) {
 	// A DM-32 full data-flash dump retains its factory codeplug below the RadioFoundry image.
 	// A raw dump has no firmware metadata. Select the upper window only with positive layout evidence.
-	if ((!board || board === "dm32" || board === "dm36") && bytes.length === 0x1000000 && firmwareKind !== "stock" && !offerStockAes) {
-		const window = bytes.subarray(0x700000, board === "dm36" ? 0xE00000 : 0xF00000);
+	if ((!board || board === "dm32") && bytes.length === 0x1000000 && firmwareKind !== "stock" && !offerStockAes) {
+		const window = bytes.subarray(0x700000, 0xF00000);
 		const { layout } = classify(window);
 		if (layout === "openfw" || (layout === "blank" && firmwareKind === "rfoundry"))
 			return { kind: "image", image: imageFrom(window), board };
 		if (firmwareKind === "rfoundry") return { kind: "foreign", format: "unknown", board };
 	}
-	if (board === "dm36" && firmwareKind === "stock") return { kind: "foreign", format: "unknown", board };
 	const { layout } = classify(bytes);
 	if (layout === "openfw" || layout === "blank") return { kind: "image", image: imageFrom(bytes), board };
 	if (STOCK[layout] || layout === DM32_STOCK) {
@@ -68,21 +67,14 @@ export function fromBytes(bytes, board = null, { offerStockAes = false, firmware
 	return { kind: "foreign", format: layout, board };
 }
 
-// {kind: "image" | "converted" | "foreign" | "yaml" | "csv" | "csv-set" | "protected", ...} from a file the user picked (fromBytes
+// {kind: "image" | "converted" | "foreign" | "yaml" | "csv" | "csv-set", ...} from a file the user picked (fromBytes
 // for the first three)
 export async function openFile(name, bytes) {
-	if (isProtectedBackup(bytes)) return { kind: "protected", bytes };
-	if (/\.rfcps$/i.test(name)) throw new FileError("unknown_file", { ext: "rfcps", size: bytes.length });
+	if (isRt950Image(bytes)) return { kind: "image", image: imageFromNative(bytes), board: "rt950" };
 	if (startsWith(bytes, "PK\u0003\u0004")) {
 		// a radio backup, or the editor's own .zip of CSV tables
 		const entries = await unzip(bytes);
 		if (bundleFolder(entries) === null) {
-			const binaries = [...entries].filter(([n]) => !n.startsWith("__MACOSX/") && /\.(bin|data)$/i.test(n));
-			if (binaries.length === 1 && ![...entries.keys()].some((n) => /\.csv$/i.test(n))) {
-				const [n, data] = binaries[0];
-				if (data.length >= TFTP_SIZE && !startsWith(data, "OutSecurityBin") && !startsWith(data, "PK\u0003\u0004"))
-					return fromBytes(data, null, { offerStockAes: /\.data$/i.test(n) });
-			}
 			const dec = new TextDecoder();
 			const files = [...entries].filter(([n]) => /\.csv$/i.test(n)).map(([n, d]) => ({ name: n.replace(/^.*\//, ""), text: dec.decode(d) }));
 			if (!files.length) throw new FileError("unknown_file", fileFacts(name, bytes, { entries: entries.size, types: [...new Set([...entries.keys()].map(extOf))].slice(0, 10) }));
@@ -95,7 +87,7 @@ export async function openFile(name, bytes) {
 		if (!spi && data) {
 			const kind = meta.firmware_now?.kind;
 			const board = meta.radio?.board || null;
-			if ((board === "dm32" || board === "dm36") && data.addr === 0 && data.data.length === 0x1000000)
+			if (board === "dm32" && data.addr === 0 && data.data.length === 0x1000000)
 				return fromBytes(data.data, board, { firmwareKind: kind });
 			if (kind !== "rfoundry") {
 				const f = fromBytes(data.data, board, { firmwareKind: kind });
@@ -127,6 +119,7 @@ export async function openFile(name, bytes) {
 
 // The bytes Save writes: the image up to the end of its ID database
 export function saveBytes(image) {
+	if (isRt950Image(image.bytes)) return image.bytes.slice();
 	return image.bytes.subarray(0, Math.max(CODEPLUG_SPAN, idDbTop(image.bytes)));
 }
 
@@ -183,93 +176,6 @@ export function stockAesAreaForWrite(file, radio, base) {
 	return null;
 }
 
-function restoreP25Systems(file, source, systemSlots) {
-	if (!systemSlots.size) return;
-	const entry = (key) => key >= MODE_KEY.entry && key < MODE_KEY.entry + MODE_LIMITS.entries;
-	const forSystem = ({ key, value }) => entry(key) && systemSlots.has(value[0]);
-	const merged = dedupe(decodeArea(file).entries).filter((e) => !forSystem(e));
-	const used = new Set(merged.map((e) => e.key));
-	let next = MODE_KEY.entry;
-	for (const item of source.filter(forSystem)) {
-		let key = item.key;
-		if (used.has(key)) {
-			while (used.has(next)) next++;
-			if (!entry(next)) throw new RangeError("No room for the imported P25 system entries");
-			key = next++;
-		}
-		used.add(key);
-		merged.push({ key, value: item.value });
-	}
-	putArea(file, merged);
-}
-
-// A Read PIN snapshot is useful for editing, not a baseline for writing. Always
-// obtain the target's actual settings after its normal local programming unlock.
-export function isRestrictedSnapshot(bytes) {
-	return bytes?.[KV_ADDR + 12] === 0x50 && bytes[KV_ADDR + 13] === 0x55 &&
-		bytes[KV_ADDR + 14] === 0x42 && bytes[KV_ADDR + 15] === 0x31 &&
-		decodeArea(bytes).state === "valid";
-}
-
-export async function writeBaseline(conn, read, restrictedModel = false) {
-	if (!conn.image || conn.imageRestricted || restrictedModel) {
-		const image = await read();
-		conn.image = image;
-		conn.imageRestricted = false;
-	}
-	return conn.image;
-}
-
-// Fixed list records travel with the file. Their P25 overflow must follow, even when the file was
-// reopened without edits. All other settings keep the normal three-way merge and AES conflict checks.
-export function settingsForWrite(file, radio, model, { fromRadio, stockAes }) {
-	const source = fromRadio ? null : decodeArea(file);
-	const isList = ({ key }) => key >= P25_LIST_BASE && key < P25_LIST_BASE + LIMITS.rxLists;
-	const lists = source && ["empty", "valid"].includes(source.state)
-		? dedupe(source.entries).filter(isList).map(({ key, value }) => ({ key, value: value.slice() })) : null;
-	if (lists?.length && decodeArea(radio).state === "newer")
-		throw new RangeError("Newer codeplug settings area; cannot restore P25 RX list members");
-	if (stockAes) {
-		const problem = stockAesAreaForWrite(file, radio, model.base?.bytes);
-		if (problem) return problem;
-	} else {
-		const forceKeys = [];
-		const p25 = new Set();
-		if (source?.state === "valid") {
-			for (const ch of model.channels) {
-				if (!ch.kind || !ch.number) continue;
-				if (ch.system == null || ch.kind === 3)
-					forceKeys.push(MODE_KEY.tag + ch.number - 1);
-				if (ch.kind === 3 && ch.system?.type === 3) {
-					const slot = ch.system.number - 1;
-					p25.add(slot);
-					forceKeys.push(MODE_KEY.system + slot);
-				}
-			}
-			// A retained system-specific secret must never become bound to an unrelated replacement system.
-			const target = decodeArea(radio).entries;
-			for (const slot of p25) {
-				const key = MODE_KEY.system + slot;
-				if (getValue(target, MODE_KEY.secret + slot) &&
-				    !equal(getValue(target, key) ?? [], getValue(source.entries, key) ?? []))
-					throw new RangeError("A protected system on the radio occupies this P25 system slot");
-			}
-		}
-		areaForWrite(file, radio, model.base?.bytes, { forceKeys });
-		if (p25.size) restoreP25Systems(file, dedupe(source.entries), p25);
-	}
-	if (!lists) return null;
-	const merged = decodeArea(file);
-	if (merged.state === "newer") return null;
-	const have = dedupe(merged.entries).filter(isList);
-	if (lists.length === have.length && lists.every(({ key, value }) => {
-		const previous = getValue(have, key);
-		return previous && equal(previous, value);
-	})) return null;
-	putArea(file, [...merged.entries.filter((e) => !isList(e)), ...lists]);
-	return null;
-}
-
 // A saved file's name without its extension: the codeplug's name and the local date and time, name-YYYY-MM-DD-HHMM, so
 // saves taken over time sort and never collide. A name that already ends in one (a dated file, loaded again) gets
 // the new one in its place
@@ -285,6 +191,7 @@ export function datedName(name, when = new Date()) {
 // client announces the file's size, and only format N below the radio's openfw_end: a format C database goes in the
 // file as format N, cut to end (an image address, iddbEnd) as a write to the radio would be
 export function tftpBytes(image, end = Infinity) {
+	if (isRt950Image(image.bytes)) throw new Error("RT-950 Pro uses the programming cable; TFTP export is not supported.");
 	let img = image;
 	if (readHeader(img.bytes)?.format === "C") {
 		img = image.clone();

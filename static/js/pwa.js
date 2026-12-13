@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The RadioFoundry Authors
 // The site's offline layer on the page: registers the service worker (so everything but a radio transfer keeps
 // working with no connection once the site has been visited), offers the browser's own Install action, and reloads
-// once when a new version of the worker takes over.
+// once when a new version of the worker takes over outside the editor.
 
 import { t } from "./flasher/dom.js?v=c16ffd9bbf";
 
@@ -11,7 +11,8 @@ if ("serviceWorker" in navigator && window.isSecureContext && !location.host.end
 	navigator.serviceWorker.register(root + "sw.js").catch(() => {});
 	let reloaded = false;
 	navigator.serviceWorker.addEventListener("controllerchange", () => {
-		if (!reloaded) {
+		// The editor holds the open codeplug, unsaved edits and the programming cable in this page.
+		if (!reloaded && !document.getElementById("editor")) {
 			reloaded = true;
 			location.reload();
 		}

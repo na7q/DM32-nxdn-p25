@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 lyra XE1POC (changes)
 // Talking to a radio that runs RadioFoundry, over its USB serial port (WebSerial): the debug link (docs/spec/debuglink.md:
 // VERSION, INFO_CHIP, READ_MEM) and the open-firmware CPS reads (docs/spec/open-firmware-cps.md 2.1 and 3: area 1 the
 // SPI flash, 5 the MCU flash, 9 the radio info, 10 the flash security registers). Read only, apart from the CPS
@@ -9,7 +10,7 @@
 import { be32, concat, le32, sleep, u16be, u16le, u32le, toHex } from "./bytes.js?v=c16ffd9bbf";
 import { wire, note } from "../diag.js?v=c16ffd9bbf";
 import { serialApi, usbSerialNeeded, UsbSerialPort } from "./usbserial.js?v=c16ffd9bbf";
-import { usbSerialChip } from "./adapter.js?v=c16ffd9bbf";
+import { usbSerialChip } from "./adapter.js?v=9e66d8c399";
 
 export { serialApi };
 
@@ -122,6 +123,23 @@ export const limits = { open: 10000, write: 5000, sendCheck: 1500 };
 // write the page makes is taken at once, so only a write larger than all the queues together shows it. 0xFF holds the
 // line low for its start bit only: the least a radio that senses PTT on that line can see
 const SEND_CHECK_BYTES = 8192, SEND_CHECK_CHUNK = 256;
+// Some macOS USB/UART drivers stop accepting data after three 256-byte writes.
+// Pace these cables only. Native USB radios and WebUSB keep their normal transfers.
+const MAC_PACKET = 64, MAC_GAP_MS = 5;
+function pacedCable(port) {
+	const nav = globalThis.navigator;
+	return /^Mac/i.test(nav?.userAgentData?.platform || nav?.platform || "") &&
+		!(port instanceof UsbSerialPort) && usbSerialChip(port.getInfo?.());
+}
+
+async function writePaced(writer, data, deadline) {
+	for (let i = 0; i < data.length; i += MAC_PACKET) {
+		if (i) await sleep(MAC_GAP_MS);
+		const remaining = deadline - Date.now();
+		if (remaining <= 0 || await within(writer.write(data.subarray(i, i + MAC_PACKET)), remaining) === LATE)
+			return LATE;
+	}
+}
 // A port is closed only once what was written to it has had its time on the line, plus OUT_SETTLE ms for the adapter's
 // own FIFO, and never later than OUT_WAIT_MAX ms. A Prolific adapter on macOS whose port was closed with data still
 // going out took no data at all from then on, through every later open, until it was unplugged (that is how a cable
@@ -147,6 +165,7 @@ async function within(p, ms) {
 export class SerialStream {
 	constructor(port) {
 		this.port = port;
+		this.paced = pacedCable(port);
 		this.buf = new Uint8Array(0);
 		this.closed = false;
 		this.lost = false;	// the pump ended without close(): the device is gone
@@ -255,8 +274,11 @@ export class SerialStream {
 		const w = this.port.writable.getWriter();
 		this.outUntil = Math.max(Date.now(), this.outUntil) + lineMs(data.length, this.baud);
 		try {
-			const ms = limits.write + lineMs(data.length, this.baud);
-			if ((await within(w.write(data), ms)) === LATE) {
+			const split = this.paced && data.length > MAC_PACKET;
+			const ms = limits.write + lineMs(data.length, this.baud) +
+				(split ? Math.ceil(data.length / MAC_PACKET) * MAC_GAP_MS : 0);
+			const result = split ? await writePaced(w, data, Date.now() + ms) : await within(w.write(data), ms);
+			if (result === LATE) {
 				this.fault = new CableError("stalled", `the cable took no data for ${Math.round(ms / 1000)} s`);
 				note("serial write stalled", `${data.length} bytes, ${ms} ms`);
 				Promise.resolve(w.abort?.()).catch(() => {});
@@ -295,12 +317,16 @@ export class SerialStream {
 // browser. A write left pending is aborted instead, which drops it at once.
 export async function sendsData(port, baudRate = 115200) {
 	const w = port.writable.getWriter();
-	const chunk = new Uint8Array(SEND_CHECK_CHUNK).fill(0xFF);
+	const paced = pacedCable(port);
+	const chunk = new Uint8Array(paced ? MAC_PACKET : SEND_CHECK_CHUNK).fill(0xFF);
 	const t0 = Date.now();
-	const until = t0 + lineMs(SEND_CHECK_BYTES, baudRate) + limits.sendCheck;
+	const until = t0 + lineMs(SEND_CHECK_BYTES, baudRate) + limits.sendCheck +
+		(paced ? (SEND_CHECK_BYTES / MAC_PACKET) * MAC_GAP_MS : 0);
 	let bytes = 0;
 	try {
 		while (bytes < SEND_CHECK_BYTES) {
+			if (paced && bytes) await sleep(MAC_GAP_MS);
+			if (Date.now() >= until) break;
 			if ((await within(w.write(chunk), Math.max(1, until - Date.now()))) === LATE) break;
 			bytes += chunk.length;
 		}
@@ -327,6 +353,7 @@ export class Link {
 	async waitFor(test, timeout = this.timeout) {
 		const until = Date.now() + timeout;
 		for (;;) {
+			if (this.s.lost) throw this.s.fault || new DOMException("The radio connection was lost.", "NetworkError");
 			const r = test(this.s.buf);
 			if (r !== undefined) return r;
 			if (Date.now() > until) return undefined;
@@ -517,7 +544,7 @@ export class Link {
 	async cpsClose() {
 		this.s.clear();
 		await this.s.write(new Uint8Array([0x43, 5]));
-		await this.waitFor((buf) => (buf.length ? true : undefined), 500);
+		await this.waitFor((buf) => (buf.length ? true : undefined), this.s.transport === "bluetooth" ? this.timeout : 500);
 		this.s.clear();
 	}
 }

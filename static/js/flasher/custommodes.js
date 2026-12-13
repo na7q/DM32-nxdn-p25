@@ -34,11 +34,54 @@ export function moduleMissingDependency(id, omitted) {
 }
 
 export const moduleEnabled = (id, omitted) => !omitted.has(id) && !moduleMissingDependency(id, omitted);
-export const isStandardPreset = (id) => ["full", "multimode", "dmr-fm"].includes(id);
+export const isStandardPreset = (id) => ["p25-phase2", "full", "multimode", "dmr-fm"].includes(id);
+
+export const isPhase2Release = (release) => release?.variant === "p25-phase2" &&
+	["dm32", "dm36"].includes(release.board) && featureSet(release.features).has("P25_PHASE2");
+
+export function hasDstarGaussianTx(release) {
+	if (!["dm32", "dm36"].includes(release?.board)) return false;
+	const enabled = featureSet(release.features);
+	return enabled.has("DSTAR") && enabled.has("DSTAR_TX_GMSK");
+}
+
+// Full installations and ordinary updates use the board-specific Phase 2
+// package when published. An installed lean/custom selection remains a choice of
+// its own; changing the picker later does not call this default again.
+export function preferredFirmwarePreset(releases, board, installedPreset = null, installedFeatures = "", installedRelease = "") {
+	const available = releases.filter((release) => release.board === board);
+	const phase2 = available.some(isPhase2Release);
+	if (installedPreset === "custom") {
+		const installed = featureSet(installedFeatures);
+		// Current Phase 2 binaries stamp their release with -p25p2, but the
+		// P25_PHASE2 capability is only added to the published manifest.
+		if (phase2 && (installed.has("P25_PHASE2") || /-p25p2$/.test(installedRelease))) return "p25-phase2";
+		// Released binaries can report preset=custom. Match the complete feature
+		// set before treating an ordinary Full image as a user-customized build.
+		const full = available.find((release) => (release.variant || "full") === "full");
+		const enabled = featureSet(full?.features);
+		if (full && installed.size === enabled.size && [...installed].every((name) => enabled.has(name)))
+			return phase2 ? "p25-phase2" : "full";
+		return "custom";
+	}
+	if (installedPreset && installedPreset !== "full" &&
+		available.some((release) => (release.variant || "full") === installedPreset &&
+			(installedPreset !== "p25-phase2" || isPhase2Release(release)))) return installedPreset;
+	return phase2 ? "p25-phase2" : "full";
+}
+
+export function phase2Omissions(release) {
+	if (!isPhase2Release(release)) return [];
+	const enabled = featureSet(release.features);
+	return ["M17", "DMR_REPLAY"].filter((name) => !enabled.has(name));
+}
 
 export function customFirmwareRelease(releases, omitted) {
 	return releases.find((release) => {
 		const preset = release.variant || "full";
+		// The module picker has no Phase 2 switch. Never silently select a package
+		// that trades replay or another mode for TDMA reception.
+		if (preset === "p25-phase2") return false;
 		if (!isStandardPreset(preset) && !preset.startsWith("modes-")) return false;
 		const enabled = featureSet(release.features);
 		return modules.every(([id]) => enabled.has(feature(id)) === moduleEnabled(id, omitted));

@@ -17,30 +17,19 @@
 // m.modeSettings: {kind id: the module's fields}.
 
 import { decodeArea, getValue, setValue, deleteValue, dedupe, putArea, KV_ADDR, KV_SIZE, KV_HDR, KEYS, getKey, keyValid, keyValue, RECORD_KEYS, getRecord, sameRecord, recordValid, recordValue } from "./kv.js";
-import { BOOT_IMAGE_KEY, bootImageValid } from "./bootimage.js?v=e2482525d8";
-import { getName, putName } from "./fields.js?v=c16ffd9bbf";
-import { redactDmrBasicKeys, aniByte, LIMITS } from "./records.js?v=4a6f63fa1c";
-import { KINDS, kindRow, typeRow, radioRuns } from "./modes.js?v=d0af9dc2fd";
-import { u16, u32, put16, put32, sameBytes, sameValue, nameCheck } from "./modebytes.js?v=c16ffd9bbf";
+import { BOOT_IMAGE_KEY, bootImageValid } from "./bootimage.js";
+import { getName, putName } from "./fields.js";
+import { redactDmrBasicKeys } from "./records.js";
+import { KINDS, kindRow, typeRow, radioRuns } from "./modes.js";
+import { u16, u32, put16, put32, sameBytes, sameValue, nameCheck } from "./modebytes.js";
 import { SCRAMBLER_ALG, SCRAMBLER_SEED_MAX } from "./mode_nxdn.js";
 
 export const MODE_KEY = { system: 0x0100, entry: 0x0200, secret: 0x0300, tag: 0x0400, setting: 0x0A00 };
-const TAG_EXT = 0x2000;
-const TAG_LEGACY_COUNT = 1024;
-const tagKey = (number) => number <= TAG_LEGACY_COUNT ? MODE_KEY.tag + number - 1 :
-	TAG_EXT + number - TAG_LEGACY_COUNT - 1;
-
 export const MODE_LIMITS = { systems: 255, entries: 256, tags: 1024, name: 16 };
 export const TAG = { tx: 0x01, baseOwn: 0x02, fallback: 0x04, reserved: 0x08 };
 export const SYS = { needsKey: 0x01, tx: 0x02 };
 export const SHARE = { off: 0, identity: 1, whole: 2 };
 const TAG_HDR = 5, TAG_FB = 4, SYS_HDR = 28, ENTRY_HDR = 4;
-
-export const P25_LIST_BASE = 0x1F00;
-const contactNumber = (contact) => typeof contact === "object" ? contact?.number : contact;
-function listCheck(name, numbers) {
-	return numbers.slice(0, LIMITS.baseListContacts).reduce((h, n) => (31 * h + n) & 0xFFFF, nameCheck(name));
-}
 
 const inFamily = (key, base, count) => key >= base && key < base + count;
 const find = (list, n) => list.find((x) => x.number === n) || n;
@@ -121,13 +110,6 @@ const entryFields = (e) => {
 export function decodeModes(m, b) {
 	const area = decodeArea(b);
 	const entries = area.state === "valid" ? dedupe(area.entries) : [];
-	for (const l of m.rxLists ?? []) {
-		if (l.contacts.length !== LIMITS.baseListContacts) continue;
-		const v = getValue(entries, P25_LIST_BASE + l.number - 1);
-		if (!v || v.length < 4 || v.length > 66 || v.length % 2 ||
-			u16(v, 0) !== listCheck(l.name, l.contacts.map(contactNumber))) continue;
-		for (let i = 2; i < v.length; i += 2) l.contacts.push(find(m.contacts, u16(v, i)));
-	}
 	m.systems = [];
 	m.orphanEntries = [];
 	m.modeSettings = {};
@@ -154,20 +136,14 @@ export function decodeModes(m, b) {
 	}
 	for (const c of m.channels) {
 		c.kind = 0;
-		const raw = getValue(entries, tagKey(c.number)), t = decodeTag(raw);
+		const raw = getValue(entries, MODE_KEY.tag + c.number - 1), t = decodeTag(raw);
 		if (!tagLive(t, c)) continue;
 		const mod = kindRow(t.kind)?.module;
 		Object.assign(c, {
 			kind: t.kind, system: t.system === 0xFF ? null : find(m.systems, t.system + 1), tagTx: (t.flags & TAG.tx) !== 0,
 			baseOwn: (t.flags & TAG.baseOwn) !== 0, fallback: null, params: mod ? mod.decode(t.params) : null, tagRaw: raw,
 		});
-		if ((c.kind === 10 || c.kind === 11) && (t.flags & 0x10)) c.txHz = c.rxHz += 5;
 		for (const [k, bit] of Object.entries(mod?.flags ?? {})) c[k] = (t.flags & bit) !== 0;
-		if (c.aniType) {
-			// not a signaling ID: this kind's unit ID, which reads as one
-			c.dmrId = ((aniByte(c) << 16) | c.aniId) >>> 0;
-			Object.assign(c, { aniType: 0, aniSend: 0, aniDecode: false, aniId: 0 });
-		}
 	}
 	// fallbacks name channels: resolved once every channel has its kind
 	for (const c of m.channels) {
@@ -224,6 +200,7 @@ export function setKind(m, c, kind, mode = "dmr") {
 	const tx = c.kind ? c.tagTx : !c.rxOnly;
 	setKind(m, c, 0);
 	Object.assign(c, { kind, system: null, tagTx: mod.defaultTx && tx, baseOwn: false, fallback: null, params: mod.newParams(), tagRaw: null });
+	if (m.rt950 && kind === 6) c.params.dt = 2;
 	for (const k of Object.keys(mod.flags ?? {})) c[k] = false;
 	if (mod.systemType) c.system = m.systems.find((s) => s.type === mod.systemType) ?? null;
 	Object.assign(c, standIn(m, c));
@@ -304,20 +281,6 @@ export function modeEntries(m, entries, baseNames = () => new Map()) {
 	const del = (key) => {
 		if (getValue(out, key)) out = deleteValue(out, key);
 	};
-	const lists = new Map((m.rxLists ?? []).map((l) => [l.number, l]));
-	for (let n = 1; n <= LIMITS.rxLists; n++) {
-		const key = P25_LIST_BASE + n - 1, list = lists.get(n);
-		const members = list?.contacts.map(contactNumber).filter(Boolean) ?? [];
-		const extra = members.slice(LIMITS.baseListContacts, LIMITS.rxListContacts);
-		if (!extra.length) {
-			del(key);
-			continue;
-		}
-		const v = new Uint8Array(2 + extra.length * 2);
-		put16(v, 0, listCheck(list.name, members));
-		extra.forEach((id, i) => put16(v, 2 + i * 2, id));
-		set(key, v);
-	}
 	const systems = (m.systems ?? []).filter((s) => s.number >= 1 && s.number <= MODE_LIMITS.systems);
 
 	for (let n = 0; n < MODE_LIMITS.systems; n++) {
@@ -379,14 +342,12 @@ export function modeEntries(m, entries, baseNames = () => new Map()) {
 	// Tags: one for each channel of a kind, at its number. Another goes when no channel is at its number, or when its
 	// check is the name there or the name the image had there (2.4); else it is stale and kept
 	const tagged = new Map();
-	for (const c of m.channels) if (c.kind && c.number) tagged.set(tagKey(c.number), c);
+	for (const c of m.channels) if (c.kind && c.number) tagged.set(MODE_KEY.tag + c.number - 1, c);
 	const names = new Map(m.channels.filter((c) => c.number).map((c) => [c.number, c.name]));
 	let was = null;
-	for (const e of out.filter((x) => inFamily(x.key, MODE_KEY.tag, MODE_LIMITS.tags) ||
-		(m.expanded && inFamily(x.key, TAG_EXT, TAG_LEGACY_COUNT)))) {
+	for (const e of out.filter((x) => inFamily(x.key, MODE_KEY.tag, MODE_LIMITS.tags))) {
 		if (tagged.has(e.key)) continue;
-		const n = e.key >= TAG_EXT ? e.key - TAG_EXT + TAG_LEGACY_COUNT + 1 : e.key - MODE_KEY.tag + 1,
-			 t = decodeTag(e.value);
+		const n = e.key - MODE_KEY.tag + 1, t = decodeTag(e.value);
 		was ??= baseNames();
 		if (!names.has(n) || (t && (t.check === nameCheck(names.get(n)) || (was.has(n) && t.check === nameCheck(was.get(n)))))) del(e.key);
 	}
@@ -397,9 +358,8 @@ export function modeEntries(m, entries, baseNames = () => new Map()) {
 		const mod = kindRow(c.kind)?.module;
 		let params = src ? src.params : new Uint8Array(0);
 		if (mod && !(src && sameValue(mod.decode(src.params), c.params))) params = mod.encode(c.params, src?.params ?? null);
-		const tx = c.tagTx && !(mod?.rxKeyOnly && (c.params?.aes || c.params?.des || c.params?.adp));
+		const tx = c.tagTx && !(mod?.rxKeyOnly && (c.params?.aes || c.params?.des));
 		let flags = (src ? src.flags & (0xF0 | TAG.reserved) : 0) | (tx ? TAG.tx : 0) | (c.baseOwn ? TAG.baseOwn : 0);
-		if (c.kind === 10 || c.kind === 11) flags = c.rxHz % 10 === 5 ? flags | 0x10 : flags & ~0x10;
 		for (const [k, bit] of Object.entries(mod?.flags ?? {})) flags = c[k] ? flags | bit : flags & ~bit;
 		const fb = fallbackOut(c.fallback, src?.fbChan, src?.fbCheck);
 		if (fb.chan) flags |= TAG.fallback;
@@ -544,12 +504,10 @@ export function validateModes(m, err, warn, { features = null, baseNames } = {})
 	}
 	if (!m.base) return;
 	const state = decodeArea(m.base.bytes).state;
-	const extendedLists = (m.rxLists ?? []).some((l) => l.contacts.length > LIMITS.baseListContacts);
-	const any = extendedLists || systems.length || m.channels.some((c) => c.kind);
+	const any = systems.length || m.channels.some((c) => c.kind);
 	if (state === "newer") {
 		if (any) warn(S, null, null, "mode_area_newer");
 		if (m.general?.bootImage) err("general", null, "bootImage", "mode_area_newer");
-		if (extendedLists) err("rxLists", null, "contacts", "mode_area_newer");
 		return;
 	}
 	if (!any && !m.general?.bootImage) return;
@@ -564,7 +522,6 @@ export const KEY_RING_SYSTEM = 0xFF;			// "no system": the radio's own keyring
 // The algorithms the editor knows: P25's ALGID and NXDN's cipher type, the key id's range and how it is written
 export const KEY_ALGS = [
 	{ alg: 0x84, token: "p25", idMax: 0xFFFF, hex: true },
-	{ alg: 0xAA, token: "p25adp", idMax: 0xFFFF, hex: true, bytes: 5, feature: "P25_ADP" },
 	{ alg: 0x81, token: "p25des", idMax: 0xFFFF, hex: true, bytes: 8, feature: "P25_DES" },
 	{ alg: 3, token: "nxdn", idMax: 63, hex: false },
 	{ alg: 0x25, token: "dmr", idMin: 1, idMax: 255, hex: false },	// DMR AES-256, Motorola layout

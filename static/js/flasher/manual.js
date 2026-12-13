@@ -8,7 +8,7 @@
 
 import { sha256 } from "./bytes.js?v=c16ffd9bbf";
 import { zip, unzip } from "./zip.js?v=c16ffd9bbf";
-import { h, t, button, download, filePicker } from "./dom.js?v=c16ffd9bbf";
+import { h, t, tOr, button, download, filePicker } from "./dom.js?v=c16ffd9bbf";
 
 export class KitError extends Error {}
 
@@ -151,7 +151,8 @@ export function kitReadme(o) {
 	}
 	const stockArg = ` --stock ${q(stock || `stock/${files[0] || "STOCK.bin"}`)}`;
 	const port = route === "serial" ? " --port PORT" : "";
-	const cmd = `rfoundry.py flash ${q(img)}${stockArg}${port}`;
+	const options = Object.entries(o.radio.flash.fixed_options || {}).map(([name, value]) => ` --option ${name}=${value}`).join("");
+	const cmd = `rfoundry.py flash ${q(img)}${stockArg}${port}${options}`;
 
 	add(`${n++}. CHECK FIRST (WRITES NOTHING)`, "", ...both(`${cmd} --dry-run`), "",
 		"rfoundry checks the image against its manifest and prints exactly what it would erase and write.");
@@ -167,7 +168,7 @@ export function kitReadme(o) {
 	else add(
 		"A radio that runs RadioFoundry stays on: rfoundry installs over the cable with no keys to hold.",
 		"Any other radio: rfoundry asks you to put it in update mode:");
-	if (steps.length) steps.forEach((s, i) => add(`  ${i + 1}. ${s}`));
+	if (steps.length) steps.forEach((s, i) => add(`  ${i + 1}. ${tOr(s, s)}`));
 	else add(`  rfoundry names the keys to hold. Your radio's section: ${docs("23-radios")}`);
 	add("", "rfoundry writes, waits for the radio to restart and checks what it reports. Keep the cable in until it",
 		"says it is done.", "");
