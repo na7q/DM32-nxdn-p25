@@ -1,0 +1,1058 @@
+diff --git a/config/features.mk b/config/features.mk
+index a0368763..218c327e 100644
+--- a/config/features.mk
++++ b/config/features.mk
+@@ -342,6 +342,10 @@ CONFIG_NXDN_SCRAMBLER ?= n
+ # from the vocoder the board already hosts for DMR, through the DMR voice path; nothing of the vocoder is in it.
+ # Needs DMR
+ CONFIG_YSF ?= $(CONFIG_DMR)
++# A YSF caller's position on Home (docs/spec/position.md 9): from the station record in its V/D data units
++# (core/ysf/ysf_position.c), shown as distance and bearing with its speed and course. Receive only. Needs YSF and
++# DMR_GPS
++CONFIG_YSF_GPS ?= n
+ # M17 stream mode voice (core/m17, docs/spec/m17.md): 4FSK 4800 symbols/s frames, their FEC and the engine on the air
+ # interface, the M17 channel mode (core/radio/radio_m17.c), and its voice codec, Codec 2 at 3200 bit/s (core/codec2,
+ # LGPL-2.1, fixed-point encode and decode). The codec and stack use the lent vocoder window where present.
+@@ -391,7 +395,7 @@ CONFIG_GPS_UTM ?= $(CONFIG_GPS_SKY)
+ 
+ FEATURES := USB_SERIAL_REQUEST FM SUBTONE TONE_SCAN DMR DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_TMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_TRUNK_TX DMR_TRUNK_SUPL DMR_TRUNK_GW VOICE_CAPTURE DMR_REPLAY DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_WEBCTL NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP TFTP_IDDB IDDB_COMPACT DMR_CONTROL_STATION SNMP SFR SFR_DUALPATH_RX SFR_CWID TASK_STACKS \
+ 	USB HOSTLINK USB_NETWORK NET_PPP HOTSPOT HOTSPOT_SPLIT DEBUGLINK CPS_OPENFW CPS_FAST VFO VFO_FM VFO_DMR DIAG BACKLIGHT_TEST FONT_XL FONT_AA FONT_BIG LANG_ES LANG_IT LANG_FR LANG_ZH LANG_DEFAULT_ES LANG_DEFAULT_IT LANG_DEFAULT_FR LANG_DEFAULT_ZH UI_COLOR UI_SETTINGS STARTUP_PIN SCAN DUAL_WATCH BEEP DIGITAL_RX_TRIM FM_TX_TONES DTMF \
+-	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF M17 DSTAR DSTAR_GPS AIR_RAW UI_KAWAII MDC1200
++	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF YSF_GPS M17 DSTAR DSTAR_GPS AIR_RAW UI_KAWAII MDC1200
+ 
+ FEATURES += P25_ADP
+ # The panel's width in pixels: the display class the board's board.toml names (hardware.gallery = "160x128", the width
+@@ -462,6 +466,7 @@ ifneq ($(call feature_on,SUBTONE),)
+   endif
+ endif
+ $(foreach f,IDDB_COMPACT VOICE_CAPTURE DMR_REPLAY DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP SFR HOTSPOT APRS_DMR,$(if $(and $(call feature_on,$(f)),$(if $(call feature_on,DMR),,x)),$(error CONFIG_$(f)=y needs CONFIG_DMR=y)))
++$(if $(and $(call feature_on,YSF_GPS),$(if $(and $(call feature_on,YSF),$(call feature_on,DMR_GPS)),,x)),$(error CONFIG_YSF_GPS=y needs CONFIG_YSF=y and CONFIG_DMR_GPS=y))
+ $(if $(and $(call feature_on,DSTAR_GPS),$(if $(and $(call feature_on,DSTAR),$(call feature_on,DMR_GPS)),,x)),$(error CONFIG_DSTAR_GPS=y needs CONFIG_DSTAR=y and CONFIG_DMR_GPS=y))
+ $(if $(and $(call feature_on,P25_ALIAS),$(if $(call feature_on,P25),,x)),$(error CONFIG_P25_ALIAS=y needs CONFIG_P25=y))
+ $(if $(and $(call feature_on,P25_GPS),$(if $(and $(call feature_on,P25),$(call feature_on,DMR_GPS)),,x)),$(error CONFIG_P25_GPS=y needs CONFIG_P25=y and CONFIG_DMR_GPS=y))
+diff --git a/core/config.h b/core/config.h
+index 12a47c68..b41e54fa 100644
+--- a/core/config.h
++++ b/core/config.h
+@@ -394,6 +394,13 @@
+ #ifndef CONFIG_YSF
+ #define CONFIG_YSF			0
+ #endif
++// A YSF caller's position on Home (docs/spec/position.md 9), with its speed and course. Receive only
++#ifndef CONFIG_YSF_GPS
++#define CONFIG_YSF_GPS			0
++#endif
++#if CONFIG_YSF_GPS && !(CONFIG_YSF && CONFIG_DMR_GPS)
++#error "CONFIG_YSF_GPS needs CONFIG_YSF and CONFIG_DMR_GPS"
++#endif
+ // M17 stream mode voice and its Codec 2 (core/m17, core/codec2, docs/spec/m17.md); runs on the air interface
+ #ifndef CONFIG_M17
+ #define CONFIG_M17			0
+diff --git a/core/debuglink/debuglink_view_ysf.c b/core/debuglink/debuglink_view_ysf.c
+index a9977294..43c8605c 100644
+--- a/core/debuglink/debuglink_view_ysf.c
++++ b/core/debuglink/debuglink_view_ysf.c
+@@ -22,6 +22,15 @@ void debuglink_view_ysf(const radio_view_t *v, dl_text_t *t)
+ 		(n->flags & RADIO_YSF_LATE) != 0, (n->flags & RADIO_YSF_NARROW) != 0);
+ 	dl_text(t, "ysf.dgid=%u\nysf.dt=%u\nysf.dest=%s\nysf.src=%s\nysf.tx=%u\nysf.deny=%u\n", n->dgid, n->dt, n->dest,
+ 		n->src, n->tx, v->tx_deny);
++#if CONFIG_YSF_GPS
++	// Where that call's station record said the caller is (docs/spec/position.md 9): pos=0 when it did not. Latitude
++	// and longitude in 1e-7 degree; the distance and bearing with our own position (range=1); speed (km/h) and course
++	// 65535 where not said
++	dl_text(t, "ysf.pos=%u\nysf.pos_lat=%ld\nysf.pos_lon=%ld\nysf.pos_range=%u\nysf.pos_dist_m=%lu\n",
++		n->pos.valid, (long)n->pos.lat, (long)n->pos.lon, n->pos.range, (unsigned long)n->pos.dist_m);
++	dl_text(t, "ysf.pos_bearing=%u\nysf.pos_speed=%u\nysf.pos_course=%u\n", n->pos.bearing, n->pos.speed_kmh,
++		n->pos.course);
++#endif
+ 	// What the board's provider gives the deviation in force (AIR_FIT_*: 1 receive, 2 transmit, 4 soft values,
+ 	// 32 rate doubled, 32768 untested), each deviation's too
+ 	dl_text(t, "ysf.fit=%u\nysf.fit_wide=%u\nysf.fit_narrow=%u\n", n->fit, (unsigned)radio_ysf_fit(false),
+diff --git a/core/radio/radio_heard.h b/core/radio/radio_heard.h
+index 0f0abf6e..89eece3c 100644
+--- a/core/radio/radio_heard.h
++++ b/core/radio/radio_heard.h
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
+-// Where the caller heard now or last says it is, for the modes whose voice carries a position (D-STAR;
+-// docs/spec/position.md 8). The mode's glue reports it, the radio core fills this in its view, Home shows it
++// Where the caller heard now or last says it is, for the modes whose voice carries a position (D-STAR, YSF;
++// docs/spec/position.md 8 and 9). The mode's glue reports it, the radio core fills this in its view, Home shows it
+ #ifndef RADIO_HEARD_H
+ #define RADIO_HEARD_H
+ 
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index b7868274..0cb673b1 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -7772,8 +7772,8 @@ static bool air_running(void)
+ 	return on;
+ }
+ 
+-#if CONFIG_DSTAR_GPS
+-// The caller's position as its mode's glue reported it (docs/spec/position.md 8) into the view, with how far and
++#if CONFIG_DSTAR_GPS || CONFIG_YSF_GPS
++// The caller's position as its mode's glue reported it (docs/spec/position.md 8, 9) into the view, with how far and
+ // which way once per place and own position. True when it changed
+ static bool heard_poll(radio_heard_pos_t *p, bool valid, int32_t lat, int32_t lon, uint16_t speed_kmh, uint16_t course,
+ 		       int32_t alt_m)
+@@ -7816,6 +7816,18 @@ static bool dstar_heard_poll(radio_dstar_view_t *d)
+ }
+ #endif
+ 
++#if CONFIG_YSF_GPS
++// The YSF caller's position (docs/spec/position.md 9) into the view. True when it changed
++static bool ysf_heard_poll(radio_ysf_view_t *y)
++{
++	int32_t lat = 0, lon = 0;
++	uint16_t speed_kmh, course;
++	bool valid = radio_ysf_heard(&lat, &lon, &speed_kmh, &course);
++
++	return heard_poll(&y->pos, valid, lat, lon, speed_kmh, course, RADIO_HEARD_NO_ALT);
++}
++#endif
++
+ // The engine's view into the radio view. True when it changed
+ static bool air_poll(radio_sm_t *sm)
+ {
+@@ -7835,7 +7847,11 @@ static bool air_poll(radio_sm_t *sm)
+ #endif
+ #if CONFIG_YSF
+ 	if (ysf_now(sm)) {
+-		return radio_ysf_poll(&sm->view.ysf);
++		bool updated = radio_ysf_poll(&sm->view.ysf);
++#if CONFIG_YSF_GPS
++		updated = ysf_heard_poll(&sm->view.ysf) || updated;
++#endif
++		return updated;
+ 	}
+ #endif
+ #if CONFIG_NXDN
+diff --git a/core/radio/radio_ysf.c b/core/radio/radio_ysf.c
+index 0d4ce5f9..82d72f96 100644
+--- a/core/radio/radio_ysf.c
++++ b/core/radio/radio_ysf.c
+@@ -14,6 +14,9 @@
+ #include "radio/radio_bands.h"
+ #include "ysf/ysf_engine.h"
+ #include "ysf/ysf_codeplug.h"
++#if CONFIG_YSF_GPS
++#include "ysf/ysf_position.h"
++#endif
+ #include "codeplug/codeplug_modes.h"
+ #include "dmr/ambe/ambeVoice.h"
+ #include "dmr/call/dmr_call.h"
+@@ -274,12 +277,109 @@ static void request_path(uint8_t path)
+ 	__atomic_store_n(&rx_seq, seq, __ATOMIC_RELEASE); // one writer: the provider task
+ }
+ 
++#if CONFIG_YSF_GPS
++// ── The caller's position (docs/spec/position.md 9): its station record, from the data units of a V/D call. DN sends
++// it in two halves (units 0 and 1: FN6, FN7), V/D mode 1 whole (unit 0: FN3). The provider's task reads it and writes
++// the result under an odd/even counter; radio_ysf_heard on the radio task copies it. A call starts with none; the
++// last call heard keeps its own ──
++static struct {
++	uint8_t rec[YSF_POSITION_LEN];
++	bool half;			// DN: rec holds this cycle's first half
++	uint8_t seq;			// odd while the provider's task writes
++	bool ok;
++	int32_t lat, lon;
++	uint16_t speed, course;
++	bool heard_ok;			// the radio task's copy
++	int32_t heard_lat, heard_lon;
++	uint16_t heard_speed, heard_course;
++} pos;
++
++#define STORE(x, v)	__atomic_store_n(&(x), (v), __ATOMIC_RELEASE)
++#define LOAD(x)		__atomic_load_n(&(x), __ATOMIC_ACQUIRE)
++
++// Provider's task: where the call is (ok) or that it has not said
++static void pos_set(bool ok, int32_t lat, int32_t lon, uint16_t speed, uint16_t course)
++{
++	uint8_t seq = LOAD(pos.seq);
++
++	STORE(pos.seq, (uint8_t)(seq + 1u));
++	STORE(pos.ok, ok);
++	STORE(pos.lat, ok ? lat : 0);
++	STORE(pos.lon, ok ? lon : 0);
++	STORE(pos.speed, ok ? speed : (uint16_t)YSF_MOTION_NONE);
++	STORE(pos.course, ok ? course : (uint16_t)YSF_MOTION_NONE);
++	STORE(pos.seq, (uint8_t)(seq + 2u));
++}
++
++static void v_data(void *ctx, unsigned index, const uint8_t *data, unsigned len)
++{
++	const uint8_t *rec = NULL;
++	unsigned have = 0;
++
++	(void)ctx;
++	if (len == 10 && index == 0) {		// DN: the first half, a whole status record
++		memcpy(pos.rec, data, 10);
++		pos.half = true;
++		rec = pos.rec;
++		have = 10;
++	} else if (len == 10 && index == 1 && pos.half) {
++		memcpy(pos.rec + 10, data, 10);
++		pos.half = false;
++		rec = pos.rec;
++		have = YSF_POSITION_LEN;
++	} else if (len >= YSF_POSITION_LEN && index == 0 && eng->call.fich.dt == YSF_DT_VD_MODE1) {
++		rec = data;
++		have = YSF_POSITION_LEN;
++	}
++	if (!rec)
++		return;
++	int32_t lat, lon;
++	uint16_t speed, course;
++	int got = ysf_position_decode(rec, have, &lat, &lon, &speed, &course);
++	if (got == YSF_RECORD_POSITION)
++		pos_set(true, lat, lon, speed, course);
++	else if (got == YSF_RECORD_NO_FIX)
++		pos_set(false, 0, 0, 0, 0);
++}
++
++bool radio_ysf_heard(int32_t *lat, int32_t *lon, uint16_t *speed_kmh, uint16_t *course)
++{
++	uint8_t seq = LOAD(pos.seq);
++
++	*speed_kmh = *course = RADIO_HEARD_NONE;
++	if (!(seq & 1u)) {
++		bool ok = LOAD(pos.ok);
++		int32_t la = LOAD(pos.lat), lo = LOAD(pos.lon);
++		uint16_t sp = LOAD(pos.speed), co = LOAD(pos.course);
++
++		if (LOAD(pos.seq) == seq) {	// (else it was being written: the next poll has it)
++			pos.heard_ok = ok;
++			pos.heard_lat = la;
++			pos.heard_lon = lo;
++			pos.heard_speed = sp;
++			pos.heard_course = co;
++		}
++	}
++	if (pos.heard_ok) {
++		*lat = pos.heard_lat;
++		*lon = pos.heard_lon;
++		*speed_kmh = pos.heard_speed;
++		*course = pos.heard_course;
++	}
++	return pos.heard_ok;
++}
++#endif
++
+ static void v_start(const ysf_call_t *call, void *ctx)
+ {
+ 	(void)ctx;
+ 	__atomic_store_n(&rx_audio, false, __ATOMIC_RELEASE);
+ 	__atomic_store_n(&voice_failed, YSF_PATH_NONE, __ATOMIC_RELEASE);
+ 	request_path(path_for_dt(call->fich.dt));
++#if CONFIG_YSF_GPS
++	pos.half = false;
++	pos_set(false, 0, 0, 0, 0);	// (a call starts with no position)
++#endif
+ }
+ 
+ static void v_voice(const uint8_t vch[9], void *ctx)
+@@ -469,6 +569,9 @@ void radio_ysf_wx_tick(uint32_t now_ms)
+ 
+ static const ysf_engine_hooks_t voice_hooks = {
+ 	.rx_fr = wx_frame,
++#if CONFIG_YSF_GPS
++	.rx_data = v_data,
++#endif
+ 	.rx_start = v_start, .rx_voice = v_voice, .rx_end = v_end, .tx_voice = v_tx,
+ #if CONFIG_P25 && CONFIG_IMBE
+ 	.rx_vw = vw_voice, .tx_vw = vw_next,
+@@ -786,6 +889,9 @@ bool radio_ysf_poll(radio_ysf_view_t *v)
+ 		strcpy(n.src, ev.rx.src);
+ 	}
+ 	n.wx_state = wx.view.state;
++#if CONFIG_YSF_GPS
++	n.pos = v->pos;		// (the caller's position: the radio core's, radio_ysf_heard)
++#endif
+ 	settings_view(&n);
+ 	bool changed = memcmp(&n, v, sizeof(n)) != 0;
+ 	*v = n;
+diff --git a/core/radio/radio_ysf.h b/core/radio/radio_ysf.h
+index f9772c70..c0868ba8 100644
+--- a/core/radio/radio_ysf.h
++++ b/core/radio/radio_ysf.h
+@@ -16,6 +16,7 @@
+ #include "codeplug/codeplug.h"
+ #include "ysf/ysf_frame.h"
+ #include "ysf/ysf_wiresx.h"
++#include "radio/radio_heard.h"
+ 
+ // The YSF settings (RAM only, reset at start-up; ysf.md 8.2): the VFO's, and the shape of what is in force
+ typedef struct {
+@@ -68,6 +69,11 @@ typedef struct {
+ 	char src[YSF_CALLSIGN_LEN + 1];	// its source call sign
+ 	uint8_t wx_state;	// RADIO_WX_*; node and room details publish separately
+ 	char talk[YSF_CALLSIGN_LEN + 1];	// what PTT calls (the settings' destination)
++#if CONFIG_YSF_GPS
++	// Where the caller heard now or last is, when its station record said (radio_ysf_heard; docs/spec/position.md
++	// 9). The radio core fills it
++	radio_heard_pos_t pos;
++#endif
+ } radio_ysf_view_t;
+ 
+ // Counters for the debug link (any task reads them; the radio task writes them while YSF runs)
+@@ -126,6 +132,12 @@ void radio_ysf_apply(const channel_t *ch, uint16_t number);
+ void radio_ysf_monitor(bool on);
+ // Every tick: the view and the counters. True when the view changed
+ bool radio_ysf_poll(radio_ysf_view_t *v);
++#if CONFIG_YSF_GPS
++// Radio task: where the call heard now or last is, from its station record (docs/spec/position.md 9), in 1e-7
++// degree, with its speed (km/h) and course (0 to 359), RADIO_HEARD_NONE where not said. False: it has not said where
++// it is (or said it has no position); the outputs then say not known
++bool radio_ysf_heard(int32_t *lat, int32_t *lon, uint16_t *speed_kmh, uint16_t *course);
++#endif
+ 
+ bool radio_ysf_wx_stage(uint8_t command, uint32_t room, uint32_t now_ms);
+ bool radio_ysf_wx_transmitting(void);
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+index af7b43ff..ea1ba23d 100644
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -2140,7 +2140,7 @@ static void draw_p25_trunk(const radio_view_t *v, const ui_state_t *s, int y)
+ }
+ #endif
+ 
+-#if CONFIG_DSTAR_GPS
++#if CONFIG_DSTAR_GPS || CONFIG_YSF_GPS
+ // How a station moves and how high it is: "45 km/h 270\x83 1250 m". speed_kmh and course RADIO_HEARD_NONE and alt_m
+ // RADIO_HEARD_NO_ALT where not known: those are left out, and so is the course of a station that stands still
+ static void sb_motion(sbuf_t *b, uint16_t speed_kmh, uint16_t course, int32_t alt_m)
+@@ -2162,11 +2162,12 @@ static void sb_motion(sbuf_t *b, uint16_t speed_kmh, uint16_t course, int32_t al
+ 	}
+ }
+ 
+-// A caller's text when it said where it is (radio_heard_pos_t; docs/spec/position.md 8): the caller, then how far away
++// A caller's text when it said where it is (radio_heard_pos_t; docs/spec/position.md 8, 9): the caller, then how far away
+ // and which way ("N0CALL 12.3 km NE"; the place itself without a position of our own). When it also said how it moves
+ // or how high it is, that takes turns with it, HEARD_FORM_MS each ("N0CALL 45 km/h 270\x83 1250 m"). A line too
+ // narrow for that leaves the caller out of it, then shows the speed with the course and the altitude in a turn each.
+-// Returns the text for room pixels in buf, or false: the caller alone
++// An empty caller: the same without it, for a screen that shows the caller on a line of its own. Returns the text for
++// room pixels in buf, or false: the caller alone
+ #define HEARD_FORM_MS	3000u
+ // The motion with the caller before it, or without where that is too wide. True: buf fits room
+ static bool heard_motion_fit(const char *caller, const radio_heard_pos_t *p, uint16_t speed_kmh, int32_t alt_m,
+@@ -2174,7 +2175,7 @@ static bool heard_motion_fit(const char *caller, const radio_heard_pos_t *p, uin
+ {
+ 	sbuf_t b;
+ 
+-	for (int named = 1; named >= 0; named--) {
++	for (int named = caller[0] != '\0'; named >= 0; named--) {
+ 		sb_init(&b, buf, len);
+ 		if (named) {
+ 			sb_str(&b, caller);
+@@ -2206,8 +2207,10 @@ static bool heard_text(const char *caller, const radio_heard_pos_t *p, uint32_t
+ 			return true;
+ 	}
+ 	sb_init(&b, buf, len);
+-	sb_str(&b, caller);
+-	sb_chr(&b, ' ');
++	if (caller[0]) {
++		sb_str(&b, caller);
++		sb_chr(&b, ' ');
++	}
+ 	if (p->range) {
+ 		sb_range(&b, p->dist_m, p->bearing);
+ 	} else {
+@@ -3664,8 +3667,16 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
+ #endif
+ #if CONFIG_YSF
+ 		if (ysf_caller_visible(v)) {
+-			gfx_text_fit(sm, v->ysf.src, w, fit, sizeof fit);
+-			gfx_text(sm, 0, two ? y2 : y, fit, ui_col.rx);
++#if CONFIG_YSF_GPS
++			// With where the caller said it is, as the D-STAR row has it (position.md 9)
++			if (v->ysf.pos.valid && heard_text(v->ysf.src, &v->ysf.pos, s->now_ms, sm, w, fit, sizeof fit))
++				gfx_text(sm, 0, two ? y2 : y, fit, ui_col.rx);
++			else
++#endif
++			{
++				gfx_text_fit(sm, v->ysf.src, w, fit, sizeof fit);
++				gfx_text(sm, 0, two ? y2 : y, fit, ui_col.rx);
++			}
+ 			if (!two)
+ 				break;
+ 		}
+@@ -4158,6 +4169,12 @@ static void draw_ysf_portrait(const radio_view_t *v, const ui_state_t *s)
+ 			sb_str(&b, v->ysf.dest);
+ 			y = call_line(L->small, y, buf, ui_col.dim);
+ 		}
++#if CONFIG_YSF_GPS
++		// Where the caller said it is, under the caller's own line (position.md 9)
++		if (v->ysf.pos.valid && y + L->small->h <= L->hint_y &&
++		    heard_text("", &v->ysf.pos, s->now_ms, L->small, w, buf, sizeof buf))
++			y = call_line(L->small, y, buf, ui_col.rx);
++#endif
+ 	} else if (tx)
+ 		y = digital_timer(v, y);
+ 	if (y + 2 + L->small->h <= L->hint_y) {
+diff --git a/core/ysf/ysf_position.c b/core/ysf/ysf_position.c
+new file mode 100644
+index 00000000..f65ef835
+--- /dev/null
++++ b/core/ysf/ysf_position.c
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// A YSF station record's position, read on receive (ysf_position.h)
++#include "config.h"
++#if CONFIG_YSF_GPS	// the whole file
++#include "ysf_position.h"
++
++// The 8-bit sum of rec[0..end] against rec[end + 1], with ETX at end
++static bool summed(const uint8_t *rec, unsigned end)
++{
++	uint8_t sum = 0;
++
++	if (rec[end] != 0x03)
++		return false;
++	for (unsigned i = 0; i <= end; i++)
++		sum = (uint8_t)(sum + rec[i]);
++	return sum == rec[end + 1];
++}
++
++// Mic-E longitude degrees (byte 11): with the + 100 flag 0-9 are 118-127, 100-109 108-117, 110-179 38-107;
++// without it 10-99 are 38-127. -1: not a code
++static int lon_degrees(uint8_t b, bool plus100)
++{
++	if (!plus100)
++		return b >= 38 && b <= 127 ? b - 28 : -1;
++	if (b >= 118 && b <= 127)
++		return b - 118;
++	if (b >= 108 && b <= 117)
++		return b - 8;
++	if (b >= 38 && b <= 107)
++		return b + 72;
++	return -1;
++}
++
++// Mic-E speed and course (bytes 14-16): SP + 28, DC + 28, SE + 28. Knots are SP * 10 + DC / 10 (800 and up wrap to
++// 0), degrees DC % 10 * 100 + SE (400 and up less 400); 0 degrees is not known, 360 north
++static void motion(const uint8_t *m, uint16_t *speed_kmh, uint16_t *course)
++{
++	for (unsigned i = 0; i < 3; i++)
++		if (m[i] < 28 || m[i] > 127)
++			return;
++	unsigned sp = m[0] - 28u, dc = m[1] - 28u, se = m[2] - 28u;
++	unsigned knots = sp * 10u + dc / 10u, deg = dc % 10u * 100u + se;
++
++	if (knots >= 800u)
++		knots -= 800u;
++	if (deg >= 400u)
++		deg -= 400u;
++	if (deg >= 1u && deg <= 360u)
++		*course = (uint16_t)(deg % 360u);
++	if (knots != 0 || *course != YSF_MOTION_NONE)
++		*speed_kmh = (uint16_t)((knots * 1852u + 500u) / 1000u);
++}
++
++int ysf_position_decode(const uint8_t *rec, unsigned len, int32_t *lat, int32_t *lon, uint16_t *speed_kmh,
++			uint16_t *course)
++{
++	unsigned d[6];
++
++	*speed_kmh = *course = YSF_MOTION_NONE;
++	if (len < YSF_POSITION_STATUS_LEN || rec[1] != 0x22 || rec[3] != 0x5F)
++		return YSF_RECORD_NONE;
++	if (rec[2] == 0x61)
++		return summed(rec, 5) ? YSF_RECORD_NO_FIX : YSF_RECORD_NONE;
++	if (rec[2] != 0x62 || len < YSF_POSITION_LEN || !summed(rec, 18))
++		return YSF_RECORD_NONE;
++	for (unsigned i = 0; i < 6; i++) {
++		unsigned hi = rec[5 + i] >> 4;
++
++		d[i] = rec[5 + i] & 0x0Fu;
++		if ((hi != 3 && hi != 5) || d[i] > 9)
++			return YSF_RECORD_NONE;
++	}
++	bool north = rec[8] >> 4 == 5, plus100 = rec[9] >> 4 == 5, west = rec[10] >> 4 == 5;
++	unsigned la_deg = d[0] * 10u + d[1], la_min = d[2] * 10u + d[3], la_hun = d[4] * 10u + d[5];
++	int lo_deg = lon_degrees(rec[11], plus100);
++	unsigned lo_min = rec[12] >= 88 && rec[12] <= 97 ? rec[12] - 88u : rec[12] >= 38 && rec[12] <= 87 ? rec[12] - 28u : 60u;
++	unsigned lo_hun = rec[13] >= 28 && rec[13] <= 127 ? rec[13] - 28u : 100u;
++
++	if (la_deg > 89u || la_min > 59u || lo_deg < 0 || lo_deg > 179 || lo_min > 59u || lo_hun > 99u)
++		return YSF_RECORD_NONE;
++	// Hundredths of a minute to 1e-7 degree: * 1e7 / 6000
++	uint32_t la = (la_deg * 6000u + la_min * 100u + la_hun) * 5000u / 3u;
++	uint32_t lo = (uint32_t)((uint64_t)((unsigned)lo_deg * 6000u + lo_min * 100u + lo_hun) * 5000u / 3u);
++	*lat = north ? (int32_t)la : -(int32_t)la;
++	*lon = west ? -(int32_t)lo : (int32_t)lo;
++	motion(rec + 14, speed_kmh, course);
++	return YSF_RECORD_POSITION;
++}
++#endif
+diff --git a/core/ysf/ysf_position.h b/core/ysf/ysf_position.h
+new file mode 100644
+index 00000000..cd347166
+--- /dev/null
++++ b/core/ysf/ysf_position.h
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// The station record a YSF V/D call carries in its data units (docs/spec/position.md 9), read on receive. It is the
++// record ysf_station_record (ysf_tx.c) builds: DN sends it in two halves (FN6 and FN7, ten bytes each), V/D mode 1
++// whole in FN3. The bytes, as that builder lays them out:
++//
++//   0       a serial number
++//   1-3     22 62 5F: a position record; 22 61 5F: a status record without one (05 is then ETX, 06 the sum)
++//   4       an equipment code
++//   5-10    latitude: degrees, minutes, hundredths of a minute as six digits in the low nibbles. The high nibbles
++//           are 3 or 5; in byte 8 a 5 is North, in byte 9 longitude + 100, in byte 10 West
++//   11-13   longitude: degrees, minutes, hundredths of a minute, as APRS Mic-E codes them (APRS Protocol Reference
++//           1.0.1, chapter 10)
++//   14-16   speed and course, as Mic-E codes them
++//   17      0x20
++//   18      ETX (0x03)
++//   19      the 8-bit sum of bytes 0 to 18
++//
++// Integer arithmetic only; no allocation, no libc.
++#ifndef YSF_POSITION_H
++#define YSF_POSITION_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define YSF_POSITION_LEN	20
++#define YSF_POSITION_STATUS_LEN	7	// a status record: through its sum
++#define YSF_MOTION_NONE		0xFFFFu	// speed_kmh, course: the record does not say
++
++enum {
++	YSF_RECORD_NONE,	// no station record, or its sum does not hold, or its fields make no sense
++	YSF_RECORD_NO_FIX,	// a checked status record: the station says no position
++	YSF_RECORD_POSITION,	// a checked position record: lat and lon hold
++};
++
++// rec: len bytes from the start of the data units (YSF_POSITION_STATUS_LEN reads only a status record; a position
++// record needs YSF_POSITION_LEN). lat, lon: 1e-7 degree, north and east positive. speed_kmh, course (0 to 359):
++// YSF_MOTION_NONE where not said: a course of 0 is "not known", and a speed of 0 with it is how a sender without
++// either fills the bytes (ysf_station_record does), so both are then not known
++int ysf_position_decode(const uint8_t *rec, unsigned len, int32_t *lat, int32_t *lon, uint16_t *speed_kmh,
++			uint16_t *course);
++
++#endif
+diff --git a/docs/build-config.md b/docs/build-config.md
+index f3c7da93..9d8586c1 100644
+--- a/docs/build-config.md
++++ b/docs/build-config.md
+@@ -188,6 +188,7 @@ below are for an STM32F4 radio.
+ | `CONFIG_VOLUME_BAR` | y | the volume bar over the screen for 3 s when a knob the MCU reads turns (`docs/spec/radio-features.md` 4.2). About 0.3 KB flash. Off, turning the knob shows nothing |
+ | `CONFIG_P25_GPS` | n | The caller's position in a P25 voice call (`docs/spec/p25.md` 4.1): read from a manufacturer-specific link control word (MFID `0x90`) some radios send in every second LDU1, and shown on Home with distance and bearing. Receive only. Needs `CONFIG_P25` and `CONFIG_DMR_GPS` |
+ | `CONFIG_DSTAR_GPS` | n | A D-STAR caller's position on Home (`docs/spec/position.md` 8): from the D-PRS lines and NMEA sentences in its slow data, shown as distance and bearing with its speed, course and altitude. Receive only. Needs `CONFIG_DSTAR` and `CONFIG_DMR_GPS` |
++| `CONFIG_YSF_GPS` | n | A YSF caller's position on Home (`docs/spec/position.md` 9): from the station record in its V/D data units, shown as distance and bearing with its speed and course. Receive only. Needs `CONFIG_YSF` and `CONFIG_DMR_GPS` |
+ | `CONFIG_P25_ALIAS` | n | The caller's name in a P25 voice call (`docs/spec/p25.md` 4.2): read from the manufacturer-specific message some radios repeat in the low speed data, checked by its two Reed-Solomon octets, and shown on Home before the caller's ID. Also sends our radio name the same way on a stored conventional channel whose Talker alias row is on (off by default). Needs `CONFIG_P25` |
+ | `CONFIG_ZONE_EDIT` | = `CHANNEL_EDIT` | the zone editor in a zone's list: add, move, copy here and remove channels; rename, copy and delete zones (`docs/spec/ui.md` 2.2). Needs `CONFIG_CHANNEL_EDIT`; without it a zone's list only goes to its channels |
+ | `CONFIG_CONTACT_EDIT` | = `CHANNEL_EDIT` and `DMR` | the contact editor: a new contact from Find's Create contact or Save as contact in actions (`docs/spec/ui.md` 2.4). Needs `CONFIG_CHANNEL_EDIT` and `CONFIG_DMR`; without it contacts come only from a CPS |
+diff --git a/docs/spec/position.md b/docs/spec/position.md
+index c0ae7ce6..50ee6b3e 100644
+--- a/docs/spec/position.md
++++ b/docs/spec/position.md
+@@ -19,6 +19,7 @@ the UI in `core/ui/ui_position.c` and Settings > Location, the debug link in `co
+ | APRS beacons ([aprs.md](aprs.md) 7) | `CONFIG_APRS` | `position_fix` (exact; the AX.25 packet formats its own ambiguity, the DMR report gets `position_blur`) |
+ | A P25 caller's position, receive only ([p25.md](p25.md) 4.1) | `CONFIG_P25_GPS` | `position_now` (through the radio core's `own_position`) for the distance and bearing, as a DMR caller's GPS Info |
+ | A D-STAR caller's position on Home, receive only (8) | `CONFIG_DSTAR_GPS` | the same, for the distance and bearing |
++| A YSF caller's position on Home, receive only (9) | `CONFIG_YSF_GPS` | the same, for the distance and bearing |
+ | Tools > Position ([ui.md](ui.md) 2.3) | `CONFIG_GPS` | `position_gps`, `position_gps_sat` |
+ 
+ | Switch | Set by | Builds |
+@@ -178,7 +179,30 @@ Source: JARL, "Digitalization Technology Standard for Amateur Radio, D-STAR", ve
+ Memory: the caller's values are part of the D-STAR state, which is in the vocoder's lent window where a platform has
+ one.
+ 
+-## 9. Tests
++## 9. YSF: a caller's position on Home
++
++`CONFIG_YSF_GPS` (off by default; needs `CONFIG_YSF` and `CONFIG_DMR_GPS`) puts a YSF caller's position on Home with
++its speed and course. It reads the station record that **Settings > Location > Send in YSF calls** sends
++(`ysf_station_record`, `core/ysf/ysf_tx.c`): `ysf_position_decode` (`core/ysf/ysf_position.c`) reads it, the YSF glue
++(`radio_ysf.c`) collects it from the call's data units and hands it over (`radio_ysf_heard`), and the radio core
++(`heard_poll`) and Home (`heard_text`) are the D-STAR ones (8). Receive only.
++
++| Item | |
++|---|---|
++| Where | The data units of a V/D call, as the engine hands them over (`ysf_engine_hooks_t.rx_data`): DN in two halves of 10 bytes (FN6, FN7), V/D mode 1 in one unit of 20 (FN3). Data FR and VW calls carry none |
++| Record | `ysf_position.h` gives the layout. Taken when its 8-bit sum holds: `22 62 5F` a position, `22 61 5F` a status record that says the station has none (that clears the call's position; DN sends it in the first half alone). Any other data is passed over |
++| Position | Latitude as six digits in the low nibbles of bytes 5 to 10, with North, longitude + 100 and West in the high nibbles of bytes 8, 9 and 10; longitude degrees, minutes and hundredths of a minute in bytes 11 to 13, coded as APRS Mic-E codes them (APRS Protocol Reference 1.0.1, chapter 10). A digit or code out of range: not taken |
++| Speed and course | Bytes 14 to 16, as Mic-E codes them: knots and degrees, 0 degrees not known, 360 north. A record with a speed of 0 and a course not known (how `ysf_station_record` fills them) says neither. Shown as km/h and 0 to 359. The record has no altitude |
++| A call | starts with no position. The last call heard keeps its own until the next call |
++| Handover | the provider's task writes the call's values under an odd/even counter; `radio_ysf_heard` on the radio task copies them when the counter is even and unchanged across the read |
++| Range | as D-STAR's (8) |
++| Shown | Home, on the line of the caller during its call: "Q1ABC 12.3 km NE", in turn with the speed and course every 3 s, as D-STAR's row (8). A screen that shows the call on lines of its own (240x320) puts it on a line under the caller, without the call sign |
++| Debug link | the `ysf` view's `ysf.pos` (0 or 1), `ysf.pos_lat`, `ysf.pos_lon`, `ysf.pos_range`, `ysf.pos_dist_m`, `ysf.pos_bearing`, `ysf.pos_speed`, `ysf.pos_course` (65535: not said) |
++
++Not tried against another maker's radio: one may send its position in a record that is not this one, and that is
++not read.
++
++## 10. Tests
+ 
+ | Test | Checks |
+ |---|---|
+@@ -187,4 +211,6 @@ one.
+ | `tests/host/uiFlowTest.c` | the Settings > Location rows, the Fixed position page and its editor |
+ | `tests/host/dstarPositionTest.c` | a D-STAR caller's speed, course and altitude from D-PRS and NMEA lines (8) |
+ | `tests/host/radioCoreTest.c` `test_dstar_position` | a D-STAR call's D-PRS line to the view with the distance and bearing; none for a call without one, another station's line, a bad CRC; the place without a position of our own |
++| `tests/host/ysfPositionTest.c` | a YSF station record read back: `ysf_station_record`'s across the hemispheres and longitude codes, the speed and course bytes, the status record, records whose sum, ETX, digits or codes do not hold (9) |
++| `tests/host/radioCoreTest.c` `test_ysf_position` (`radioCoreTestAirInterop`) | DN and V/D mode 1 calls from a far engine with a station record, to the view with the distance and bearing, the speed and course and the debug link's keys; none for a call without a record, a status record, a bad sum; the place without a position of our own |
+ | `tests/hil/test_gps.py` (opt-in) | the position keys and settings on the radio, with and without APRS |
+diff --git a/docs/user/07-channels-zones-vfo.md b/docs/user/07-channels-zones-vfo.md
+index 52705245..410e10d8 100644
+--- a/docs/user/07-channels-zones-vfo.md
++++ b/docs/user/07-channels-zones-vfo.md
+@@ -504,6 +504,20 @@ A YSF channel comes from the radio (the VFO: in YSF, open **Channels**, **New ch
+ - **DG-ID** (0-127), **Data type** (V/D-1, Data FR, DN, VW) and **Destination** (up to 10 characters) are in the channel's settings. DG-ID 0 receives every DG-ID. Setting 00 in Quick settings or in the radio's channel editor also sets the transmitted DG-ID to 00. The call signs the radio sends (source, downlink, uplink) are set only from a computer for now (`rfoundry_debug.py radio ysf`).
+ - Scan stops on YSF channels and holds on a call you would hear there, at a deviation the radio can receive. Dual watch takes one as A or B.
+ 
++#### Position in YSF calls
++
++A radio with **Settings > Location > Send in YSF calls** on sends its position in DN and V/D-1 calls. In firmware
++built with `CONFIG_YSF_GPS`, Home then shows how far away the caller is and which way during its call
++("Q1ABC 12.3 km NE"), or its coordinates when the radio has no position of its own and the line is wide enough. On a
++240x320 screen it is on a line of its own under the caller.
++
++- When the call also says how fast the station moves and which way, the line changes every 3 seconds between where
++  it is and how it moves ("Q1ABC 45 km/h 270°"). The course of a station that stands still is left out.
++- A call without a position shows the call sign alone, and a station that says it has no position clears it.
++- **Receive only** here: sending is the **Send in YSF calls** setting's.
++- Host tested only: checked against the record this firmware sends, not yet on the air. Another maker's radio may
++  send its position in another form, which is not read.
++
+ ### WIRES-X on YSF
+ 
+ Use **Quick → 9 WX → Find node** on a YSF channel or VFO with your call
+diff --git a/tests/hil/features.toml b/tests/hil/features.toml
+index b7c44b6e..01c21918 100644
+--- a/tests/hil/features.toml
++++ b/tests/hil/features.toml
+@@ -99,6 +99,12 @@ switch = "P25_GPS"
+ spec = "docs/spec/p25.md"
+ source = ["core/p25/p25_unit.c", "core/p25/p25_call.c", "core/radio/radio_p25.c"]
+ 
++# A YSF caller's position on Home, from its station record: needs a radio on the air that sends one
++[feature.ysf_gps]
++switch = "YSF_GPS"
++spec = "docs/spec/position.md"
++source = ["core/ysf/ysf_position.c", "core/radio/radio_ysf.c", "core/radio/radio_sm.c"]
++
+ # A D-STAR caller's position on Home, from its slow data: needs a radio on the air that sends D-PRS or NMEA
+ [feature.dstar_gps]
+ switch = "DSTAR_GPS"
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index f2a33905..6db67532 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -157,10 +157,13 @@ nxdnEngineTestScramble: nxdnEngineTest.c $(CORE)/nxdn/nxdn_engine.c $(NXDN) $(SC
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_NXDN=1 -DCONFIG_AIR_AES=1 -DCONFIG_NXDN_SCRAMBLER=1 -o $@ nxdnEngineTest.c $(CORE)/nxdn/nxdn_engine.c $(NXDN) $(SCRAMBLE) $(CORE)/air/air_session.c $(CORE)/air/air_framer.c $(CORE)/air/air_softmodem.c $(FEC) -lm
+ 
+ # YSF frames, their FEC and voice, and the engine on two made-up providers (core/ysf)
+-YSF     := $(CORE)/ysf/ysf_frame.c $(CORE)/ysf/ysf_voice.c $(CORE)/ysf/ysf_rx.c $(CORE)/ysf/ysf_tx.c $(CORE)/ysf/ysf_wiresx.c $(CORE)/dmr/ambe/ambeFec.c
+-TESTS   += ysfTest ysfEngineTest
++YSF     := $(CORE)/ysf/ysf_frame.c $(CORE)/ysf/ysf_voice.c $(CORE)/ysf/ysf_rx.c $(CORE)/ysf/ysf_tx.c $(CORE)/ysf/ysf_wiresx.c $(CORE)/ysf/ysf_position.c \
++           $(CORE)/dmr/ambe/ambeFec.c
++TESTS   += ysfTest ysfEngineTest ysfPositionTest
+ ysfTest: ysfTest.c $(YSF) $(FEC) $(wildcard $(CORE)/ysf/*.h) $(CORE)/dmr/ambe/ambeFec.h
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_YSF=1 -o $@ ysfTest.c $(YSF) $(FEC)
++ysfPositionTest: ysfPositionTest.c $(YSF) $(FEC) $(wildcard $(CORE)/ysf/*.h)
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_YSF=1 -DCONFIG_YSF_GPS=1 -o $@ ysfPositionTest.c $(YSF) $(FEC)
+ ysfEngineTest: ysfEngineTest.c $(CORE)/ysf/ysf_engine.c $(YSF) $(wildcard $(CORE)/ysf/*.h) $(CORE)/air/air_session.c $(CORE)/air/air_framer.c $(CORE)/air/air_softmodem.c $(FEC)
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_YSF=1 -o $@ ysfEngineTest.c $(CORE)/ysf/ysf_engine.c $(YSF) $(CORE)/air/air_session.c $(CORE)/air/air_framer.c $(CORE)/air/air_softmodem.c $(FEC) -lm
+ 
+@@ -326,6 +329,7 @@ run: $(TESTS)
+ 	./nxdnEngineTestScramble
+ 	./ysfTest | tail -1
+ 	./ysfEngineTest | tail -1
++	./ysfPositionTest
+ 	./m17Test | tail -1
+ 	./m17VoiceTest | tail -1
+ 	./m17VoiceTestUp | tail -1
+@@ -505,7 +509,7 @@ RCYSF   := $(sort $(RCORE) $(CORE)/radio/radio_ysf.c $(CORE)/ysf/ysf_engine.c $(
+ radioCoreTestYsf: $(RCYSF) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(CORE)/dmr/dmrDataService.h \
+                    $(CORE)/ui/ui_svc.h $(wildcard $(CORE)/ysf/*.h) $(wildcard $(CORE)/air/*.h) $(wildcard $(CORE)/dmr/ambe/*.h)
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 \
+-		-DCONFIG_YSF=1 -DCONFIG_AIR_RAW=1 -o $@ $(RCYSF) -lm
++		-DCONFIG_YSF=1 -DCONFIG_YSF_GPS=1 -DCONFIG_AIR_RAW=1 -o $@ $(RCYSF) -lm
+ 
+ # The same with M17 beside YSF (CONFIG_M17): the far end is an M17 engine on the fake board.air; the voice goes
+ # through Codec 2 (core/codec2, built as m17VoiceTest builds it; radioCoreTestM17Up as m17VoiceTestUp, with the
+@@ -550,8 +554,8 @@ RCINTEROP := $(sort $(RCP25NX) $(RCYSF) $(RCAPRS) $(CORE)/mdc/mdc1200.c)
+ radioCoreTestAirInterop: $(RCINTEROP) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/air/*.h) \
+                          $(wildcard $(CORE)/nxdn/*.h $(CORE)/p25/*.h $(CORE)/ysf/*.h)
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=1 -DCONFIG_MDC1200=1 \
+-		-DCONFIG_P25=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_AIR_RAW=1 -DHAL_VOCODER_LEND_BYTES=0x4000 \
+-		-o $@ $(RCINTEROP) -lm
++		-DCONFIG_P25=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_YSF_GPS=1 -DCONFIG_AIR_RAW=1 \
++		-DHAL_VOCODER_LEND_BYTES=0x4000 -o $@ $(RCINTEROP) -lm
+ 
+ # The same with APRS over DMR only (CONFIG_APRS_AFSK=0): the engine and the DMR backend, nothing of AX.25 compiled
+ TESTS   += radioCoreTestAprsDmr
+@@ -952,7 +956,7 @@ uiFlowTest: uiFlowTest.c $(UIDEPS)
+ 
+ TESTS += uiFlowTestDstar
+ uiFlowTestDstar: uiFlowTest.c $(UIDEPS) $(CORE)/dstar/dstar_codeplug.c $(CORE)/dstar/dstar_codeplug.h $(CORE)/aprs/aprs_fmt.c
+-	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_P25_GPS=1 -DCONFIG_P25_ALIAS=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_DSTAR=1 -DCONFIG_DSTAR_GPS=1 -o $@ uiFlowTest.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c -lz -lm
++	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_P25_GPS=1 -DCONFIG_P25_ALIAS=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_YSF_GPS=1 -DCONFIG_DSTAR=1 -DCONFIG_DSTAR_GPS=1 -o $@ uiFlowTest.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c -lz -lm
+ 
+ uiSimDstar: uiSim.c $(UIDEPS) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c $(CJK)
+ 	$(CC) $(UIFLAGS) $(UI_LANG_FLAG) -DCONFIG_P25=1 -DCONFIG_NXDN=1 -DCONFIG_DSTAR=1 -o $@ uiSim.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c $(CJK) -lz -lm
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index a95d31f5..7b62e9d9 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -15683,6 +15683,108 @@ static void test_dstar_position(void)
+ }
+ #endif
+ 
++#if CONFIG_YSF_GPS && CONFIG_POSITION && CONFIG_DMR_GPS && CONFIG_P25 && CONFIG_IMBE
++#include "ysf/ysf_position.h"
++
++// ---- The caller's position in a YSF call's station record (position.md 9) ----
++// One call from the far engine with rec as its station record (NULL: none), the receiver's view looked at while it
++// is still heard
++static void ysf_pos_call(uint8_t dt, const uint8_t *rec, radio_heard_pos_t *heard)
++{
++	yfar_begin(dt);
++	if (rec)
++		CHECK(ysf_engine_tx_prepare_station(&yfar, rec) && ysf_engine_tx_go(&yfar));
++	else
++		CHECK(ysf_engine_tx_prepare(&yfar) && ysf_engine_tx_go(&yfar));
++	yfar_tx = true;
++	run(1500);		// (more than a whole cycle: the record is in its last frames)
++	CHECK((sm.view.ysf.flags & RADIO_YSF_RX) != 0 && !strcmp(sm.view.ysf.src, "XE1XYZ"));
++	*heard = sm.view.ysf.pos;
++	yfar_finish();
++}
++
++static void test_ysf_position(void)
++{
++	uint8_t rec[YSF_POSITION_LEN];
++	radio_heard_pos_t h;
++
++	dmr_start(true);
++	sm.set.talk_permit = false;
++	cp_radio_name = "xe1abc";
++	req(RREQ_VFO, 1);
++	radio_ysf_settings_t y;
++	radio_ysf_settings(&y);
++	y.dt = YSF_DT_VD_MODE2;
++	y.narrow = false;
++	radio_req_ysf_settings(&y);
++	req(RREQ_MODE, RADIO_MODE_YSF);
++	CHECK(radio_ysf_running() && !sm.view.ysf.pos.valid);
++	aud.feed = true;
++	own_position_is(false);
++
++	// DN: the far station is at 48 13.80 N 11 40.50 E, 17 km north-east of our fixed position. The record's builder
++	// says no speed or course
++	ysf_station_record(rec, 1, true, 482300000, 116750000);
++	ysf_pos_call(YSF_DT_VD_MODE2, rec, &h);
++	CHECK(h.valid && h.range && labs((long)h.lat - 482300000) < 1700 && labs((long)h.lon - 116750000) < 1700);
++	CHECK(h.dist_m > 16500 && h.dist_m < 17500 && h.bearing > 40 && h.bearing < 48);
++	CHECK(h.speed_kmh == RADIO_HEARD_NONE && h.course == RADIO_HEARD_NONE && h.alt_m == RADIO_HEARD_NO_ALT);
++	CHECK(sm.view.ysf.pos.valid);		// (the last call heard keeps it)
++	// ... and the debug link's ysf view says it
++	char text[2048];
++	dl_text_t t;
++	dl_text_init(&t, text, sizeof text);
++	debuglink_view_ysf(&sm.view, &t);
++	CHECK(strstr(text, "ysf.pos=1\n") && strstr(text, "ysf.pos_range=1\n") && strstr(text, "ysf.pos_speed=65535\n"));
++	CHECK(strstr(text, "ysf.pos_lat=4823") && strstr(text, "ysf.pos_lon=1167"));
++	// With 19 knots east in its speed and course bytes (as APRS Mic-E codes them): 35 km/h, 90 degrees
++	rec[14] = 1 + 108;
++	rec[15] = 9 * 10 + 0 + 28;
++	rec[16] = 90 + 28;
++	rec[19] = 0;
++	for (unsigned i = 0; i < 19; i++)
++		rec[19] = (uint8_t)(rec[19] + rec[i]);
++	ysf_pos_call(YSF_DT_VD_MODE2, rec, &h);
++	CHECK(h.valid && h.speed_kmh == 35 && h.course == 90);
++	// A call with no record: no position
++	ysf_pos_call(YSF_DT_VD_MODE2, NULL, &h);
++	CHECK(!h.valid && !sm.view.ysf.pos.valid);
++	// A status record that says no position, after a call that had one
++	ysf_station_record(rec, 2, true, 482300000, 116750000);
++	ysf_pos_call(YSF_DT_VD_MODE2, rec, &h);
++	CHECK(h.valid);
++	ysf_station_record(rec, 3, false, 0, 0);
++	ysf_pos_call(YSF_DT_VD_MODE2, rec, &h);
++	CHECK(!h.valid);
++	// A record whose sum does not hold
++	ysf_station_record(rec, 4, true, 482300000, 116750000);
++	rec[19] ^= 0x01;
++	ysf_pos_call(YSF_DT_VD_MODE2, rec, &h);
++	CHECK(!h.valid);
++
++	// V/D mode 1 carries the record whole
++	radio_ysf_settings(&y);
++	y.dt = YSF_DT_VD_MODE1;
++	radio_req_ysf_settings(&y);
++	run(100);
++	ysf_station_record(rec, 5, true, -337490000, 1512100000);
++	ysf_pos_call(YSF_DT_VD_MODE1, rec, &h);
++	CHECK(h.valid && h.range && labs((long)h.lat + 337490000) < 1700 && labs((long)h.lon - 1512100000) < 1700);
++
++	// Without a position of our own there is a place and no range
++	position_cfg_t pc;
++	position_get_cfg(&pc);
++	pc.fix_lat = pc.fix_lon = 0;
++	position_set_cfg(&pc, now);
++	ysf_station_record(rec, 6, true, 482300000, 116750000);
++	ysf_pos_call(YSF_DT_VD_MODE1, rec, &h);
++	CHECK(h.valid && !h.range && labs((long)h.lat - 482300000) < 1700);
++	yfar_stop();
++	aud.feed = false;
++	cp_radio_name = "";
++}
++#endif
++
+ int main(int argc, char **argv)
+ {
+ #if CONFIG_CW
+@@ -15883,6 +15985,9 @@ int main(int argc, char **argv)
+ #if CONFIG_DSTAR_GPS && CONFIG_POSITION && CONFIG_DMR_GPS && CONFIG_P25 && CONFIG_IMBE
+ 	test_dstar_position();
+ #endif
++#if CONFIG_YSF_GPS && CONFIG_POSITION && CONFIG_DMR_GPS && CONFIG_P25 && CONFIG_IMBE
++	test_ysf_position();
++#endif
+ #if CONFIG_POSITION && CONFIG_DMR_GPS && CONFIG_P25 && CONFIG_IMBE
+ 	test_p25_position();
+ 	test_p25_alias();
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index cf2444d6..61aadddf 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -40,6 +40,8 @@
+ //   airdst:<name>       the contact name the radio found for the P25 or NXDN call's talk group or unit (_ = space;
+ //                       no name: none stored)
+ //   ysfrx:<call> / ysfrxend   start / end a YSF reception with a decoded source call sign
++//   ysfheard:<call>,<m>|p,<bearing>[,<km/h>,<course>]   a YSF call whose station record said where the caller is
++//                       (CONFIG_YSF_GPS builds): as dstarheard, without the altitude
+ //   wxpartial         simulate one of four WIRES-X message frames
+ //   ysfdt:<dt>         configure the TX data type of the simulated YSF view
+ //   chkind:<n>,p25|nxdn|ysf|dstar|m17 sets the kind of stored channel n (as enabled in the build)
+@@ -4108,6 +4110,32 @@ static bool run_token(char *t, char *err, size_t len)
+ 		advance(100);
+ 		return true;
+ 	}
++#if CONFIG_YSF_GPS
++	if (strcmp(t, "ysfheard") == 0 && arg != NULL) {
++		char call[YSF_CALLSIGN_LEN + 1] = "", f[4][12] = { "", "", "x", "x" };
++		int n = sscanf(arg, "%10[^,],%11[^,],%11[^,],%11[^,],%11[^,]", call, f[0], f[1], f[2], f[3]);
++
++		if (n != 3 && n != 5) {
++			snprintf(err, len, "bad %s", t);
++			return false;
++		}
++		view.state = RS_RX;
++		view.ysf.flags |= RADIO_YSF_RX;
++		snprintf(view.ysf.src, sizeof view.ysf.src, "%s", call);
++		view.ysf.pos.valid = true;
++		view.ysf.pos.range = f[0][0] != 'p';
++		view.ysf.pos.lat = 481173000;
++		view.ysf.pos.lon = -1151666670;
++		view.ysf.pos.dist_m = (uint32_t)strtoul(f[0], NULL, 10);
++		view.ysf.pos.bearing = (uint16_t)strtoul(f[1], NULL, 10);
++		view.ysf.pos.speed_kmh = f[2][0] == 'x' ? RADIO_HEARD_NONE : (uint16_t)strtoul(f[2], NULL, 10);
++		view.ysf.pos.course = f[3][0] == 'x' ? RADIO_HEARD_NONE : (uint16_t)strtoul(f[3], NULL, 10);
++		view.ysf.pos.alt_m = RADIO_HEARD_NO_ALT;
++		changed();
++		advance(100);
++		return true;
++	}
++#endif
+ 	if (strcmp(t, "ysfdt") == 0 && arg != NULL) {
+ 		view.ysf.tx_dt = (uint8_t)strtoul(arg, NULL, 10);
+ 		changed();
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index 997bc76a..c0e8dcf2 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -186,6 +186,24 @@ static const flow_t flows[] = {
+ 	{ "D-STAR home: the range goes with the call", "dstar dlmode:dstar dstarheard:N0CALL,12300,45", "dstarrxend",
+ 	  "screen=home hides=12.3_km", 0, false },
+ #endif
++#if CONFIG_YSF_GPS
++	// A YSF call on Home: the caller, and with its station record's position (position.md 9) how far away and which
++	// way it is, in turn with its speed and course; after the caller on its line, or on a line of its own under it
++	// where the screen shows the call on lines of its own (240x320)
++	{ "YSF home: the caller", "dlmode:ysf", "ysfrx:Q1ABC", "screen=home shows=Q1ABC hides=km", 0, false },
++	{ "YSF home: the caller's range", "dlmode:ysf", "ysfheard:Q1ABC,12300,45", "shows=Q1ABC shows=12.3_km_NE", 0, false },
++	{ "YSF home: the caller's speed takes its turn", "dlmode:ysf ysfheard:Q1ABC,12300,45,45,270", "wait:3000",
++	  "shows=Q1ABC shows=45_km/h_270 hides=km_NE", 0, false },
++	{ "YSF home: then the range again", "dlmode:ysf ysfheard:Q1ABC,12300,45,45,270", "wait:6000",
++	  "shows=12.3_km_NE hides=km/h", 0, false },
++	{ "YSF home: nothing said, the range stays", "dlmode:ysf ysfheard:Q1ABC,12300,45", "wait:3000",
++	  "shows=12.3_km_NE hides=km/h", 0, false },
++	{ "YSF home: standing still has no course", "dlmode:ysf ysfheard:Q1ABC,850,270,0,123", "wait:3000",
++	  "shows=0_km/h hides=123", 0, false },
++	{ "YSF home: a position, ours unknown", "dlmode:ysf", "ysfheard:Q1ABC,p,0", "shows=Q1ABC hides=km", 0, false },
++	{ "YSF home: the range goes with the call", "dlmode:ysf ysfheard:Q1ABC,12300,45", "ysfrxend",
++	  "screen=home hides=12.3_km", 0, false },
++#endif
+ #if CONFIG_P25_ALIAS
+ 	// A caller whose low speed data gave its name (CONFIG_P25_ALIAS, p25.md 4.2): the name before the ID where the
+ 	// line has room for all of it. Where it has not, the line's forms take turns of 3 s: the name first, then the
+diff --git a/tests/host/ysfPositionTest.c b/tests/host/ysfPositionTest.c
+new file mode 100644
+index 00000000..1ed6b32f
+--- /dev/null
++++ b/tests/host/ysfPositionTest.c
+@@ -0,0 +1,153 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// A YSF caller's position from its station record (core/ysf/ysf_position.c, docs/spec/position.md 9): the records
++// ysf_station_record builds read back across the hemispheres and longitude codes, the speed and course bytes, the
++// status record without a position, and records that do not hold
++#include "ysf/ysf_position.h"
++#include "ysf/ysf_tx.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static int checks, failures;
++#define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
++
++static void resum(uint8_t rec[YSF_POSITION_LEN])
++{
++	uint8_t sum = 0;
++
++	for (unsigned i = 0; i < 19; i++)
++		sum = (uint8_t)(sum + rec[i]);
++	rec[19] = sum;
++}
++
++// Bytes 14 to 16 as APRS Mic-E codes a speed and course, the speed's hundreds and tens + 108 (0 to 199 knots)
++static void set_motion(uint8_t rec[YSF_POSITION_LEN], unsigned knots, unsigned course)
++{
++	rec[14] = (uint8_t)(knots / 10u + 108u);
++	rec[15] = (uint8_t)(knots % 10u * 10u + course / 100u + 28u);
++	rec[16] = (uint8_t)(course % 100u + 28u);
++	resum(rec);
++}
++
++// Within one hundredth of a minute (the record's resolution): 1667 in 1e-7 degree
++static int near(int32_t a, int32_t b)
++{
++	return labs((long)a - (long)b) <= 1667;
++}
++
++static void test_round_trip(void)
++{
++	static const struct { int32_t lat, lon; } places[] = {
++		{ 434540000, 66971667 },	// N, E 0-9
++		{ 481173000, -1151666670 },	// N, W 110-179
++		{ -337490000, 1512100000 },	// S, E 110-179
++		{ 10000000, 450000000 },	// E 10-99
++		{ -1000000, -1059900000 },	// S, W 100-109
++		{ 0, 0 },
++		{ 899999999, 1799999999 },	// the edges
++	};
++	uint8_t rec[YSF_POSITION_LEN];
++	int32_t lat, lon;
++	uint16_t speed, course;
++
++	for (unsigned i = 0; i < sizeof places / sizeof places[0]; i++) {
++		ysf_station_record(rec, (uint8_t)i, true, places[i].lat, places[i].lon);
++		CHECK(ysf_position_decode(rec, sizeof rec, &lat, &lon, &speed, &course) == YSF_RECORD_POSITION);
++		CHECK(near(lat, places[i].lat) && near(lon, places[i].lon));
++		// The builder's speed and course bytes say neither
++		CHECK(speed == YSF_MOTION_NONE && course == YSF_MOTION_NONE);
++	}
++	// A position record needs both DN halves
++	ysf_station_record(rec, 1, true, 434540000, 66971667);
++	CHECK(ysf_position_decode(rec, 10, &lat, &lon, &speed, &course) == YSF_RECORD_NONE);
++}
++
++static void test_motion(void)
++{
++	uint8_t rec[YSF_POSITION_LEN];
++	int32_t lat, lon;
++	uint16_t speed, course;
++
++	ysf_station_record(rec, 1, true, 481173000, -1151666670);
++	set_motion(rec, 50, 270);
++	CHECK(ysf_position_decode(rec, sizeof rec, &lat, &lon, &speed, &course) == YSF_RECORD_POSITION);
++	CHECK(speed == 93 && course == 270);	// 50 knots
++	set_motion(rec, 12, 360);		// 360: north
++	CHECK(ysf_position_decode(rec, sizeof rec, &lat, &lon, &speed, &course) == YSF_RECORD_POSITION);
++	CHECK(speed == 22 && course == 0);
++	set_motion(rec, 0, 90);			// standing, facing east
++	CHECK(ysf_position_decode(rec, sizeof rec, &lat, &lon, &speed, &course) == YSF_RECORD_POSITION);
++	CHECK(speed == 0 && course == 90);
++	set_motion(rec, 30, 0);			// a speed, the course not known
++	CHECK(ysf_position_decode(rec, sizeof rec, &lat, &lon, &speed, &course) == YSF_RECORD_POSITION);
++	CHECK(speed == 56 && course == YSF_MOTION_NONE);
++	set_motion(rec, 0, 0);			// neither
++	CHECK(ysf_position_decode(rec, sizeof rec, &lat, &lon, &speed, &course) == YSF_RECORD_POSITION);
++	CHECK(speed == YSF_MOTION_NONE && course == YSF_MOTION_NONE);
++	// The speed's other coding (+ 28 for 0 to 799 knots)
++	set_motion(rec, 50, 270);
++	rec[14] = 5 + 28;
++	resum(rec);
++	CHECK(ysf_position_decode(rec, sizeof rec, &lat, &lon, &speed, &course) == YSF_RECORD_POSITION);
++	CHECK(speed == 93 && course == 270);
++	// Bytes out of range: no motion, the place still read
++	rec[15] = 0x10;
++	resum(rec);
++	CHECK(ysf_position_decode(rec, sizeof rec, &lat, &lon, &speed, &course) == YSF_RECORD_POSITION);
++	CHECK(speed == YSF_MOTION_NONE && course == YSF_MOTION_NONE && near(lat, 481173000));
++}
++
++static void test_status_and_bad(void)
++{
++	uint8_t rec[YSF_POSITION_LEN], bad[YSF_POSITION_LEN];
++	int32_t lat = 1, lon = 1;
++	uint16_t speed, course;
++
++	// No position: a status record, whole in DN's first half
++	ysf_station_record(rec, 3, false, 0, 0);
++	CHECK(ysf_position_decode(rec, YSF_POSITION_STATUS_LEN, &lat, &lon, &speed, &course) == YSF_RECORD_NO_FIX);
++	CHECK(ysf_position_decode(rec, sizeof rec, &lat, &lon, &speed, &course) == YSF_RECORD_NO_FIX);
++	rec[6] ^= 1;
++	CHECK(ysf_position_decode(rec, sizeof rec, &lat, &lon, &speed, &course) == YSF_RECORD_NONE);
++
++	ysf_station_record(rec, 1, true, 481173000, -1151666670);
++	memcpy(bad, rec, sizeof bad);
++	bad[19] ^= 1;				// the sum
++	CHECK(ysf_position_decode(bad, sizeof bad, &lat, &lon, &speed, &course) == YSF_RECORD_NONE);
++	memcpy(bad, rec, sizeof bad);
++	bad[18] = 0x04;				// no ETX
++	resum(bad);
++	CHECK(ysf_position_decode(bad, sizeof bad, &lat, &lon, &speed, &course) == YSF_RECORD_NONE);
++	memcpy(bad, rec, sizeof bad);
++	bad[1] = 0x47;				// not a station record
++	resum(bad);
++	CHECK(ysf_position_decode(bad, sizeof bad, &lat, &lon, &speed, &course) == YSF_RECORD_NONE);
++	memcpy(bad, rec, sizeof bad);
++	bad[7] = 0x5A;				// a digit that is none
++	resum(bad);
++	CHECK(ysf_position_decode(bad, sizeof bad, &lat, &lon, &speed, &course) == YSF_RECORD_NONE);
++	memcpy(bad, rec, sizeof bad);
++	bad[7] = 0x46;				// a high nibble neither 3 nor 5
++	resum(bad);
++	CHECK(ysf_position_decode(bad, sizeof bad, &lat, &lon, &speed, &course) == YSF_RECORD_NONE);
++	memcpy(bad, rec, sizeof bad);
++	bad[12] = 0x20;				// longitude minutes out of range
++	resum(bad);
++	CHECK(ysf_position_decode(bad, sizeof bad, &lat, &lon, &speed, &course) == YSF_RECORD_NONE);
++	memcpy(bad, rec, sizeof bad);
++	bad[5] = 0x59;				// latitude 9x degrees
++	resum(bad);
++	CHECK(ysf_position_decode(bad, sizeof bad, &lat, &lon, &speed, &course) == YSF_RECORD_NONE);
++	CHECK(ysf_position_decode(rec, 6, &lat, &lon, &speed, &course) == YSF_RECORD_NONE);
++}
++
++int main(void)
++{
++	test_round_trip();
++	test_motion();
++	test_status_and_bad();
++	printf("ysfPositionTest: %d checks, %d failed\n", checks, failures);
++	return failures != 0;
++}

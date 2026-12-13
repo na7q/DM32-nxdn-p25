@@ -1,5 +1,7 @@
 {
   "es": {
+    "editor.t3.opt.dialGroups": "Marcación ETSI de grupos (DM36)",
+    "editor.t3.opt.dialGroups_help": "Activa esta opción en redes como dmrtc. Introduce los TG en decimal. Déjala desactivada si el sistema utiliza identificadores directos.",
     "editor.keys.alg.p25adp": "P25 ADP (ARC4-40)",
     "editor.channels.insert_above": "Insertar arriba",
     "editor.channels.insert_below": "Insertar abajo",
@@ -30,6 +32,8 @@
     "clone.done": "Transferencia completada."
   },
   "en": {
+    "editor.t3.opt.dialGroups": "ETSI group dialing (DM36)",
+    "editor.t3.opt.dialGroups_help": "Enable for networks such as dmrtc. Enter decimal group numbers. Leave off for networks using raw group IDs.",
     "editor.keys.alg.p25adp": "P25 ADP (ARC4-40)",
     "editor.channels.insert_above": "Insert above",
     "editor.channels.insert_below": "Insert below",

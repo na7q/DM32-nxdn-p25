@@ -1,0 +1,1783 @@
+diff --git a/config/features.mk b/config/features.mk
+index 2461f41d..c9f4b499 100644
+--- a/config/features.mk
++++ b/config/features.mk
+@@ -227,6 +227,9 @@ CONFIG_VOLUME_BAR ?= y
+ # (MFID 0x90) some radios alternate with the call's own, and shown on Home as distance and bearing. Receive only.
+ # Needs P25 and DMR_GPS (its own position and range)
+ CONFIG_P25_GPS ?= n
++# The caller's name in a P25 call's low speed data (docs/spec/p25.md 4.2): read from the manufacturer-specific message
++# some radios repeat there, and shown on the call line. Receive only. Needs P25
++CONFIG_P25_ALIAS ?= n
+ # the contact editor: a new contact from Find, a call's actions or a typed number, its name, ID, type and timeslot
+ # (docs/spec/ui.md 2.4): with the channel editor (its text entry) and DMR
+ CONFIG_CONTACT_EDIT ?= $(if $(and $(filter y,$(CONFIG_CHANNEL_EDIT)),$(filter y,$(CONFIG_DMR))),y,n)
+@@ -390,7 +393,7 @@ FEATURES += P25_ADP
+ # The panel's width in pixels: the display class the board's board.toml names (hardware.gallery = "160x128", the width
+ # first). Empty when it names none, which counts as a narrow panel
+ PANEL_W := $(shell sed -n 's/^gallery = "\([0-9][0-9]*\)x.*/\1/p' boards/$(BOARD)/board.toml 2>/dev/null)
+-FEATURES += SIG_TONES TALKAROUND P25_GPS
++FEATURES += SIG_TONES TALKAROUND P25_GPS P25_ALIAS
+ # M17 receive through the high-fidelity Codec 2 decoder (core/codec2/codec2_hifi_3200_dec.c, docs/spec/m17.md 6): the
+ # reference decoder's steps in integers, close to its output, instead of the smaller and faster fixed-point spectral
+ # synthesis of core/codec2/codec2_fixed_3200.c. About 18 KB more flash and 11 KB more of the codec's arena (lookup
+@@ -455,6 +458,7 @@ ifneq ($(call feature_on,SUBTONE),)
+   endif
+ endif
+ $(foreach f,IDDB_COMPACT VOICE_CAPTURE DMR_REPLAY DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP SFR HOTSPOT APRS_DMR,$(if $(and $(call feature_on,$(f)),$(if $(call feature_on,DMR),,x)),$(error CONFIG_$(f)=y needs CONFIG_DMR=y)))
++$(if $(and $(call feature_on,P25_ALIAS),$(if $(call feature_on,P25),,x)),$(error CONFIG_P25_ALIAS=y needs CONFIG_P25=y))
+ $(if $(and $(call feature_on,P25_GPS),$(if $(and $(call feature_on,P25),$(call feature_on,DMR_GPS)),,x)),$(error CONFIG_P25_GPS=y needs CONFIG_P25=y and CONFIG_DMR_GPS=y))
+ $(if $(and $(call feature_on,LANG_DEFAULT_ES),$(if $(call feature_on,LANG_ES),,x)),$(error CONFIG_LANG_DEFAULT_ES=y needs CONFIG_LANG_ES=y))
+ $(if $(and $(call feature_on,LANG_DEFAULT_IT),$(if $(call feature_on,LANG_IT),,x)),$(error CONFIG_LANG_DEFAULT_IT=y needs CONFIG_LANG_IT=y))
+diff --git a/core/config.h b/core/config.h
+index fb3464ef..8ed0229a 100644
+--- a/core/config.h
++++ b/core/config.h
+@@ -260,6 +260,10 @@
+ #ifndef CONFIG_P25_GPS
+ #define CONFIG_P25_GPS			0
+ #endif
++// The caller's name in a P25 call's low speed data (docs/spec/p25.md 4.2). Receive only
++#ifndef CONFIG_P25_ALIAS
++#define CONFIG_P25_ALIAS		0
++#endif
+ #ifndef CONFIG_ZONE_EDIT
+ #define CONFIG_ZONE_EDIT		CONFIG_CHANNEL_EDIT
+ #endif
+@@ -371,6 +375,9 @@
+ #if CONFIG_P25_GPS && !(CONFIG_P25 && CONFIG_DMR_GPS)
+ #error "CONFIG_P25_GPS needs CONFIG_P25 and CONFIG_DMR_GPS"
+ #endif
++#if CONFIG_P25_ALIAS && !CONFIG_P25
++#error "CONFIG_P25_ALIAS needs CONFIG_P25"
++#endif
+ // NXDN conventional voice (core/nxdn, docs/spec/nxdn.md). AIR is on with any air-framed mode
+ #ifndef CONFIG_NXDN
+ #define CONFIG_NXDN			0
+diff --git a/core/debuglink/debuglink_view_p25.c b/core/debuglink/debuglink_view_p25.c
+index e742b0b6..5f540f15 100644
+--- a/core/debuglink/debuglink_view_p25.c
++++ b/core/debuglink/debuglink_view_p25.c
+@@ -34,6 +34,10 @@ void debuglink_view_p25(const radio_view_t *v, dl_text_t *t)
+ 			dl_text(t, "p25.rx_work_us=%u\np25.rx_span_us=%u\n", (unsigned)work, (unsigned)span);
+ 		}
+ 	}
++#if CONFIG_P25_ALIAS
++	// The caller's name as its low speed data said it (docs/spec/p25.md 4.2), empty: none
++	dl_text_kv_str(t, "p25.alias", p->alias);
++#endif
+ 	radio_p25_settings(&s);
+ 	dl_text(t, "p25.rx_nac=%u\np25.tx_nac=%u\np25.rx_tgid=%u\np25.talkaround=%u\np25.unit_call=%u\n", s.rx_nac,
+ 		s.tx_nac, s.rx_tgid, s.talkaround, s.unit_call);
+diff --git a/core/p25/p25.h b/core/p25/p25.h
+index 9cd4f359..0a4c1463 100644
+--- a/core/p25/p25.h
++++ b/core/p25/p25.h
+@@ -14,6 +14,9 @@
+ 
+ #include "../config.h"
+ #include "../air/air_framer.h"
++#if CONFIG_P25_ALIAS
++#include "p25_lsd.h"
++#endif
+ #if CONFIG_AIR_AES
+ #include "p25_aes.h"
+ #if CONFIG_P25_DES
+@@ -192,6 +195,11 @@ typedef struct {
+ 	// names the caller (have_lc): whose position it is is known only then
+ 	bool have_pos;
+ 	int32_t lat, lon;
++#endif
++#if CONFIG_P25_ALIAS
++	// The caller's name from the low speed data (p25_lsd.h), "" none so far. As the position, it can come before
++	// the link control that names the caller
++	char alias[P25_LSD_NAME_MAX + 1];
+ #endif
+ 	int16_t rssi_dbm;
+ } p25_call_t;
+@@ -220,6 +228,10 @@ typedef struct {
+ 	bool active;
+ 	p25_call_t call;
+ 	p25_call_stats_t stats;
++#if CONFIG_P25_ALIAS
++	p25_lsd_name_t lsd;	// the name message being collected from the call's low speed data
++	uint8_t lsd_duid;	// the LDU its last octets came in, 0xFF none: the same kind twice means one was lost between
++#endif
+ #if CONFIG_AIR_AES
+ 	const uint8_t *enc_key;	// key for calls that match the algorithm and KID, or NULL
+ 	uint16_t enc_kid;
+diff --git a/core/p25/p25_call.c b/core/p25/p25_call.c
+index aa818e27..878d1483 100644
+--- a/core/p25/p25_call.c
++++ b/core/p25/p25_call.c
+@@ -19,6 +19,10 @@ static void call_start(p25_call_rx_t *c, const p25_rx_unit_t *u, bool late)
+ 	c->call.rssi_dbm = u->rssi_dbm;
+ 	c->active = true;
+ 	c->stats.calls++;
++#if CONFIG_P25_ALIAS
++	p25_lsd_name_reset(&c->lsd);
++	c->lsd_duid = 0xFF;
++#endif
+ #if CONFIG_AIR_AES
+ 	c->mi_valid = false;
+ #endif
+@@ -216,6 +220,22 @@ static void on_unit(const p25_rx_unit_t *u, void *ctx)
+ #endif
+ 			}
+ 		}
++#if CONFIG_P25_ALIAS
++		{
++			// The low speed data of both kinds of LDU are one stream, in which a radio may repeat its name
++			// (p25_lsd.h). It is in the clear in an encrypted call too. Octets that failed their code, and
++			// those after an LDU that never came (two of one kind in a row), do not continue the stream
++			uint8_t lsd[P25_LSD_OCTETS];
++
++			if (u->duid == c->lsd_duid)
++				p25_lsd_name_gap(&c->lsd);
++			c->lsd_duid = u->duid;
++			if (p25_ldu_lsd_get(u->air, lsd) < 0)
++				p25_lsd_name_gap(&c->lsd);
++			else if (p25_lsd_name_put(&c->lsd, lsd, c->call.alias))
++				changed = true;
++		}
++#endif
+ 		break;
+ 	case P25_DUID_TDU:
+ 	case P25_DUID_TDULC:
+diff --git a/core/p25/p25_lsd.c b/core/p25/p25_lsd.c
+new file mode 100644
+index 00000000..3e4acb8f
+--- /dev/null
++++ b/core/p25/p25_lsd.c
+@@ -0,0 +1,110 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// The caller's name in a P25 call's low speed data (p25_lsd.h, docs/spec/p25.md 4.2)
++#include "p25_lsd.h"
++
++#include <string.h>
++
++#if CONFIG_P25_ALIAS
++
++void p25_lsd_name_reset(p25_lsd_name_t *s)
++{
++	memset(s, 0, sizeof *s);
++}
++
++void p25_lsd_name_gap(p25_lsd_name_t *s)
++{
++	s->n = 0;
++}
++
++// a times x in GF(256), field polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D)
++static uint8_t xtime(uint8_t a)
++{
++	return (uint8_t)((a << 1) ^ ((a & 0x80u) ? 0x1Du : 0u));
++}
++
++void p25_lsd_name_check(const uint8_t chars[P25_LSD_NAME_MAX], uint8_t k[2])
++{
++	// The remainder of (08 c1 .. c8)(x) x^2 divided by x^2 + 6x + 8, octet by octet: the register's two cells
++	// take the feedback times 6 and times 8
++	uint8_t r0 = 0, r1 = 0;
++
++	for (uint8_t i = 0; i <= P25_LSD_NAME_MAX; i++) {
++		uint8_t f = (uint8_t)((i == 0 ? P25_LSD_NAME_LEN : chars[i - 1]) ^ r0);
++		uint8_t f2 = xtime(f), f4 = xtime(f2);
++
++		r0 = (uint8_t)(r1 ^ f4 ^ f2);
++		r1 = xtime(f4);
++	}
++	k[0] = r0;
++	k[1] = r1;
++}
++
++// The next octet of the stream. A message can start at any octet, so the search goes octet by octet. Its first octet
++// (0x02) is no printable character: an octet that does not fit the message in hand never has to be looked at again
++// as part of a later start, only as a start itself
++static bool octet(p25_lsd_name_t *s, uint8_t b, char name[P25_LSD_NAME_MAX + 1])
++{
++	if (s->n >= 2) {
++		uint8_t i = (uint8_t)(s->n - 2);
++
++		if (i < P25_LSD_NAME_MAX && (b < 0x20 || b > 0x7E))
++			goto other;
++		s->last[i] = b;
++		if (++s->n < P25_LSD_NAME_BYTES)
++			return false;
++		// A whole copy. The next one starts with the next octet
++		s->n = 0;
++		uint8_t k[2];
++		p25_lsd_name_check(s->last, k);
++		if (k[0] != s->last[P25_LSD_NAME_MAX] || k[1] != s->last[P25_LSD_NAME_MAX + 1])
++			return false;	// an octet read wrong (or no message at all)
++		uint8_t len = P25_LSD_NAME_MAX;
++		while (len > 0 && s->last[len - 1] == ' ')
++			len--;
++		// Eight spaces: a radio with no name set. Not a name
++		if (len == 0 || (strlen(name) == len && memcmp(name, s->last, len) == 0))
++			return false;
++		memcpy(name, s->last, len);
++		name[len] = '\0';
++		return true;
++	}
++	if (s->n == 1 && b == P25_LSD_NAME_LEN) {
++		s->n = 2;
++		return false;
++	}
++	if (s->n == 0 && b == P25_LSD_NAME_TYPE) {
++		s->n = 1;
++		return false;
++	}
++other:
++	// Not an octet of the message: perhaps the start of the next
++	s->n = b == P25_LSD_NAME_TYPE ? 1 : 0;
++	return false;
++}
++
++bool p25_lsd_name_put(p25_lsd_name_t *s, const uint8_t lsd[P25_LSD_OCTETS], char name[P25_LSD_NAME_MAX + 1])
++{
++	bool a = octet(s, lsd[0], name);
++	bool b = octet(s, lsd[1], name);
++
++	return a || b;
++}
++
++void p25_lsd_name_message(const char *name, uint8_t msg[P25_LSD_NAME_BYTES])
++{
++	msg[0] = P25_LSD_NAME_TYPE;
++	msg[1] = P25_LSD_NAME_LEN;
++	for (uint8_t i = 0; i < P25_LSD_NAME_MAX; i++) {
++		uint8_t c = (uint8_t)*name;
++
++		if (c != 0)
++			name++;
++		else
++			c = ' ';
++		msg[2 + i] = c >= 0x20 && c <= 0x7E ? c : '?';
++	}
++	p25_lsd_name_check(msg + 2, msg + 2 + P25_LSD_NAME_MAX);
++}
++
++#endif
+diff --git a/core/p25/p25_lsd.h b/core/p25/p25_lsd.h
+new file mode 100644
+index 00000000..5359c027
+--- /dev/null
++++ b/core/p25/p25_lsd.h
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// The caller's name in the low speed data of a P25 voice call (docs/spec/p25.md 4.2, CONFIG_P25_ALIAS). Every LDU
++// carries two low speed data octets; in the order sent they are a byte stream. Some radios repeat a
++// manufacturer-specific message in it, with no gap between the copies:
++//
++//	02 08 c1 c2 c3 c4 c5 c6 c7 c8 k1 k2
++//
++// c1 to c8 the name in 8-bit ASCII, padded on the right with spaces; k1 k2 two check octets: Reed-Solomon parity over
++// GF(256) (field polynomial 0x11D), generator x^2 + 6x + 8 = (x + 2)(x + 4), over the nine octets 08 c1 .. c8 (octet
++// 0 is not covered). Learned from the air, not from a published format: found from three samples and confirmed on
++// four more, from two radios. "N0CALL" gives 63 B7, eight spaces 81 FA.
++//
++// The collector here takes the octets LDU by LDU and finds the message at any place in the stream. A name is taken
++// from one whole copy whose check octets are right. It knows nothing of units or calls and is tested on its own
++// (tests/host/p25Test.c). p25_lsd_name_message builds the message (the tests; nothing in the firmware sends it).
++#ifndef P25_LSD_H
++#define P25_LSD_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include "../config.h"
++
++#define P25_LSD_OCTETS		2	// low speed data octets in an LDU
++#define P25_LSD_NAME_MAX	8	// characters of a name
++#define P25_LSD_NAME_BYTES	12	// the message: two octets that mark it, the name, two check octets
++#define P25_LSD_NAME_TYPE	0x02	// its first octet
++#define P25_LSD_NAME_LEN	0x08	// its second: read as the number of characters (no other was seen)
++
++// 11 bytes: the message in hand
++typedef struct {
++	uint8_t n;		// octets of the message in hand, 0: looking for its first
++	uint8_t last[P25_LSD_NAME_MAX + 2];	// the name and the check octets
++} p25_lsd_name_t;
++
++// A transmission starts: nothing collected
++void p25_lsd_name_reset(p25_lsd_name_t *s);
++// The low speed data of the next LDU of the transmission, in the order sent (p25_ldu_lsd_get gave them: octets that
++// failed their code are not for here, see p25_lsd_name_gap). True: a name was accepted that is not the one in name
++// already, and name is now that one, its trailing spaces cut ("" before: any name is new). Accepted means: one whole
++// copy of the message, its check octets right, its eight characters printable ASCII (0x20 to 0x7E) and not all
++// spaces. False: name is untouched
++bool p25_lsd_name_put(p25_lsd_name_t *s, const uint8_t lsd[P25_LSD_OCTETS], char name[P25_LSD_NAME_MAX + 1]);
++// An LDU was lost, or its low speed data failed its code: the octets after it are not the next ones of the stream. The
++// message in hand is dropped and the search starts again (a name accepted before stays)
++void p25_lsd_name_gap(p25_lsd_name_t *s);
++// The check octets of eight characters (k[0] = k1, k[1] = k2)
++void p25_lsd_name_check(const uint8_t chars[P25_LSD_NAME_MAX], uint8_t k[2]);
++// The whole message for a name: its first eight characters, padded with spaces, each outside 0x20 to 0x7E sent as
++// '?', and its check octets. "" gives the blank name (eight spaces)
++void p25_lsd_name_message(const char *name, uint8_t msg[P25_LSD_NAME_BYTES]);
++
++#endif
+diff --git a/core/radio/radio_p25.c b/core/radio/radio_p25.c
+index 5a6412fb..bcd8f5a2 100644
+--- a/core/radio/radio_p25.c
++++ b/core/radio/radio_p25.c
+@@ -946,6 +946,11 @@ bool radio_p25_poll(radio_p25_view_t *v)
+ 	n.nac = ev.rx.nac;
+ 	n.src = ev.rx.have_lc ? ev.rx.lc.src : 0;
+ 	n.dst = unit ? ev.rx.lc.dst : ev.rx.lc.tgid;
++#if CONFIG_P25_ALIAS
++	// (the name, like the position, names no unit: it waits for the call's own word)
++	if (ev.rx.have_lc)
++		memcpy(n.alias, ev.rx.alias, sizeof n.alias);
++#endif
+ #if CONFIG_P25_GPS
+ 	// The word that says where names no unit: a position heard before the call named its caller waits for that. The
+ 	// engine keeps the call's fields after its end and clears them with the next one, and so this. The range the
+diff --git a/core/radio/radio_p25.h b/core/radio/radio_p25.h
+index 679e7f30..e8caac6e 100644
+--- a/core/radio/radio_p25.h
++++ b/core/radio/radio_p25.h
+@@ -16,6 +16,9 @@
+ #include "config.h"
+ #include "codeplug/codeplug.h"
+ #include "hal_audio.h"
++#if CONFIG_P25_ALIAS
++#include "p25/p25_lsd.h"
++#endif
+ 
+ // The P25 settings (RAM only, reset at start-up). On a stored P25 channel only unit_id counts (a session override)
+ #define RADIO_P25_TA_AUTO	0	// talkaround: on a simplex channel (TX = RX), else off (a repeater)
+@@ -78,6 +81,11 @@ typedef struct {
+ 	uint32_t src;		// the caller's unit ID, 0 not known yet
+ 	uint32_t dst;		// the talk group or the unit called
+ 	uint32_t talk;		// what PTT calls (the settings' tx_dst): a talk group, or a unit with RADIO_P25_TALK_UNIT
++#if CONFIG_P25_ALIAS
++	// The caller's name as its low speed data said it (docs/spec/p25.md 4.2), "" none: the name of src, so empty
++	// until src is known. Kept with the last call heard and cleared by the next, as src is
++	char alias[P25_LSD_NAME_MAX + 1];
++#endif
+ #if CONFIG_P25_GPS
+ 	// Where the caller is, when its link control said (p25_lc_position, docs/spec/p25.md 4.1) and the call named its
+ 	// caller (src), in 1e-7 degree. With our own position known, how far and which way (the radio core fills them,
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+index 91f80988..270b5749 100644
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -3159,6 +3159,11 @@ typedef struct {
+ #if CONFIG_P25_GPS
+ 	const radio_p25_view_t *gps;	// a P25 caller that said where it is (pos_valid), else NULL
+ #endif
++#if CONFIG_P25_ALIAS
++	const char *alias;	// the name a P25 caller sent in its low speed data, else NULL (Home shows it with
++				// Settings > Talk & listen > Show talker alias, as a DMR talker alias)
++	uint32_t now_ms;	// the UI clock, by which the line's forms take turns (air_call_named)
++#endif
+ } air_call_t;
+ 
+ static bool air_call(const radio_view_t *v, air_call_t *c)
+@@ -3166,6 +3171,9 @@ static bool air_call(const radio_view_t *v, air_call_t *c)
+ #if CONFIG_P25_GPS
+ 	c->gps = v->p25.pos_valid ? &v->p25 : NULL;
+ #endif
++#if CONFIG_P25_ALIAS
++	c->alias = v->p25.alias[0] != '\0' && v->p25.src != 0 ? v->p25.alias : NULL;
++#endif
+ #if CONFIG_P25
+ 	if (v->ch.mode == RADIO_MODE_P25 && (v->p25.flags & RADIO_P25_RX) != 0) {
+ 		const radio_p25_view_t *p = &v->p25;
+@@ -3246,11 +3254,124 @@ static void sb_air_dst(sbuf_t *b, const air_call_t *c, bool name_first)
+ 	}
+ }
+ 
++#if CONFIG_P25_GPS
++// Where a P25 caller said it is, after a space when after: how far away and which way, else the place
++static void sb_air_pos(sbuf_t *b, const radio_p25_view_t *p, bool after)
++{
++	if (after)
++		sb_chr(b, ' ');
++	if (p->pos_range) {
++		sb_range(b, p->pos_dist_m, p->pos_bearing);
++	} else {
++		sb_degrees(b, p->pos_lat);
++		sb_chr(b, ' ');
++		sb_degrees(b, p->pos_lon);
++	}
++}
++#endif
++
++#if CONFIG_P25_ALIAS
++// The parts of a P25 call's line, as text in this order: the cipher of an encrypted one, the name the caller sent, its
++// ID (its stored name in the ID's place), where the call goes (sb_air_dst) and where the caller is (sb_air_pos)
++#define AIR_ID		0x01u
++#define AIR_NAME	0x02u
++#define AIR_DST		0x04u
++#define AIR_POS		0x08u
++#define AIR_FORM_MS	3000u	// how long each form of a line that has more than one stays
++static void air_call_text(const air_call_t *c, sbuf_t *b, unsigned what, bool name_first)
++{
++	if (c->enc)
++		sb_str(b, c->cipher);
++	if (what & AIR_NAME) {
++		sb_str(b, c->alias);
++		if (what & AIR_ID)
++			sb_chr(b, ' ');
++	}
++	if (what & AIR_ID) {
++		if (c->name[0]) {
++			sb_str(b, c->name);
++		} else {
++			sb_str(b, "ID ");
++			sb_u32(b, c->src, 1);
++		}
++	}
++	if (what & AIR_DST) {
++		if (what & (AIR_NAME | AIR_ID))
++			sb_str(b, " " GLYPH_ARROW " ");
++		sb_air_dst(b, c, name_first);
++	}
++#if CONFIG_P25_GPS
++	if (what & AIR_POS)
++		sb_air_pos(b, c->gps, (what & (AIR_NAME | AIR_ID | AIR_DST)) != 0);
++#endif
++}
++
++// The first of the forms (AIR_* sets, a 0 after the last) that fits room pixels, in buf; none does: the last, which
++// the caller draws cut. A form with what the call does not have is none (the range of a caller that did not say
++// where it is). Returns the form
++static unsigned air_call_fit(const air_call_t *c, const font_t *f, int room, const uint8_t *forms, bool name_first,
++	char *buf, size_t len)
++{
++	unsigned have = AIR_NAME | AIR_ID | AIR_DST, form = 0;
++	sbuf_t b;
++
++#if CONFIG_P25_GPS
++	if (c->gps != NULL)
++		have |= AIR_POS;
++#endif
++	for (; *forms != 0; forms++) {
++		if (*forms & ~have)
++			continue;
++		form = *forms;
++		sb_init(&b, buf, len);
++		air_call_text(c, &b, form, name_first);
++		if (gfx_text_width(f, buf) <= room)
++			break;
++	}
++	return form;
++}
++
++// The line of a caller that sent its name (docs/spec/p25.md 4.2): the name, the ID, where the call goes and the range
++// do not all fit a narrow line, and none of them may be lost, so the line has as many forms as it takes to show each
++// once, and they take turns, AIR_FORM_MS each. Each of the four leads a form in its order, with as much of the others
++// after it as fits ("N0CALL ID 1234 > TG 1 12.3 km NE" where all fits: one form, no turns); one that an earlier form
++// showed leads none. So a narrow line goes "N0CALL 12.3 km NE", "ID 3101234", "Private to 3105555".
++// turn: which form to put in buf, counted from 0; past the last: none in particular, to count them. Returns how many
++// forms there are up to that one
++static unsigned air_call_named(const air_call_t *c, const font_t *f, int room, unsigned turn, bool name_first,
++	char *buf, size_t len)
++{
++	// For each lead the forms to try, the lead alone last
++	static const uint8_t forms[4][7] = {
++		{ AIR_NAME | AIR_ID | AIR_DST | AIR_POS, AIR_NAME | AIR_DST | AIR_POS, AIR_NAME | AIR_POS,
++		  AIR_NAME | AIR_ID | AIR_DST, AIR_NAME | AIR_DST, AIR_NAME, 0 },
++		{ AIR_ID | AIR_DST | AIR_POS, AIR_ID | AIR_DST, AIR_ID | AIR_POS, AIR_ID, 0 },
++		{ AIR_DST | AIR_POS, AIR_DST, 0 },
++		{ AIR_POS, 0 },
++	};
++	static const uint8_t lead[4] = { AIR_NAME, AIR_ID, AIR_DST, AIR_POS };
++	unsigned shown = 0, n = 0;
++
++	for (unsigned i = 0; i < 4; i++) {
++		if (shown & lead[i])
++			continue;
++		unsigned form = air_call_fit(c, f, room, forms[i], name_first, buf, len);
++
++		if (form == 0)
++			continue;	// (no range said: no form led by it)
++		if (n++ == turn)
++			break;		// buf is this turn's
++		shown |= form;
++	}
++	return n;
++}
++#endif
++
+ // Why the call isn't played, else who calls and where ("ID 1234 > TG 1", "ID 1234 > Private to 5678"; the ID is
+-// missing until the call's link control is read)
++// missing until the call's link control is read). A P25 caller that sent its name: air_call_named
+ static bool air_call_line(const air_call_t *c, const font_t *f, int y, bool name_first)
+ {
+-	char buf[CONFIG_P25_GPS ? 96 : 80], fit[48];
++	char buf[CONFIG_P25_GPS || CONFIG_P25_ALIAS ? 96 : 80], fit[48];
+ 	sbuf_t b;
+ 	bool dst_named = c->dst_name[0] != '\0' && !ui_name_is_id(c->dst_name, c->dst, c->unit);
+ 
+@@ -3263,6 +3384,16 @@ static bool air_call_line(const air_call_t *c, const font_t *f, int y, bool name
+ 	// Too wide: the caller's ID goes first, then the target is cut. Reserve the padlock for a call that plays.
+ 	int x = c->enc ? draw_voice_lock(f, 0, y, ui_col.priv) : 0, room = gfx_width() - x;
+ 	bool caller_omitted = false;
++#if CONFIG_P25_ALIAS
++	if (c->alias != NULL) {
++		unsigned n = air_call_named(c, f, room, ~0u, name_first, buf, sizeof buf);
++
++		(void)air_call_named(c, f, room, (c->now_ms / AIR_FORM_MS) % n, name_first, buf, sizeof buf);
++		gfx_text_fit(f, buf, room, fit, sizeof fit);
++		gfx_text(f, x, y, fit, ui_col.rx);
++		return false;	// (the caller is in a turn of its own)
++	}
++#endif
+ #if CONFIG_P25_GPS
+ 	// A caller that said where it is (docs/spec/p25.md 4.1): how far away and which way after the call ("ID 1234 > TG 1
+ 	// 12.3 km NE"), and in place of where the call goes when that is too wide ("ID 1234 12.3 km NE"); the place itself
+@@ -3281,14 +3412,7 @@ static bool air_call_line(const air_call_t *c, const font_t *f, int y, bool name
+ 			sb_str(&b, " " GLYPH_ARROW " ");
+ 			sb_air_dst(&b, c, name_first);
+ 		}
+-		sb_chr(&b, ' ');
+-		if (c->gps->pos_range) {
+-			sb_range(&b, c->gps->pos_dist_m, c->gps->pos_bearing);
+-		} else {
+-			sb_degrees(&b, c->gps->pos_lat);
+-			sb_chr(&b, ' ');
+-			sb_degrees(&b, c->gps->pos_lon);
+-		}
++		sb_air_pos(&b, c->gps, true);
+ 		if (gfx_text_width(f, buf) <= room) {
+ 			gfx_text(f, x, y, buf, ui_col.rx);
+ 			return false;
+@@ -3463,6 +3587,11 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
+ #if CONFIG_AIR
+ 		air_call_t ac;
+ 		bool air_rx = air_call(v, &ac);
++#if CONFIG_P25_ALIAS
++		if (!s->alias_show)
++			ac.alias = NULL;
++		ac.now_ms = s->now_ms;
++#endif
+ 		if (air_rx) {
+ 			// On a two-row display, keep the caller if the destination pushed it out of the call line.
+ 			bool omitted = air_call_line(&ac, sm, two ? y2 : y, s->label_first);
+diff --git a/docs/build-config.md b/docs/build-config.md
+index f9144b84..984332e8 100644
+--- a/docs/build-config.md
++++ b/docs/build-config.md
+@@ -187,6 +187,7 @@ below are for an STM32F4 radio.
+ | `CONFIG_CHANNEL_EDIT` | = `CHANNEL_LIST` | editing a channel on the radio, New channel from current settings, keypad text entry (`docs/spec/ui.md` 2.1). Needs `CONFIG_CHANNEL_LIST`; without it the channel's settings are read only |
+ | `CONFIG_VOLUME_BAR` | y | the volume bar over the screen for 3 s when a knob the MCU reads turns (`docs/spec/radio-features.md` 4.2). About 0.3 KB flash. Off, turning the knob shows nothing |
+ | `CONFIG_P25_GPS` | n | The caller's position in a P25 voice call (`docs/spec/p25.md` 4.1): read from a manufacturer-specific link control word (MFID `0x90`) some radios send in every second LDU1, and shown on Home with distance and bearing. Receive only. Needs `CONFIG_P25` and `CONFIG_DMR_GPS` |
++| `CONFIG_P25_ALIAS` | n | The caller's name in a P25 voice call (`docs/spec/p25.md` 4.2): read from the manufacturer-specific message some radios repeat in the low speed data, checked by its two Reed-Solomon octets, and shown on Home before the caller's ID. Receive only. Needs `CONFIG_P25` |
+ | `CONFIG_ZONE_EDIT` | = `CHANNEL_EDIT` | the zone editor in a zone's list: add, move, copy here and remove channels; rename, copy and delete zones (`docs/spec/ui.md` 2.2). Needs `CONFIG_CHANNEL_EDIT`; without it a zone's list only goes to its channels |
+ | `CONFIG_CONTACT_EDIT` | = `CHANNEL_EDIT` and `DMR` | the contact editor: a new contact from Find's Create contact or Save as contact in actions (`docs/spec/ui.md` 2.4). Needs `CONFIG_CHANNEL_EDIT` and `CONFIG_DMR`; without it contacts come only from a CPS |
+ | `CONFIG_KEY_ASSIGN` | y | key assignment: Settings > Keys and the codeplug's quick-key slots say what the board's programmable keys do (`docs/spec/ui.md` 3.1) |
+diff --git a/docs/spec/p25.md b/docs/spec/p25.md
+index c2c43af7..2aa556fc 100644
+--- a/docs/spec/p25.md
++++ b/docs/spec/p25.md
+@@ -160,6 +160,82 @@ written either, and none was seen on the air from these radios.
+ Off by default (`CONFIG_P25_GPS`, which needs `CONFIG_P25` and `CONFIG_DMR_GPS`): with it off nothing of it is built. `p25_lc_position_build` makes the word for
+ tests and bench tools; the firmware does not call it.
+ 
++### 4.2 The caller's name in the low speed data (`CONFIG_P25_ALIAS`)
++
++Every LDU has two low speed data octets, each in a code word of its own (section 2). In the order sent (LDU1, LDU2,
++LDU1, ...) they are a byte stream. Most radios send `00 00` in every LDU. Some repeat a manufacturer-specific
++message in it that carries the name set in the radio. The format is not from a published standard. It was learned
++from over-the-air observation of such calls and compared with the name programmed into the sending radio.
++
++| Octet | Content |
++|---|---|
++| 0 | `0x02`. Read as the kind of message |
++| 1 | `0x08`. Read as the number of characters: no other value was seen |
++| 2 to 9 | the name: eight characters of 8-bit ASCII, padded on the right with spaces (`0x20`) |
++| 10, 11 | two check octets, k1 and k2: Reed-Solomon parity over GF(256) with field polynomial 0x11D (x^8 + x^4 + x^3 + x^2 + 1) and generator x^2 + 6x + 8 = (x + 2)(x + 4), over the nine octets 1 to 9 (`08` and the name). Octet 0 is not covered and no constant is added |
++
++On the air:
++
++| | |
++|---|---|
++| Where | the low speed data of both kinds of LDU, in the clear also in an encrypted call |
++| Cadence | the 12 octets again and again with no gap: one copy every six LDUs, every 1.08 s, for the whole transmission |
++| Start | with the first LDU1 after the header. A receiver that enters late, or hears a repeater whose output starts after the header, enters anywhere in the message, at either octet of an LDU |
++| Whose | the message names no unit. The name is that of the source of the call it comes in |
++| A radio with no name set | sends the message with eight spaces |
++| Through a repeater | passed on unchanged |
++| The same radios, on other channels | were seen to send a seven-octet message instead, `82 88 F1 70 AA AA AA`, again and again. It holds no name. Meaning not known |
++| A radio that does none of this | sends `00 00` in every LDU |
++
++What is confirmed and what is not:
++
++| | |
++|---|---|
++| Confirmed | the two octets that mark the message, the place and the coding of the eight characters (a six-character name read back letter for letter), the padding, the period, the blank name. The check octets: the formula above was found from three names and their check octets and then held for four more, seven in all from two radios |
++| On a radio | a DM-32UV with this receive showed the name sent by a portable of that maker, on the air |
++| Not known | why octet 0 is outside the check. Whether a receiver corrects errors with the parity or only detects them. What decides whether a radio sends the name message or the seven-octet one. Whether a name can be longer than eight characters, and what octet 1 would then be. Characters outside ASCII. Whether other models or firmware versions use the same message. Whether an encrypted call carries the low speed data encrypted |
++
++The check octets byte by byte, with `gmul` the multiplication in GF(256) reduced by 0x11D
++(`p25_lsd_name_check`):
++
++```
++r0 = r1 = 0
++for d in (08, c1 .. c8):  f = d ^ r0;  r0 = r1 ^ gmul(f, 6);  r1 = gmul(f, 8)
++k1 = r0;  k2 = r1
++```
++
++Worked examples: `N0CALL` and two spaces give `63 B7`; eight spaces give `81 FA`.
++
++Receive (`core/p25/p25_lsd.c`, the call layer, `radio_p25_view_t.alias`):
++
++| Step | What happens |
++|---|---|
++| The call layer, at every LDU | reads the two octets (`p25_ldu_lsd_get`) and hands them to the collector, before it looks at whether the voice is encrypted. A build without `CONFIG_P25_ALIAS` does not read them at all, and the call is whole |
++| The collector (`p25_lsd_name_put`) | looks for `02 08` octet by octet, so a message may start at either octet of an LDU, then takes eight characters and two check octets. 11 bytes of state: the copy in hand |
++| A character outside `0x20` to `0x7E` | not this message: the search starts again at that octet. (`0x02` is not printable, so a start inside a broken copy is found at once) |
++| A whole copy | its check octets are computed again from the nine octets they cover. Both the same as received: the name is accepted (a zero syndrome). Either different: the copy is dropped and the next one is looked at. An octet read wrong (its code word corrects two bit errors and can miscorrect a third) changes both check octets, since the code's distance is 3; a copy that is wrong in two or more octets passes about once in 65,536. The parity is used to detect errors only, not to correct them |
++| Eight spaces | no name. A name accepted before stays |
++| Trailing spaces | cut. Spaces inside the name stay |
++| Octets that failed their code | not used (`p25_ldu_lsd_get` below 0). The collector is told of the gap (`p25_lsd_name_gap`): the copy in hand is dropped and the search starts again |
++| An LDU that never came | seen as two LDUs of one kind in a row: a gap, as above. More than one lost in a row with the kinds still in turn is not seen; the octets around the hole then make no valid copy (a copy missing two octets fails its check; one missing more has the next copy's `02` among its characters), so the result is a later name, not a wrong one |
++| The name accepted, or changed | one update of the call's fields (`p25_call_t.alias`), none for the copies that repeat it. The selective squelch does not look at it |
++| The name before the caller is known (a late entry) | the call's fields hold it; the radio core puts it in the view only once the call's own link control named the source |
++| The call ends | the name stays with the last call heard, as its source does; the next call starts without a name and needs a copy of its own |
++| A transmission shorter than one copy (1.08 s from the header, up to 2.1 s for a late entry) | no name |
++| The zero stream, the seven-octet message | no `02 08` followed by eight printable characters ever comes: no name |
++| A trunked voice channel (`CONFIG_P25_TRUNK`) | the same path. The follower sees one more update of unchanged call fields |
++
++Home: 7.3. The name is shown under the setting that shows a DMR talker alias (Settings > Talk & listen > Show
++talker alias). The caller's unit ID is also looked up in the contact list (`radio_view_t.air_src_name`): with both,
++the line shows the sent name first and the contact's name in the ID's place ("N0CALL Joe > TG 7"), as DMR shows a
++talker alias beside the contact. A line too narrow for the name, the ID, where the call goes and the range takes
++turns of 3 s: each of the four leads one form, with as much of the others after it as fits, and one an earlier form
++showed leads none ("N0CALL 12.3 km NE", "ID 3101234", "Private to 3105555"). With the setting off, or no name sent, the contact alone names the caller.
++
++Receive only: the radio sends `00 00` in every LDU, as before.
++
++Off by default (`CONFIG_P25_ALIAS`), so that a build without it stays within flash.
++
+ ## 5. Voice
+ 
+ A voice frame is 88 bits (11 bytes): the IMBE vocoder's words u0 to u7 after the frame's FEC. On transmit, bit 87
+@@ -325,11 +401,12 @@ force (the settings while the engine is off), `rx_nac` and `talk` (`tx_dst`, `RA
+ | Chips | the power, then "NAC 293" (`F7E`: any), where it fits |
+ | Activity, a call coming in | "ID 3101234 > TG 7" or "ID … > Private to 5678" (the ID drops first when too wide, and is missing until the link control is read); "Encrypted: not played", "Other TG: not played". On a one-line activity area it takes the meter's place |
+ | ... from a caller that said where it is (`CONFIG_P25_GPS`, 4.1) | the distance and bearing after it: "ID 3101234 > TG 7 12.3 km NE". Too wide: in place of where the call goes, "ID 3101234 12.3 km NE". Still too wide: the line above. Without a position of our own, the caller's coordinates in place of the range. A call that is not played shows why, not where |
++| ... from a caller that sent its name (`CONFIG_P25_ALIAS`, 4.2) | the name before the ID: "N0CALL ID 3101234 > TG 7". Too wide: the forms take turns (4.2). Settings > Talk & listen > Show talker alias off: the line above |
+ 
+ ### 7.4 What the debug link shows
+ 
+ The `p25` view section (`debuglink.md` 3.7): the call heard now or last (`p25.on rx played enc unit late nac src
+-dst tx`), the settings, the parameters the engine runs on (`p25.run.*`), and the counters of the engine, the call layer and the voice path (`p25v.*`).
++dst tx`, and `p25.alias` with `CONFIG_P25_ALIAS`), the settings, the parameters the engine runs on (`p25.run.*`), and the counters of the engine, the call layer and the voice path (`p25v.*`).
+ 
+ ### 7.5 Digital monitor
+ 
+diff --git a/docs/user/07-channels-zones-vfo.md b/docs/user/07-channels-zones-vfo.md
+index 934f91b7..b61dcc01 100644
+--- a/docs/user/07-channels-zones-vfo.md
++++ b/docs/user/07-channels-zones-vfo.md
+@@ -376,6 +376,30 @@ takes the place of the talkgroup ("ID 3101234 12.3 km NE").
+   expected to work the same way and have not been seen.
+ - Host tested only: not tried on a radio against such a call yet.
+ 
++#### Name in P25 calls
++
++Some P25 radios send the name set in them inside the voice call, eight characters at most. In firmware built with
++`CONFIG_P25_ALIAS`, when the station you hear does, Home shows the name before its ID ("N0CALL ID 3101234 > TG 7"), and with its position the distance too
++("N0CALL ID 1234 > TG 7 12.3 km NE").
++
++- **When the line is too narrow for all of it**, it changes every 3 seconds: first the name with what fits after it
++  ("N0CALL > TG 7 12.3 km NE"), then the ID ("ID 3101234 > TG 7"), then the talkgroup or unit called if neither had
++  room for it ("Private to 3105555"). Nothing is left out: wait for its turn.
++- **It takes about a second of the call.** The radio repeats its name about once a second, and the name is shown
++  once one whole copy has come in with its check bytes right. Until then the line shows the ID alone. A
++  transmission shorter than that shows no name.
++- **Receive only.** The radio never sends your name in a P25 call.
++- It works on conventional and trunked P25 channels, direct and through a repeater, and for encrypted calls: the
++  name travels beside the voice, not inside it. A call that is not played shows why, not who.
++- The name is the caller's for that call. A call without one shows the ID as before, and so does a radio with no
++  name set.
++- **Settings > Talk & listen > Show talker alias** turns it off, together with the DMR talker alias.
++- A caller whose ID is in your contact list shows that name too, in place of the ID ("N0CALL Joe > TG 7"). With
++  no name sent, or Show talker alias off, the contact's name alone.
++- The format is one manufacturer's own and is not published. It was worked out from calls heard on the air,
++  including the two check bytes that protect the name.
++- Checked on the air: a radio running this firmware showed the name sent by such a portable.
++
+ ### P25 trunked channels
+ 
+ Home shows the control frequency (CC) and the site's three-digit hexadecimal NAC. During a search,
+diff --git a/tests/hil/features.toml b/tests/hil/features.toml
+index 0984a01d..2a0b7a66 100644
+--- a/tests/hil/features.toml
++++ b/tests/hil/features.toml
+@@ -99,6 +99,12 @@ switch = "P25_GPS"
+ spec = "docs/spec/p25.md"
+ source = ["core/p25/p25_unit.c", "core/p25/p25_call.c", "core/radio/radio_p25.c"]
+ 
++# The caller's name in a P25 call's low speed data: needs a radio on the air that sends it; receive only
++[feature.p25_alias]
++switch = "P25_ALIAS"
++spec = "docs/spec/p25.md"
++source = ["core/p25/p25_lsd.c", "core/p25/p25_call.c", "core/radio/radio_p25.c"]
++
+ [feature.nxdn]
+ switch = "NXDN"
+ spec = "docs/spec/nxdn.md"
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index 6117e33d..77fdc70b 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -102,10 +102,10 @@ fecTest: fecTest.c $(FEC) $(wildcard $(CORE)/fec/*.h)
+ 	$(CC) $(CFLAGS) -Wshadow -o $@ fecTest.c $(FEC)
+ 
+ # P25 data units, their FEC and a call through the framer (core/p25)
+-P25     := $(CORE)/p25/p25_unit.c $(CORE)/p25/p25_rx.c $(CORE)/p25/p25_call.c $(CORE)/p25/p25_aes.c $(CORE)/crypto/aes256.c
++P25     := $(CORE)/p25/p25_unit.c $(CORE)/p25/p25_lsd.c $(CORE)/p25/p25_rx.c $(CORE)/p25/p25_call.c $(CORE)/p25/p25_aes.c $(CORE)/crypto/aes256.c
+ TESTS   += p25Test
+ p25Test: p25Test.c $(P25) $(CORE)/p25/p25.h $(CORE)/air/air_framer.c $(CORE)/air/air_framer.h $(FEC)
+-	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_P25=1 -DCONFIG_P25_GPS=1 -o $@ p25Test.c $(P25) $(CORE)/air/air_framer.c $(FEC)
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_P25=1 -DCONFIG_P25_GPS=1 -DCONFIG_P25_ALIAS=1 -o $@ p25Test.c $(P25) $(CORE)/air/air_framer.c $(FEC)
+ # The same with the call layer not reading the caller's position (CONFIG_P25_GPS off, the default): the calls stay whole
+ TESTS   += p25TestNoGps
+ p25TestNoGps: p25Test.c $(P25) $(CORE)/p25/p25.h $(CORE)/air/air_framer.c $(CORE)/air/air_framer.h $(FEC)
+@@ -435,7 +435,7 @@ RCP25   := $(RCORE) $(CORE)/radio/radio_p25.c $(CORE)/p25/p25_engine.c $(CORE)/a
+ radioCoreTestP25: $(RCP25) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(CORE)/dmr/dmrDataService.h \
+                   $(CORE)/ui/ui_svc.h $(wildcard $(CORE)/p25/*.h) $(wildcard $(CORE)/air/*.h)
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 \
+-		-DCONFIG_P25=1 -DCONFIG_P25_GPS=1 -DCONFIG_AIR_RAW=1 -DHAL_VOCODER_LEND_BYTES=0x4000 -o $@ $(RCP25) -lm
++		-DCONFIG_P25=1 -DCONFIG_P25_GPS=1 -DCONFIG_P25_ALIAS=1 -DCONFIG_AIR_RAW=1 -DHAL_VOCODER_LEND_BYTES=0x4000 -o $@ $(RCP25) -lm
+ # The same without the caller's position in the link control (CONFIG_P25_GPS off, the default): calls from a radio
+ # that sends the position word must stay whole in a build that does not read it (test_p25_position)
+ radioCoreTestP25NoGps: $(RCP25) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(CORE)/dmr/dmrDataService.h \
+@@ -942,7 +942,7 @@ uiFlowTest: uiFlowTest.c $(UIDEPS)
+ 
+ TESTS += uiFlowTestDstar
+ uiFlowTestDstar: uiFlowTest.c $(UIDEPS) $(CORE)/dstar/dstar_codeplug.c $(CORE)/dstar/dstar_codeplug.h $(CORE)/aprs/aprs_fmt.c
+-	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_P25_GPS=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_DSTAR=1 -o $@ uiFlowTest.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c -lz -lm
++	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_P25_GPS=1 -DCONFIG_P25_ALIAS=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_DSTAR=1 -o $@ uiFlowTest.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c -lz -lm
+ 
+ uiSimDstar: uiSim.c $(UIDEPS) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c $(CJK)
+ 	$(CC) $(UIFLAGS) $(UI_LANG_FLAG) -DCONFIG_P25=1 -DCONFIG_NXDN=1 -DCONFIG_DSTAR=1 -o $@ uiSim.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c $(CJK) -lz -lm
+diff --git a/tests/host/p25Test.c b/tests/host/p25Test.c
+index 86edb33a..7b26e08e 100644
+--- a/tests/host/p25Test.c
++++ b/tests/host/p25Test.c
+@@ -820,6 +820,534 @@ static void testCallPosition(void)
+ #endif
+ }
+ 
++#if CONFIG_P25_ALIAS
++// ── The caller's name in the low speed data (p25_lsd.h, p25.md 4.2) ──
++// A stream of low speed data octets, two to an LDU, into a collector. What a receiver sees of it:
++static struct {
++	p25_lsd_name_t s;
++	char name[P25_LSD_NAME_MAX + 1];
++	unsigned ldus, told, told_at;	// LDUs in; times a name was told; the LDU of the last time
++} ln;
++
++static void ln_reset(void)
++{
++	memset(&ln, 0, sizeof ln);
++	memset(&ln.s, 0xA5, sizeof ln.s);	// (whatever the memory held: the reset must do)
++	p25_lsd_name_reset(&ln.s);
++}
++
++static void ln_ldu(uint8_t a, uint8_t b)
++{
++	const uint8_t lsd[2] = { a, b };
++
++	ln.ldus++;
++	if (p25_lsd_name_put(&ln.s, lsd, ln.name)) {
++		ln.told++;
++		ln.told_at = ln.ldus;
++	}
++}
++
++// n octets (even) of a stream that repeats msg (len octets) without a gap, from its octet at
++static void ln_stream(const uint8_t *msg, unsigned len, unsigned at, unsigned n)
++{
++	for (unsigned i = 0; i < n; i += 2)
++		ln_ldu(msg[(at + i) % len], msg[(at + i + 1) % len]);
++}
++
++static void testLsdName(void)
++{
++	uint8_t a[P25_LSD_NAME_BYTES], b[P25_LSD_NAME_BYTES], m[P25_LSD_NAME_BYTES], k[2];
++	static const uint8_t blank[P25_LSD_NAME_BYTES] = { 0x02, 0x08, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x81, 0xFA };
++	static const uint8_t zeros[2] = { 0, 0 }, seven[7] = { 0x82, 0x88, 0xF1, 0x70, 0xAA, 0xAA, 0xAA };
++
++	CHECK(sizeof(p25_lsd_name_t) <= 12, "the collector is %u bytes", (unsigned)sizeof(p25_lsd_name_t));
++	// The check octets: the two worked examples (docs/spec/p25.md 4.2), and the messages built with them
++	p25_lsd_name_check((const uint8_t *)"N0CALL  ", k);
++	CHECK(k[0] == 0x63 && k[1] == 0xB7, "N0CALL: %02X %02X", k[0], k[1]);
++	p25_lsd_name_check((const uint8_t *)"        ", k);
++	CHECK(k[0] == 0x81 && k[1] == 0xFA, "eight spaces: %02X %02X", k[0], k[1]);
++	p25_lsd_name_message("N0CALL", a);
++	static const uint8_t a_is[P25_LSD_NAME_BYTES] = { 0x02, 0x08, 'N', '0', 'C', 'A', 'L', 'L', ' ', ' ', 0x63, 0xB7 };
++	CHECK(!memcmp(a, a_is, sizeof a), "the message built");
++	p25_lsd_name_message("", m);
++	CHECK(!memcmp(m, blank, sizeof m), "the blank name built");
++	p25_lsd_name_message("UNIT 7", b);
++	CHECK(b[10] == 0x34 && b[11] == 0x40, "UNIT 7: %02X %02X", b[10], b[11]);
++	p25_lsd_name_message("LONGERTHAN8", m);
++	p25_lsd_name_check((const uint8_t *)"LONGERTH", k);
++	CHECK(!memcmp(m + 2, "LONGERTH", 8) && m[10] == k[0] && m[11] == k[1], "a long name is cut at eight");
++	p25_lsd_name_message("q\x01\x7F\xE9~ z", m);
++	CHECK(!memcmp(m + 2, "q???~ z ", 8), "outside 0x20-0x7E is '?': \"%.8s\"", (const char *)m + 2);
++	// Any single octet changed changes a check octet (the code's distance is 3)
++	{
++		unsigned same = 0;
++
++		for (unsigned i = 0; i < P25_LSD_NAME_MAX; i++)
++			for (unsigned v = 0x20; v <= 0x7E; v++) {
++				uint8_t c[P25_LSD_NAME_MAX];
++
++				memcpy(c, a + 2, sizeof c);
++				if (c[i] == v)
++					continue;
++				c[i] = (uint8_t)v;
++				p25_lsd_name_check(c, k);
++				if (k[0] == a[10] || k[1] == a[11])
++					same++;
++			}
++		CHECK(same == 0, "one character changed, a check octet the same: %u", same);
++	}
++
++	// The stream entered at every octet of the message (a late entry; an odd one puts the message's first octet
++	// second in an LDU): the name is told once, with the LDU that completes the first whole copy, and never
++	// before. From octet at, the first whole copy starts (12 - at) % 12 octets in
++	for (unsigned at = 0; at < P25_LSD_NAME_BYTES; at++) {
++		unsigned need = ((P25_LSD_NAME_BYTES - at) % P25_LSD_NAME_BYTES + P25_LSD_NAME_BYTES + 1) / 2;
++
++		ln_reset();
++		ln_stream(a, sizeof a, at, 2 * (need - 1));
++		CHECK(ln.told == 0 && ln.name[0] == '\0', "entry at %u: nothing before LDU %u", at, need);
++		ln_stream(a, sizeof a, at + 2 * (need - 1), 2);
++		CHECK(ln.told == 1 && !strcmp(ln.name, "N0CALL"), "entry at %u: told %u, \"%s\"", at, ln.told, ln.name);
++		// ... and not again, however long the call goes on
++		ln_stream(a, sizeof a, at + 2 * need, 600);
++		CHECK(ln.told == 1 && ln.told_at == need && !strcmp(ln.name, "N0CALL"), "entry at %u: told once, at %u", at, ln.told_at);
++	}
++	// Whatever came before (noise read as octets, another stream), at either alignment
++	for (unsigned lead = 0; lead < 40; lead++) {
++		uint8_t st[40 + 2 * P25_LSD_NAME_BYTES + 1];
++
++		fill(st, lead);
++		for (unsigned i = 0; i < 2 * P25_LSD_NAME_BYTES + 1; i++)
++			st[lead + i] = a[i % P25_LSD_NAME_BYTES];
++		ln_reset();
++		for (unsigned i = 0; i + 1 < lead + 2 * P25_LSD_NAME_BYTES + 1; i += 2)
++			ln_ldu(st[i], st[i + 1]);
++		CHECK(ln.told == 1 && !strcmp(ln.name, "N0CALL"), "after %u other octets: told %u, \"%s\"", lead, ln.told, ln.name);
++	}
++	// A start that breaks off right before the message (02 08 and two characters, then the message's own 02)
++	static const uint8_t broken[4] = { 0x02, 0x08, 'Q', 'R' };
++	for (unsigned odd = 0; odd < 2; odd++) {
++		uint8_t st[1 + sizeof broken + P25_LSD_NAME_BYTES + 1] = { 0 };
++
++		memcpy(st + odd, broken, sizeof broken);
++		memcpy(st + odd + sizeof broken, a, sizeof a);
++		ln_reset();
++		for (unsigned i = 0; i + 1 < sizeof st; i += 2)
++			ln_ldu(st[i], st[i + 1]);
++		CHECK(ln.told == 1 && !strcmp(ln.name, "N0CALL"), "a broken start before it (%u): told %u", odd, ln.told);
++	}
++
++	// One whole copy is enough, whatever follows it
++	ln_reset();
++	ln_stream(a, sizeof a, 0, sizeof a);
++	CHECK(ln.told == 1 && !strcmp(ln.name, "N0CALL"), "one copy: told %u", ln.told);
++	for (unsigned i = 0; i < 50; i++)
++		ln_ldu(0, 0);
++	CHECK(ln.told == 1 && !strcmp(ln.name, "N0CALL"), "... and zeros after it: the name stays");
++
++	// A copy with any one octet wrong (a character, or a check octet): no name from it. The next copy is right
++	for (unsigned i = 2; i < P25_LSD_NAME_BYTES; i++) {
++		for (unsigned v = 0; v < 3; v++) {
++			memcpy(m, a, sizeof m);
++			m[i] = i < 10 ? (uint8_t)"Z0 "[v] : (uint8_t)(m[i] ^ (0x01u << (3 * v)));
++			if (m[i] == a[i])
++				continue;
++			ln_reset();
++			ln_stream(m, sizeof m, 0, sizeof m);
++			CHECK(ln.told == 0 && ln.name[0] == '\0', "octet %u wrong (%02X): told %u", i, m[i], ln.told);
++			ln_stream(a, sizeof a, 0, sizeof a);
++			CHECK(ln.told == 1 && !strcmp(ln.name, "N0CALL"), "... then a right copy: \"%s\"", ln.name);
++		}
++	}
++	// Two check octets swapped, the check octets of another name: no name
++	memcpy(m, a, sizeof m);
++	m[10] = a[11];
++	m[11] = a[10];
++	ln_reset();
++	ln_stream(m, sizeof m, 0, 10 * sizeof m);
++	m[10] = b[10];
++	m[11] = b[11];
++	ln_stream(m, sizeof m, 0, 10 * sizeof m);
++	CHECK(ln.told == 0 && ln.name[0] == '\0', "wrong check octets, again and again: told %u", ln.told);
++
++	// A character that is not printable ASCII, in any place, with check octets that are right for it: no name
++	static const uint8_t unprintable[] = { 0x00, 0x02, 0x08, 0x1F, 0x7F, 0x80, 0xC1, 0xFF };
++	for (unsigned i = 2; i < 10; i++) {
++		for (unsigned j = 0; j < sizeof unprintable; j++) {
++			memcpy(m, a, sizeof m);
++			m[i] = unprintable[j];
++			p25_lsd_name_check(m + 2, m + 10);
++			ln_reset();
++			ln_stream(m, sizeof m, 0, 10 * sizeof m);
++			CHECK(ln.told == 0 && ln.name[0] == '\0', "character %u is %02X: told %u", i - 2, unprintable[j], ln.told);
++		}
++	}
++	// The ends of the printable range are taken
++	p25_lsd_name_message("~!AZaz09", m);
++	ln_reset();
++	ln_stream(m, sizeof m, 0, sizeof m);
++	CHECK(ln.told == 1 && !strcmp(ln.name, "~!AZaz09"), "eight printable characters: \"%s\"", ln.name);
++	// Only the spaces at the end are cut
++	p25_lsd_name_message(" A B", m);
++	ln_reset();
++	ln_stream(m, sizeof m, 0, sizeof m);
++	CHECK(ln.told == 1 && !strcmp(ln.name, " A B"), "spaces inside stay: \"%s\"", ln.name);
++	// Other first octets are other messages
++	memcpy(m, a, sizeof m);
++	m[0] = 0x82;
++	ln_reset();
++	ln_stream(m, sizeof m, 0, 10 * sizeof m);
++	m[0] = 0x02;
++	m[1] = 0x06;
++	ln_stream(m, sizeof m, 0, 10 * sizeof m);
++	CHECK(ln.told == 0, "other marks: told %u", ln.told);
++
++	// A radio with no name set sends eight spaces: no name. After a real one it does not take that away
++	ln_reset();
++	ln_stream(blank, sizeof blank, 0, 20 * sizeof blank);
++	CHECK(ln.told == 0 && ln.name[0] == '\0', "a blank name: told %u", ln.told);
++	ln_stream(a, sizeof a, 0, sizeof a);
++	ln_stream(blank, sizeof blank, 0, 4 * sizeof blank);
++	CHECK(ln.told == 1 && !strcmp(ln.name, "N0CALL"), "a blank one after a name: told %u, \"%s\"", ln.told, ln.name);
++
++	// The streams of radios that send no name: zeros, and the seven-octet message, which walks through every
++	// alignment
++	ln_reset();
++	ln_stream(zeros, 2, 0, 2000);
++	ln_stream(seven, 7, 0, 7 * 2 * 200);
++	ln_stream(seven, 7, 1, 7 * 2 * 200);
++	CHECK(ln.told == 0 && ln.name[0] == '\0', "zeros and the short message: told %u", ln.told);
++	// ... and noise read as octets (a name would take 12 octets falling right, two of them the check)
++	for (unsigned i = 0; i < 200000; i++)
++		ln_ldu((uint8_t)rng(), (uint8_t)rng());
++	CHECK(ln.told == 0 && ln.name[0] == '\0', "random octets: told %u", ln.told);
++	// ... and messages of random printable characters with random check octets: about one in 65536 passes
++	{
++		unsigned told = 0, right = 0;
++
++		for (unsigned i = 0; i < 20000; i++) {
++			m[0] = 0x02;
++			m[1] = 0x08;
++			for (unsigned j = 2; j < 10; j++)
++				m[j] = (uint8_t)(0x21 + rng() % 94);
++			m[10] = (uint8_t)rng();
++			m[11] = (uint8_t)rng();
++			p25_lsd_name_check(m + 2, k);
++			right += k[0] == m[10] && k[1] == m[11];
++			ln_reset();
++			ln_stream(m, sizeof m, 0, sizeof m);
++			told += ln.told;
++		}
++		CHECK(told == right, "random messages: told %u, %u with right check octets", told, right);
++	}
++
++	// An LDU lost, at every place in the stream, and the receiver knows (p25_lsd_name_gap): the copy it broke is
++	// dropped, and the name comes with the first whole copy after the gap
++	for (unsigned at = 0; at < P25_LSD_NAME_BYTES; at++) {
++		for (unsigned lost = 0; lost < 12; lost++) {
++			unsigned after = at + 2 * (lost + 1);	// the stream's octet after the lost LDU
++			unsigned need = ((P25_LSD_NAME_BYTES - after % P25_LSD_NAME_BYTES) % P25_LSD_NAME_BYTES + P25_LSD_NAME_BYTES + 1) / 2;
++			unsigned before;
++
++			ln_reset();
++			ln_stream(a, sizeof a, at, 2 * lost);
++			before = ln.told;	// (where a whole copy came before the loss)
++			p25_lsd_name_gap(&ln.s);
++			ln.ldus = 0;
++			ln_stream(a, sizeof a, after, 2 * (need - 1));
++			CHECK(ln.told == before, "entry %u, LDU %u lost: nothing until a whole copy after it", at, lost);
++			ln_stream(a, sizeof a, after + 2 * (need - 1), 2);
++			CHECK(!strcmp(ln.name, "N0CALL") && ln.told == 1, "entry %u, LDU %u lost: told %u, \"%s\"", at, lost, ln.told, ln.name);
++		}
++	}
++	// ... and the receiver does not know (one LDU, or more, gone without a trace): octets that are not neighbors
++	// are then read as if they were. Never a wrong name: the name is none or the right one at every step
++	for (unsigned at = 0; at < P25_LSD_NAME_BYTES; at++) {
++		for (unsigned lost = 0; lost < 14; lost++) {
++			for (unsigned gone = 1; gone <= 7; gone++) {
++				unsigned wrong = 0;
++
++				ln_reset();
++				ln_stream(a, sizeof a, at, 2 * lost);
++				for (unsigned i = 0; i < 60; i += 2) {
++					ln_stream(a, sizeof a, at + 2 * (lost + gone) + i, 2);
++					if (ln.name[0] != '\0' && strcmp(ln.name, "N0CALL"))
++						wrong++;
++				}
++				CHECK(wrong == 0 && ln.told == 1 && !strcmp(ln.name, "N0CALL"), "entry %u, %u LDUs gone at %u unseen: wrong %u told %u",
++				      at, gone, lost, wrong, ln.told);
++			}
++		}
++	}
++	// A gap keeps a name already taken, and the same name after it is not told again
++	ln_reset();
++	ln_stream(a, sizeof a, 0, sizeof a);
++	p25_lsd_name_gap(&ln.s);
++	CHECK(ln.told == 1 && !strcmp(ln.name, "N0CALL"), "a gap keeps the name");
++	ln_stream(a, sizeof a, 0, 3 * sizeof a);
++	CHECK(ln.told == 1, "the same name after a gap: told %u", ln.told);
++
++	// The name changes: within a stream (never seen on the air, but nothing forbids it) the new one replaces the
++	// old with its first whole copy
++	ln_reset();
++	ln_stream(a, sizeof a, 0, 3 * sizeof a);
++	ln_stream(b, sizeof b, 0, sizeof b - 2);
++	CHECK(ln.told == 1 && !strcmp(ln.name, "N0CALL"), "the other name, not whole: still \"%s\"", ln.name);
++	ln_stream(b, sizeof b, sizeof b - 2, 2);
++	CHECK(ln.told == 2 && !strcmp(ln.name, "UNIT 7"), "the other name whole: \"%s\"", ln.name);
++	// ... and between calls: the call layer resets the collector and clears the name. Half a copy left over from
++	// the call before is not the first half of a copy in the next
++	ln_reset();
++	ln_stream(a, sizeof a, 0, sizeof a + 6);
++	CHECK(ln.told == 1, "the first call's name");
++	p25_lsd_name_reset(&ln.s);
++	ln.name[0] = '\0';
++	ln.told = 0;
++	ln_stream(b, sizeof b, 6, 6);
++	CHECK(ln.told == 0 && ln.name[0] == '\0', "the next call starts with no name");
++	ln_stream(b, sizeof b, 0, sizeof b);
++	CHECK(ln.told == 1 && !strcmp(ln.name, "UNIT 7"), "the next call's name, from a copy of its own: \"%s\"", ln.name);
++	// The same radio again in the next call: told again, since the call layer's name was cleared
++	p25_lsd_name_reset(&ln.s);
++	ln.name[0] = '\0';
++	ln_stream(b, sizeof b, 0, sizeof b);
++	CHECK(ln.told == 2 && !strcmp(ln.name, "UNIT 7"), "the same name in the call after: told %u", ln.told);
++}
++#endif
++
++// ── The name through the call layer: LDUs made one by one and handed to it as the framer would ──
++#define NAME_MSG	12	// octets of the name message (P25_LSD_NAME_BYTES, which a build without the switch has not)
++static uint16_t lsd_bit[32];	// where low speed data bits are in an LDU (found, not assumed), the first word's first
++static uint16_t lsd_spoil;	// which of the first twelve of them to flip for a word its code refuses
++static void lsd_find(void)
++{
++	uint8_t u0[P25_UNIT_BYTES_MAX], u1[P25_UNIT_BYTES_MAX], back[2], n = 0;
++	static const uint8_t lo[2] = { 0, 0 }, hi[2] = { 0xFF, 0xFF };
++
++	p25_unit_begin(u0, P25_LDU_SYMS, 0x293, P25_DUID_LDU1, P25_SS_UNKNOWN);
++	memcpy(u1, u0, sizeof u1);
++	p25_ldu_lsd_put(u0, lo);
++	p25_ldu_lsd_put(u1, hi);
++	// (the code word of FF differs from that of 00 in its eight data bits and some of its eight check bits: both
++	// words of the field are found by their data bits)
++	for (uint16_t i = 0; i < P25_LDU_SYMS * 2 && n < 32; i++)
++		if (p25_bits_get(u0, i, 1) != p25_bits_get(u1, i, 1))
++			lsd_bit[n++] = i;
++	CHECK(n >= 16, "low speed data bits found: %u", n);
++	// A word four bits off can be one bit from another word (the code's distance is 5): look for a pattern that is
++	// more than two bits from every word
++	for (lsd_spoil = 1; lsd_spoil < 0x1000; lsd_spoil++) {
++		memcpy(u1, u0, sizeof u1);
++		for (uint8_t i = 0; i < 12; i++)
++			if (lsd_spoil & (1u << i))
++				p25_bits_put(u1, lsd_bit[i], 1, p25_bits_get(u1, lsd_bit[i], 1) ^ 1);
++		if (p25_ldu_lsd_get(u1, back) < 0)
++			break;
++	}
++	CHECK(lsd_spoil < 0x1000, "a pattern the low speed data code refuses");
++}
++
++#define NAME_CALL_ENC	0x01u	// the header and the encryption sync say AES-256, key 7
++#define NAME_CALL_LATE	0x02u	// no header: the call is entered at its first LDU
++static struct {
++	p25_call_rx_t c;
++	uint8_t k;		// LDUs of the call so far: even an LDU1 next, odd an LDU2
++	unsigned what;
++	uint16_t tg;
++	uint32_t src;
++} nc;
++
++static void nc_unit(uint8_t duid, const uint8_t *unit, uint16_t nsyms)
++{
++	p25_rx_unit_t u = { .duid = duid, .nac = 0x293, .nsyms = nsyms, .air = unit, .rssi_dbm = -80 };
++
++	nc.c.rx.unit(&u, nc.c.rx.ctx);
++}
++
++static void nc_begin(uint32_t src, uint16_t tg, unsigned what)
++{
++	uint8_t unit[P25_UNIT_BYTES_MAX];
++	uint8_t hdr[P25_HDR_BYTES] = { 0 };
++
++	nc.k = 0;
++	nc.what = what;
++	nc.src = src;
++	nc.tg = tg;
++	if (what & NAME_CALL_LATE)
++		return;
++	hdr[10] = (what & NAME_CALL_ENC) ? 0x84 : P25_ALGID_CLEAR;
++	hdr[12] = (what & NAME_CALL_ENC) ? 7 : 0;
++	hdr[13] = (uint8_t)(tg >> 8);
++	hdr[14] = (uint8_t)tg;
++	if (what & NAME_CALL_ENC)
++		hdr[0] = 1;	// (a message indicator that is not all zeros)
++	p25_unit_begin(unit, P25_HDU_SYMS, 0x293, P25_DUID_HDU, P25_SS_UNKNOWN);
++	p25_hdu_put(unit, hdr);
++	nc_unit(P25_DUID_HDU, unit, P25_HDU_SYMS);
++}
++
++// The call's next LDU with these low speed data octets. spoil: its low speed data arrive past what their code
++// corrects. skip: the LDU is not received at all (the call's order moves on)
++static void nc_ldu(uint8_t l0, uint8_t l1, bool spoil, bool skip)
++{
++	uint8_t unit[P25_UNIT_BYTES_MAX], lsd[2] = { l0, l1 }, back[2];
++	bool ldu2 = (nc.k++ & 1u) != 0;
++
++	if (skip)
++		return;
++	p25_unit_begin(unit, P25_LDU_SYMS, 0x293, ldu2 ? P25_DUID_LDU2 : P25_DUID_LDU1, P25_SS_UNKNOWN);
++	for (uint8_t n = 0; n < P25_VOICE_FRAMES; n++)
++		p25_ldu_voice_put(unit, n, silence);
++	if (ldu2) {
++		uint8_t es[P25_ES_BYTES] = { 0 };
++
++		es[9] = (nc.what & NAME_CALL_ENC) ? 0x84 : P25_ALGID_CLEAR;
++		es[11] = (nc.what & NAME_CALL_ENC) ? 7 : 0;
++		es[0] = (nc.what & NAME_CALL_ENC) ? 1 : 0;
++		p25_ldu_es_put(unit, es);
++	} else {
++		p25_lc_t lc = { .lcf = P25_LCF_GROUP, .tgid = nc.tg, .src = nc.src };
++		uint8_t raw[P25_LC_BYTES];
++
++		p25_lc_build(&lc, raw);
++		if (nc.what & NAME_CALL_ENC)
++			raw[2] |= P25_SERVICE_ENCRYPTED;
++		p25_ldu_lc_put(unit, raw);
++	}
++	p25_ldu_lsd_put(unit, lsd);
++	if (spoil) {
++		// Bits of the first word wrong, more than its code corrects (the code is linear: the pattern found on
++		// the word of zeros does for every word)
++		for (uint8_t i = 0; i < 12; i++)
++			if (lsd_spoil & (1u << i))
++				p25_bits_put(unit, lsd_bit[i], 1, p25_bits_get(unit, lsd_bit[i], 1) ^ 1);
++		CHECK(p25_ldu_lsd_get(unit, back) < 0, "spoiled low speed data are refused");
++	} else {
++		CHECK(p25_ldu_lsd_get(unit, back) == 0 && back[0] == l0 && back[1] == l1, "low speed data in the LDU");
++	}
++	nc_unit(ldu2 ? P25_DUID_LDU2 : P25_DUID_LDU1, unit, P25_LDU_SYMS);
++}
++
++// n LDUs of a stream that repeats msg, from its octet at
++static void nc_stream(const uint8_t *msg, unsigned len, unsigned at, unsigned n)
++{
++	for (unsigned i = 0; i < n; i++)
++		nc_ldu(msg[(at + 2 * i) % len], msg[(at + 2 * i + 1) % len], false, false);
++}
++
++static void nc_end(void)
++{
++	uint8_t unit[P25_UNIT_BYTES_MAX];
++
++	p25_unit_begin(unit, P25_TDU_SYMS, 0x293, P25_DUID_TDU, P25_SS_UNKNOWN);
++	nc_unit(P25_DUID_TDU, unit, P25_TDU_SYMS);
++}
++
++#if CONFIG_P25_ALIAS
++#define ALIAS_IS(s)	(!strcmp(cs.call.alias, s))
++#define ALIAS_UPDATES	1u	// the updates a name makes
++#else
++#define ALIAS_IS(s)	true
++#define ALIAS_UPDATES	0u
++#endif
++
++// A radio that sends its name repeats a 12-octet message in the low speed data (p25.md 4.2). The call is what it was
++// without: its fields and every voice frame. With CONFIG_P25_ALIAS the name is a field of the call, told once, one
++// whole copy in; without, nothing of the stream is looked at
++static void testCallAlias(void)
++{
++	static const uint8_t a[NAME_MSG] = { 0x02, 0x08, 'N', '0', 'C', 'A', 'L', 'L', ' ', ' ', 0x63, 0xB7 };
++	static const uint8_t b[NAME_MSG] = { 0x02, 0x08, 'U', 'N', 'I', 'T', ' ', '7', ' ', ' ', 0x34, 0x40 };
++	static const uint8_t zeros[2] = { 0, 0 }, seven[7] = { 0x82, 0x88, 0xF1, 0x70, 0xAA, 0xAA, 0xAA };
++
++	lsd_find();
++	// A call from its header: the message starts in the first LDU1. Nothing after five LDUs, the name with the
++	// sixth, no further update for the copies after
++	memset(&cs, 0, sizeof cs);
++	p25_call_rx_init(&nc.c, 0x293, &cs_sink, &nc.c);
++	nc_begin(7654321, 4321, 0);
++	nc_stream(a, sizeof a, 0, 5);
++	CHECK(cs.starts == 1 && cs.updates == 1 && cs.call.have_lc && ALIAS_IS(""), "five LDUs: updates %u", cs.updates);
++	nc_stream(a, sizeof a, 10, 1);
++	CHECK(cs.updates == 1 + ALIAS_UPDATES && ALIAS_IS("N0CALL"), "the sixth LDU: updates %u", cs.updates);
++	nc_stream(a, sizeof a, 12, 24);
++	nc_end();
++	CHECK(cs.starts == 1 && cs.ends == 1 && cs.updates == 1 + ALIAS_UPDATES && ALIAS_IS("N0CALL"), "the call: updates %u", cs.updates);
++	CHECK(cs.call.lc.src == 7654321 && cs.call.lc.tgid == 4321 && cs.call.algid == P25_ALGID_CLEAR && nc.c.stats.voice == 30 * 9 &&
++	      nc.c.stats.lc_fail == 0 && nc.c.stats.es_fail == 0, "its fields and voice: %u frames", (unsigned)nc.c.stats.voice);
++
++	// The next call has no name until its own stream gave one; this one's stream is zeros and it never does
++	memset(&cs, 0, sizeof cs);
++	nc_begin(7654322, 4321, 0);
++	CHECK(cs.starts == 1 && ALIAS_IS(""), "the next call starts without a name");
++	nc_stream(zeros, 2, 0, 30);
++	nc_end();
++	CHECK(cs.updates == 1 && cs.call.lc.src == 7654322 && ALIAS_IS(""), "a call with zeros: updates %u", cs.updates);
++	// ... nor does the seven-octet message make one
++	memset(&cs, 0, sizeof cs);
++	nc_begin(7654322, 4321, 0);
++	nc_stream(seven, 7, 0, 70);
++	nc_end();
++	CHECK(cs.updates == 1 && ALIAS_IS(""), "a call with the short message: updates %u", cs.updates);
++
++	// A late entry in the middle of a copy, at an LDU2 (so the name may come before the link control that says
++	// whose it is, or with it): the first whole copy starts 5 LDUs in and is whole after 11
++	memset(&cs, 0, sizeof cs);
++	nc_begin(7654323, 4321, NAME_CALL_LATE);
++	nc.k = 1;
++	nc_stream(b, sizeof b, 2, 10);
++	CHECK(cs.starts == 1 && cs.call.late && cs.call.have_lc && ALIAS_IS(""), "late: ten LDUs");
++	nc_stream(b, sizeof b, 2 + 20, 1);
++	CHECK(ALIAS_IS("UNIT 7") && cs.call.lc.src == 7654323, "late: the name with the eleventh");
++	nc_end();
++
++	// An encrypted call without its key: no voice is handed on, and the name is read all the same (the low speed
++	// data are in the clear)
++	memset(&cs, 0, sizeof cs);
++	nc_begin(7654324, 4321, NAME_CALL_ENC);
++	nc_stream(a, sizeof a, 0, 14);
++	nc_end();
++	CHECK(cs.starts == 1 && cs.ends == 1 && cs.call.algid == 0x84 && cs.call.kid == 7 && !cs.call.decrypt && cs.nvoice == 0,
++	      "encrypted: algorithm %02X, %u voice frames", cs.call.algid, cs.nvoice);
++	CHECK(ALIAS_IS("N0CALL") && cs.call.lc.src == 7654324, "encrypted: the name");
++
++	// An LDU lost in the middle of the first copy (the fourth: an LDU2, so two LDU1 come in a row): the copy it
++	// broke does not count. The next whole copy: LDUs 7 to 12
++	memset(&cs, 0, sizeof cs);
++	nc_begin(7654325, 4321, 0);
++	for (unsigned i = 0; i < 11; i++)
++		nc_ldu(a[(2 * i) % 12], a[(2 * i + 1) % 12], false, i == 3);
++	CHECK(ALIAS_IS(""), "an LDU lost: no name from the copy it broke");
++	nc_ldu(a[10], a[11], false, false);
++	CHECK(ALIAS_IS("N0CALL") && cs.updates == 1 + ALIAS_UPDATES, "an LDU lost: the name with the next whole copy");
++	nc_end();
++	// Low speed data that failed their code (the fourth LDU's): not used, and what was collected is dropped
++	memset(&cs, 0, sizeof cs);
++	nc_begin(7654325, 4321, 0);
++	for (unsigned i = 0; i < 11; i++)
++		nc_ldu(a[(2 * i) % 12], a[(2 * i + 1) % 12], i == 3, false);
++	CHECK(ALIAS_IS(""), "spoiled octets: no name from the copy around them");
++	nc_ldu(a[10], a[11], false, false);
++	CHECK(ALIAS_IS("N0CALL"), "spoiled octets: the name with the next whole copy");
++	// The radio's name changes between calls: the next call brings the new one, and starts without the old
++	nc_end();
++	memset(&cs, 0, sizeof cs);
++	nc_begin(7654325, 4321, 0);
++	CHECK(ALIAS_IS(""), "the name does not carry over");
++	nc_stream(b, sizeof b, 0, 12);
++	nc_end();
++	CHECK(ALIAS_IS("UNIT 7"), "the new name");
++	// A header on top of a call whose terminator was missed starts a call too: no name left over
++	nc_begin(7654326, 4321, 0);
++	nc_stream(a, sizeof a, 0, 12);
++	CHECK(ALIAS_IS("N0CALL"), "a call's name");
++	memset(&cs, 0, sizeof cs);
++	nc_begin(7654327, 4321, 0);
++	nc_stream(a, sizeof a, 0, 5);
++	CHECK(cs.starts == 1 && cs.call.lc.src == 7654327 && ALIAS_IS(""), "a header without a terminator before it: no name yet");
++	nc_end();
++}
++
+ int main(void)
+ {
+ 	testNid();
+@@ -832,6 +1360,10 @@ int main(void)
+ 	testCallLayer();
+ 	testHotspotPadding();
+ 	testCallPosition();
++#if CONFIG_P25_ALIAS
++	testLsdName();
++#endif
++	testCallAlias();
+ 	printf("p25Test: %d checks, %d failed\n", checks, failures);
+ 	return failures ? 1 : 0;
+ }
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 967bfa9f..651b6e90 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -14978,16 +14978,20 @@ static void own_position_is(bool send)
+ #define HEARD		false
+ #endif
+ #define SAID		(CONFIG_P25_GPS != 0)	// what HEARD is where a build that reads the word has a position
+-#define TAPE_SYMS	(P25_HDU_SYMS + 12u * P25_LDU_SYMS + P25_TDULC_SYMS)
++#define TAPE_SYMS	(P25_HDU_SYMS + 36u * P25_LDU_SYMS + P25_TDULC_SYMS)
+ static struct {
+ 	uint8_t syms[TAPE_SYMS / 4 + 1];
+ 	uint32_t n, at;
++	// The low speed data of the tapes made next: the message lsd (lsd_len octets) again and again from its octet
++	// lsd_at, two octets to an LDU. NULL: zeros, as the call layer's transmitter sends
++	const uint8_t *lsd;
++	unsigned lsd_len, lsd_at;
+ } tape;
+ #define TAPE_NO_HDU	0x01u	// the header is not on the tape: the receiver enters late
+ #define TAPE_TDULC	0x02u	// the terminator carries link control: the manufacturer-specific word 0F 90 ...
+ #define TAPE_ENC	0x04u	// the header and the encryption sync say AES-256, key 7 (the link control stays clear)
+ 
+-// A group call from src to tg of nldu LDUs. Bit k of pattern: the (k + 1)th LDU1 carries the position word for lat,
++// A group call from src to tg of nldu LDUs (28 at most: the voice frames are counted in a byte). Bit k of pattern: the (k + 1)th LDU1 carries the position word for lat,
+ // lon in place of the call's own
+ static void tape_make(uint32_t src, uint16_t tg, uint8_t nldu, uint32_t pattern, int32_t lat, int32_t lon, uint8_t flag,
+ 		      unsigned what)
+@@ -14996,6 +15000,7 @@ static void tape_make(uint32_t src, uint16_t tg, uint8_t nldu, uint32_t pattern,
+ 	p25_lc_t lc = { .lcf = P25_LCF_GROUP, .tgid = tg, .src = src };
+ 	uint8_t own[P25_LC_BYTES], pos[P25_LC_BYTES], given = 0, ldu1 = 0, duid = 0xFF;
+ 	uint16_t first, n, nac;
++	unsigned lsd_at = tape.lsd_at;
+ 
+ 	p25_lc_build(&lc, own);
+ 	p25_lc_position_build(flag, lat, lon, pos);
+@@ -15026,6 +15031,12 @@ static void tape_make(uint32_t src, uint16_t tg, uint8_t nldu, uint32_t pattern,
+ 				static const uint8_t es[P25_ES_BYTES] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 0x84, 0, 7 };
+ 				p25_ldu_es_put(t.unit, es);
+ 			}
++			if (tape.lsd != NULL && (duid == P25_DUID_LDU1 || duid == P25_DUID_LDU2)) {
++				// (the low speed data sit behind the eighth voice frame: none of them went out yet)
++				const uint8_t lsd[2] = { tape.lsd[lsd_at % tape.lsd_len], tape.lsd[(lsd_at + 1) % tape.lsd_len] };
++				p25_ldu_lsd_put(t.unit, lsd);
++				lsd_at += 2;
++			}
+ 			if ((what & TAPE_TDULC) && duid == P25_DUID_TDU) {
+ 				// What a repeater's terminator was seen to carry: format 0F of the same manufacturer, an
+ 				// octet that varies, then the source
+@@ -15053,6 +15064,8 @@ static struct {
+ 	uint32_t looks, rx, played, unplayed_after;	// ... of them: a call on, played; not played after it was
+ 	uint32_t src_other, dst_other;			// the caller or the talk group was not the tape's, once known
+ 	uint32_t anon, pos_anon, pos;			// the caller not known yet; a position then (never); a position
++	uint32_t named, name_anon, name_other;		// a name; one with the caller not known (never); not seen.name
++	const char *name;				// the name the tape's low speed data say, NULL none
+ 	bool was_played;
+ } seen;
+ 
+@@ -15097,6 +15110,15 @@ static void tape_play(uint32_t ms, uint32_t src, uint32_t tg)
+ 			if (v->src == 0)
+ 				seen.pos_anon++;
+ 		}
++#if CONFIG_P25_ALIAS
++		if (v->alias[0] != '\0') {
++			seen.named++;
++			if (v->src == 0)
++				seen.name_anon++;
++			if (seen.name == NULL || strcmp(v->alias, seen.name))
++				seen.name_other++;
++		}
++#endif
+ 	}
+ }
+ 
+@@ -15276,6 +15298,198 @@ static void test_p25_position(void)
+ 		radio_p25_end();
+ 	}
+ }
++// ---- The caller's name in a P25 call's low speed data (p25.md 4.2) ----
++// Some radios repeat their name in the two low speed data octets of every LDU. The call must stay what it was, and
++// the caller gets the name: one whole copy in, only once the call named its caller, kept with the last call heard
++// and gone with the next. Without CONFIG_P25_ALIAS the same calls run and must stay whole
++#if CONFIG_P25_ALIAS
++#define NAMED(s)	(!strcmp(sm.view.p25.alias, s))
++#else
++#define NAMED(s)	true
++#endif
++#define TOLD		(CONFIG_P25_ALIAS != 0)
++
++// A name was in the view at n looks or more (a build that reads it), at none (one that does not); never another
++// name than the tape's, never with no caller
++static bool name_seen(uint32_t n)
++{
++	return seen.name_other == 0 && seen.name_anon == 0 && (TOLD ? seen.named >= n : seen.named == 0);
++}
++
++static void test_p25_alias(void)
++{
++	// The message for "N0CALL" and for "UNIT 7" with their check octets, a radio with no name set, and the stream
++	// of a radio that sends none on that channel
++	static const uint8_t n0call[12] = { 0x02, 0x08, 'N', '0', 'C', 'A', 'L', 'L', ' ', ' ', 0x63, 0xB7 };
++	static const uint8_t unit7[12] = { 0x02, 0x08, 'U', 'N', 'I', 'T', ' ', '7', ' ', ' ', 0x34, 0x40 };
++	static const uint8_t blank[12] = { 0x02, 0x08, ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', 0x81, 0xFA };
++	static const uint8_t seven[7] = { 0x82, 0x88, 0xF1, 0x70, 0xAA, 0xAA, 0xAA };
++	const radio_p25_view_t *v = &sm.view.p25;
++	const int32_t lat = 482000000, lon = 115166667;	// 9.2 km north of us (own_position_is)
++	radio_p25_settings_t s;
++	radio_p25_stats_t st;
++	p25_voice_stats_t vs;
++	char buf[2048];
++
++	setup_codeplug_p25();
++	start();
++	p25_defaults();
++	own_position_is(false);
++	aud.feed = true;
++	far_stop();
++	req(RREQ_ZONE_POS, 2);
++	run(300);
++	CHECK(sm.view.ch.mode == RADIO_MODE_P25 && radio_p25_running() && NAMED(""));
++	radio_p25_stats(&st);
++	p25VoiceGetStats(&vs);
++	uint32_t calls = st.rx_calls, voice = st.voice, in = vs.rx_in;
++
++	// A call with zeros in the low speed data, as most radios send: the call as ever, no name
++	tape.lsd = NULL;
++	tape_make(2001, 77, 16, 0, lat, lon, 0, 0);
++	tape_start();
++	tape_play(0, 2001, 77);
++	CHECK(seen.rx > 80 && seen.played == seen.rx && seen.named == 0 && seen.src_other == 0 && seen.dst_other == 0);
++	CHECK(sm.view.state == RS_IDLE && v->src == 2001 && NAMED(""));
++
++	// The same call from a radio that sends its name: the message starts in the first LDU1. Its first copy ends
++	// with the sixth LDU, 1.08 s after the header: no name before, the name from then on
++	tape.lsd = n0call;
++	tape.lsd_len = sizeof n0call;
++	tape.lsd_at = 0;
++	tape_make(2001, 77, 20, 0, lat, lon, 0, 0);
++	tape_start();
++	seen.name = "N0CALL";
++	tape_play(1100, 2001, 77);
++	CHECK(sm.view.state == RS_RX && v->src == 2001 && v->dst == 77 && seen.named == 0 && NAMED(""));
++	tape_play(600, 2001, 77);
++	CHECK(sm.view.state == RS_RX && (v->flags & (RADIO_P25_RX | RADIO_P25_PLAYED)) == (RADIO_P25_RX | RADIO_P25_PLAYED));
++	CHECK(v->src == 2001 && v->dst == 77 && NAMED("N0CALL"));
++	p25_view_text(buf, sizeof buf);
++	CHECK((strstr(buf, "p25.alias=N0CALL\n") != NULL) == TOLD && (strstr(buf, "p25.alias=") != NULL) == TOLD);
++	tape_play(0, 2001, 77);
++	// Never another caller or talk group, never muted, every voice frame played, no position from nowhere
++	CHECK(seen.rx > 100 && seen.played == seen.rx && seen.unplayed_after == 0 && seen.src_other == 0 &&
++	      seen.dst_other == 0 && seen.pos == 0 && name_seen(30));
++	radio_p25_stats(&st);
++	p25VoiceGetStats(&vs);
++	CHECK(st.rx_calls == calls + 2 && st.voice == voice + 36 * 9 && st.lc_fail == 0 && vs.rx_in == in + 36 * 9);
++	// The last call heard stays, and its caller's name
++	CHECK(sm.view.state == RS_IDLE && v->flags == RADIO_P25_ON && v->src == 2001 && v->dst == 77 && NAMED("N0CALL"));
++
++	// The next call is another radio's and has no name: the name goes with the call it came in, at once
++	tape.lsd = NULL;
++	tape_make(2002, 78, 6, 0, lat, lon, 0, 0);
++	tape_start();
++	tape_play(600, 2002, 78);
++	CHECK(sm.view.state == RS_RX && v->src == 2002 && v->dst == 78 && NAMED(""));
++	tape_play(0, 2002, 78);
++	CHECK(seen.named == 0 && NAMED(""));
++
++	// A radio whose name was changed between two calls: the second call shows the new one, never the old
++	tape.lsd = unit7;
++	tape.lsd_len = sizeof unit7;
++	tape_make(2001, 77, 16, 0, lat, lon, 0, 0);
++	tape_start();
++	seen.name = "UNIT 7";
++	tape_play(0, 2001, 77);
++	CHECK(name_seen(10) && v->src == 2001 && NAMED("UNIT 7"));
++
++	// Late entry in the middle of a copy (a repeater's output often starts so): the header missed, the stream
++	// entered at the message's sixth octet. The caller comes with the first LDU1, the name later, never before it
++	tape.lsd = n0call;
++	tape.lsd_len = sizeof n0call;
++	tape.lsd_at = 5;
++	tape_make(2003, 77, 24, 0, lat, lon, 0, TAPE_NO_HDU);
++	tape_start();
++	seen.name = "N0CALL";
++	tape_play(0, 2003, 77);
++	CHECK(name_seen(20) && seen.played == seen.rx && seen.src_other == 0 && seen.rx > seen.named + 40);
++	CHECK(v->src == 2003 && (v->flags & RADIO_P25_LATE) && NAMED("N0CALL"));
++	tape.lsd_at = 0;
++
++	// With the selective squelch on another talk group: shown with its name, never played
++	p25VoiceGetStats(&vs);
++	in = vs.rx_in;
++	radio_p25_settings(&s);
++	s.rx_tgid = 5;
++	radio_req_p25_settings(&s);
++	tape_make(2004, 77, 16, 0, lat, lon, 0, 0);
++	tape_start();
++	seen.name = "N0CALL";
++	tape_play(0, 2004, 77);
++	p25VoiceGetStats(&vs);
++	CHECK(seen.rx > 80 && seen.played == 0 && name_seen(10) && vs.rx_in == in && v->src == 2004 && NAMED("N0CALL"));
++	s.rx_tgid = 0;
++	radio_req_p25_settings(&s);
++
++	// An encrypted call we have no key for: the low speed data are in the clear as the link control is, so who
++	// calls and its name are known; not played
++	tape_make(2005, 77, 16, 0, lat, lon, 0, TAPE_ENC);
++	tape_start();
++	seen.name = "N0CALL";
++	tape_play(0, 2005, 77);
++	p25VoiceGetStats(&vs);
++	CHECK(seen.rx > 80 && seen.played == 0 && seen.src_other == 0 && seen.dst_other == 0 && vs.rx_in == in);
++	CHECK((v->flags & RADIO_P25_ENC) && v->src == 2005 && name_seen(10) && NAMED("N0CALL"));
++
++	// A radio that says where it is and what it is called (they come together on the air): the position word in
++	// every second LDU1 and the name in the low speed data. Both reach the view, each from its own carrier
++	tape.lsd = unit7;
++	tape.lsd_len = sizeof unit7;
++	tape_make(2006, 77, 20, 0x2AA, lat, lon, 1, TAPE_TDULC);
++	tape_start();
++	seen.name = "UNIT 7";
++	tape_play(0, 2006, 77);
++	CHECK(seen.played == seen.rx && seen.src_other == 0 && seen.dst_other == 0 && pos_seen(60) && seen.pos_anon == 0 &&
++	      name_seen(30));
++	CHECK(sm.view.state == RS_IDLE && v->src == 2006 && v->dst == 77 && HEARD == SAID && NAMED("UNIT 7"));
++#if CONFIG_P25_GPS
++	CHECK(sm.view.p25.pos_range && sm.view.p25.pos_dist_m > 9100 && sm.view.p25.pos_dist_m < 9300);
++#endif
++	// ... and a position without a name after it: the position is the new call's, the name is gone
++	tape.lsd = NULL;
++	tape_make(2007, 77, 8, 0x0A, lat, lon, 0, 0);
++	tape_start();
++	tape_play(0, 2007, 77);
++	CHECK(v->src == 2007 && HEARD == SAID && seen.named == 0 && NAMED(""));
++
++	// No name: a radio with none set (eight spaces), and the seven-octet message the same radios send on other
++	// channels. The calls are whole
++	tape.lsd = blank;
++	tape.lsd_len = sizeof blank;
++	tape_make(2008, 77, 28, 0, lat, lon, 0, 0);
++	tape_start();
++	tape_play(0, 2008, 77);
++	CHECK(seen.rx > 150 && seen.played == seen.rx && seen.named == 0 && v->src == 2008 && NAMED(""));
++	tape.lsd = seven;
++	tape.lsd_len = sizeof seven;
++	tape_make(2009, 77, 28, 0, lat, lon, 0, 0);
++	tape_start();
++	tape_play(0, 2009, 77);
++	CHECK(seen.rx > 150 && seen.played == seen.rx && seen.named == 0 && seen.src_other == 0 && v->src == 2009 && NAMED(""));
++	radio_p25_stats(&st);
++	CHECK(st.lc_fail == 0 && st.es_fail == 0);
++
++	// A transmission too short for a whole copy (5 LDUs, just under a second): no name
++	tape.lsd = n0call;
++	tape.lsd_len = sizeof n0call;
++	tape_make(2010, 77, 5, 0, lat, lon, 0, 0);
++	tape_start();
++	tape_play(0, 2010, 77);
++	CHECK(seen.named == 0 && v->src == 2010 && NAMED(""));
++
++	// Off the channel: nothing of it is left running
++	tape.lsd = NULL;
++	p25_defaults();
++	aud.feed = false;
++	setup_codeplug();
++	req(RREQ_RELOAD, 0);
++	run(50);
++	if (radio_p25_running()) {
++		radio_p25_end();
++	}
++}
+ #endif
+ 
+ int main(int argc, char **argv)
+@@ -15477,6 +15691,7 @@ int main(int argc, char **argv)
+ #endif
+ #if CONFIG_POSITION && CONFIG_DMR_GPS && CONFIG_P25 && CONFIG_IMBE
+ 	test_p25_position();
++	test_p25_alias();
+ #endif
+ 	printf("# radioCoreTest: %d checks, %s\n", checks, failures ? "FAILED" : "PASSED");
+ 	return failures != 0;
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index 116c34d0..80361458 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -31,6 +31,9 @@
+ //   fmrx / fmrxend      an FM signal opens / closes the squelch
+ //   p25rx:<src>,<dst>[,u|e|o]   a P25 call (CONFIG_P25 builds): u a unit call, e encrypted, o another talk group
+ //                       (both not played); p25rxend ends it
++//   p25name:<text>      the name that call's low speed data gave (CONFIG_P25_ALIAS builds), up to 8 characters; a new
++//                       p25rx has none
++//   aliasshow:on|off    turns Settings > Talk & listen > Show talker alias on or off
+ //   airdst:<name>       the contact name the radio found for the P25 or NXDN call's talk group or unit (_ = space;
+ //                       no name: none stored)
+ //   ysfrx:<call> / ysfrxend   start / end a YSF reception with a decoded source call sign
+@@ -3854,6 +3857,17 @@ static bool run_token(char *t, char *err, size_t len)
+ 		advance(200);
+ 		return true;
+ 	}
++	if (strcmp(t, "aliasshow") == 0 && arg != NULL) {	// Settings > Talk & listen > Show talker alias
++		bool on = strcmp(arg, "on") == 0;
++		if (!on && strcmp(arg, "off") != 0) {
++			snprintf(err, len, "aliasshow: expected on or off, got %s", arg);
++			return false;
++		}
++		ui_svc_setting_set(UI_SET_ALIAS_SHOW, on);
++		ui_apply_setting(UI_SET_ALIAS_SHOW, on);
++		advance(200);
++		return true;
++	}
+ 	if (strcmp(t, "pttlocked") == 0 && arg != NULL) {	// Settings > Key lock > PTT when locked
+ 		bool on = strcmp(arg, "on") == 0;
+ 		if (!on && strcmp(arg, "off") != 0) {
+@@ -4158,6 +4172,9 @@ static bool run_token(char *t, char *err, size_t len)
+ 		view.p25.src = src;
+ 		view.p25.dst = dst;
+ 		view.p25.nac = 0x2a7;
++#if CONFIG_P25_ALIAS
++		memset(view.p25.alias, 0, sizeof view.p25.alias);
++#endif
+ #if CONFIG_P25_GPS
+ 		view.p25.pos_valid = where[0] != '\0';
+ 		view.p25.pos_lat = 481173000;
+@@ -4195,6 +4212,15 @@ static bool run_token(char *t, char *err, size_t len)
+ 		advance(100);
+ 		return true;
+ 	}
++#endif
++#if CONFIG_P25_ALIAS
++	if (strcmp(t, "p25name") == 0) {	// the name the call in hand (p25rx) sent in its low speed data
++		memset(view.p25.alias, 0, sizeof view.p25.alias);
++		strncpy(view.p25.alias, arg != NULL ? arg : "", sizeof view.p25.alias - 1);
++		changed();
++		advance(100);
++		return true;
++	}
+ #endif
+ 	if (strcmp(t, "p25rxend") == 0) {
+ 		view.p25.flags &= (uint8_t)~(RADIO_P25_RX | RADIO_P25_PLAYED | RADIO_P25_ENC);
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index ca0e2289..86ae8f07 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -164,6 +164,49 @@ static const flow_t flows[] = {
+ 	{ "P25 home: a position, ours unknown", "dlmode:p25", "p25rx:1234,7,g,p", "shows=ID_1234 shows=48.1", 0, false },
+ 	{ "P25 home: not played, no range", "dlmode:p25", "p25rx:3101234,7,o,850,270", "shows=Other_TG:_not_played hides=850", 0, false },
+ 	{ "P25 home: the range goes with the call", "dlmode:p25 p25rx:1234,7,g,850,270", "p25rxend", "screen=home hides=850_m", 0, false },
++#endif
++#if CONFIG_P25_ALIAS
++	// A caller whose low speed data gave its name (CONFIG_P25_ALIAS, p25.md 4.2): the name before the ID where the
++	// line has room for all of it. Where it has not, the line's forms take turns of 3 s: the name first, then the
++	// ID, then where the call goes if neither had room for it (p25_name_checks has the narrow panels' forms)
++	{ "P25 home: no name sent, none shown", "dlmode:p25", "p25rx:1234,7", "shows=ID_1234 hides=N0CALL", 0, false },
++	{ "P25 home: the caller's name and ID", "dlmode:p25", "p25rx:12,7 p25name:N0CALL", "screen=home shows=N0CALL_ID_12 shows=TG_7", 0, false },
++	{ "P25 home: name and ID stay when all fits", "dlmode:p25 p25rx:12,7 p25name:N0CALL", "wait:3000",
++	  "shows=N0CALL_ID_12 shows=TG_7", 0, false },
++	{ "P25 home: too wide, the name's turn first", "dlmode:p25", "p25rx:3101234,3105555,u p25name:N0CALLXX",
++	  "shows=N0CALLXX hides=ID_3101234", 0, false },
++	{ "P25 home: then the ID's turn", "dlmode:p25 p25rx:3101234,3105555,u p25name:N0CALLXX", "wait:3000",
++	  "shows=ID_3101234 hides=N0CALLXX", 0, false },
++	{ "P25 home: the target is shown in a turn too", "dlmode:p25 p25rx:3101234,3105555,u p25name:N0CALLXX", "wait:6000",
++	  "shows=Private_to_3105555 hides=ID_3101234", 0, false },
++	// With a position too: the name's turn has the range, the ID's turn where the call goes
++	{ "P25 home: the name and the range", "dlmode:p25", "p25rx:3101234,7,g,12300,45 p25name:N0CALL",
++	  "shows=N0CALL shows=12.3_km_NE", 0, false },
++	{ "P25 home: the ID and the target in their turn", "dlmode:p25 p25rx:3101234,7,g,12300,45 p25name:N0CALL", "wait:3000",
++	  "shows=ID_3101234 shows=TG_7", 0, false },
++	{ "P25 home: name, ID, target and range in one", "dlmode:p25", "p25rx:1,7,g,850,270 p25name:AB",
++	  "shows=AB_ID_1 shows=TG_7_850_m_W", 0, false },
++	// The name is the caller's: none before the call names its caller, none of a call that is not played (the line
++	// says why), gone with the call, and under the setting that shows a DMR talker alias
++	{ "P25 home: no caller yet, no name", "dlmode:p25", "p25rx:0,7 p25name:N0CALL", "shows=TG_7 hides=N0CALL", 0, false },
++	{ "P25 home: not played, no name", "dlmode:p25", "p25rx:3101234,7,o p25name:N0CALL",
++	  "shows=Other_TG:_not_played hides=N0CALL", 0, false },
++	{ "P25 home: encrypted without the key, no name", "dlmode:p25", "p25rx:3101234,7,e p25name:N0CALL",
++	  "shows=Encrypted:_not_played hides=N0CALL", 0, false },
++	{ "P25 home: decrypted voice, lock and name", "dlmode:p25", "p25rx:12,7,a p25name:N0CALL", "markbefore=AES shows=N0CALL",
++	  0, false },
++	{ "P25 home: the name goes with the call", "dlmode:p25 p25rx:12,7 p25name:N0CALL", "p25rxend", "screen=home hides=N0CALL", 0, false },
++	{ "P25 home: the next call has no name", "dlmode:p25 p25rx:12,7 p25name:N0CALL p25rxend", "p25rx:13,7",
++	  "shows=ID_13 hides=N0CALL", 0, false },
++	{ "P25 home: Show talker alias off, the ID alone", "dlmode:p25 aliasshow:off", "p25rx:12,7 p25name:N0CALL",
++	  "shows=ID_12 shows=TG_7 hides=N0CALL", 0, false },
++	// A caller with a stored contact and a sent name: both, the name first, the contact in the ID's place
++	{ "P25 home: the sent name and the stored contact", "dlmode:p25", "p25rx:12,7 airsrc:Joe p25name:N0CALL",
++	  "screen=home shows=N0CALL_Joe hides=ID_12", 0, false },
++	{ "P25 home: Show talker alias off, the stored contact", "dlmode:p25 aliasshow:off", "p25rx:12,7 airsrc:Joe p25name:N0CALL",
++	  "screen=home shows=Joe hides=N0CALL", 0, false },
++	{ "P25 home: Show talker alias off, no turns", "dlmode:p25 aliasshow:off p25rx:3101234,3105555,u p25name:N0CALLXX", "wait:3000",
++	  "shows=Private_to_3105555 hides=N0CALLXX", 0, false },
+ #endif
+ 	// Dual watch with A on P25: the pane names the mode, no tone or bandwidth for it
+ 	{ "P25 dual watch: A in P25", "dlmode:p25", "quick 7", "dual=1 sel=A shows=P25 hides=No_tone hides=12.5k", 2, false },
+@@ -3379,6 +3422,56 @@ static void bubble_checks(void)
+ }
+ #endif
+ 
++#if CONFIG_P25_ALIAS
++// A P25 caller that sent its name, on the narrow panels: the name, the ID, where the call goes and the range do not
++// fit one line, so the line's forms take turns of 3 s, and between them show every one of the four whole. Nothing is
++// dropped without a turn of its own
++static void p25_name_checks(void)
++{
++	static const char *const geoms[] = { "128x64", "160x128", "240x320i10x5" };
++	static const struct { const char *name, *call; const char *turn[4]; } cases[] = {
++		// A unit call with a range: three forms, then the first again
++		{ "unit call, range", "p25rx:3101234,3105555,u,12300,45 p25name:N0CALLXX",
++		  { "shows=N0CALLXX_12.3_km_NE hides=ID_ hides=Private", "shows=ID_3101234_12.3_km_NE hides=N0CALLXX hides=Private",
++		    "shows=Private_to_3105555 hides=N0CALLXX hides=ID_", "shows=N0CALLXX_12.3_km_NE hides=ID_ hides=Private" } },
++		// ... without one
++		{ "unit call", "p25rx:3101234,3105555,u p25name:N0CALLXX",
++		  { "shows=N0CALLXX hides=ID_ hides=Private", "shows=ID_3101234 hides=N0CALLXX hides=Private",
++		    "shows=Private_to_3105555 hides=N0CALLXX hides=ID_", "shows=N0CALLXX hides=ID_ hides=Private" } },
++		// A group call with a range: two forms
++		{ "group call, range", "p25rx:3101234,7,g,12300,45 p25name:N0CALL",
++		  { "shows=N0CALL shows=TG_7_12.3_km_NE hides=ID_", "shows=ID_3101234 shows=TG_7 hides=N0CALL",
++		    "shows=N0CALL shows=TG_7_12.3_km_NE hides=ID_", "shows=ID_3101234 shows=TG_7 hides=N0CALL" } },
++		// A decrypted call: the cipher's name takes room in every form, and the padlock stays (how many forms
++		// there are after these two depends on the panel)
++		{ "decrypted call", "p25rx:3101234,3105555,a p25name:N0CALLXX",
++		  { "markbefore=AES shows=N0CALLXX hides=ID_", "markbefore=AES shows=ID_3101234 hides=N0CALLXX", NULL, NULL } },
++	};
++	char err[300], buf[300], exp[200];
++
++	for (size_t g = 0; g < sizeof geoms / sizeof geoms[0]; g++) {
++		for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
++			for (unsigned t = 0; t < 4 && cases[i].turn[t] != NULL; t++) {
++				// (the expectations as the flows have them: "a=b c=d" is "expect:a=b expect:c=d")
++				char *o = exp;
++				for (const char *p = cases[i].turn[t]; *p != '\0'; p++) {
++					if (p == cases[i].turn[t] || p[-1] == ' ')
++						o += sprintf(o, "expect:");
++					*o++ = *p;
++				}
++				*o = '\0';
++				sim_reset(sim_geom_find(geoms[g]), SIM_MAP_K);
++				snprintf(buf, sizeof buf, "dlmode:p25 %s wait:%u %s", cases[i].call, t * 3000u, exp);
++				if (!sim_run(buf, err, sizeof err)) {
++					printf("FAIL P25 name %s, turn %u [%s]: %s\n", cases[i].name, t, geoms[g], err);
++					fails++;
++				}
++			}
++		}
++	}
++}
++#endif
++
+ int main(int argc, char **argv)
+ {
+     (void)argc; (void)argv;
+@@ -3485,6 +3578,9 @@ int main(int argc, char **argv)
+ 	about_checks();
+ 	compact_dmr_recent_checks();
+ 	call_screen_checks();
++#if CONFIG_P25_ALIAS
++	p25_name_checks();
++#endif
+ 	heard_checks();
+ #if CONFIG_P25_TRUNK
+ 	{
+diff --git a/tools/bench/p25/Makefile b/tools/bench/p25/Makefile
+index 98bd534f..368f9e94 100644
+--- a/tools/bench/p25/Makefile
++++ b/tools/bench/p25/Makefile
+@@ -9,7 +9,7 @@ OUT     ?= $(ROOT)/build/bench
+ CC      ?= cc
+ CFLAGS  := -std=gnu99 -O2 -Wall -Wextra -Wshadow -I$(CORE) -I$(ROOT)/hal \
+            -DCONFIG_AIR=1 -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1
+-SRC     := $(HERE)/p25tool.c $(CORE)/p25/p25_unit.c $(CORE)/p25/p25_rx.c $(CORE)/p25/p25_call.c $(CORE)/p25/p25_tsbk.c \
++SRC     := $(HERE)/p25tool.c $(CORE)/p25/p25_unit.c $(CORE)/p25/p25_lsd.c $(CORE)/p25/p25_rx.c $(CORE)/p25/p25_call.c $(CORE)/p25/p25_tsbk.c \
+            $(CORE)/air/air_framer.c $(CORE)/air/air_softmodem.c $(wildcard $(CORE)/fec/*.c) \
+            $(CORE)/p25/p25_aes.c $(CORE)/crypto/aes256.c
+ HDRS    := $(wildcard $(CORE)/p25/*.h $(CORE)/air/*.h $(CORE)/fec/*.h) $(ROOT)/hal/hal_air.h $(ROOT)/hal/hal_baseband.h $(CORE)/crypto/aes256.h

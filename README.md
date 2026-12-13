@@ -393,6 +393,14 @@ Si omites P25, también se omite D-STAR. Si omites P25, NXDN y YSF, también se 
 MDC-1200 usa el modulador AFSK de APRS y se omite cuando desactivas APRS.
 Instala la imagen con **Usar mi propia compilación del firmware** en el flasher.
 
+El radio arranca en inglés por defecto; el idioma se cambia en **Ajustes → Pantalla → Idioma**. Para incluir otras
+interfaces en la imagen, usa `--lang` con uno o varios códigos (`es`, `it`, `fr`, `zh`; `en` siempre está incluido),
+separados por comas o espacios, o repite la opción: `python3 tools/build_current.py --lang zh`,
+`--lang zh,fr` o `--lang zh fr`. `--lang` selecciona exactamente esas interfaces (las demás se omiten para no gastar
+flash). Para arrancar en otro idioma, añade `--default-lang zh` (u otro código); su catálogo se compila aunque no
+aparezca en `--lang`. Sin `--default-lang`, el idioma inicial es inglés; sin `--lang` se mantienen los catálogos
+predeterminados del árbol.
+
 La compilación predeterminada del DM-32UV desactiva el servidor de estado HTTP y el repetidor DMR SFR para recuperar RAM.
 
 Las versiones que ofrece el flasher incluyen TX de banco de 220 a 230 MHz mediante PTT manual en FM estrecha.
@@ -489,3 +497,27 @@ The host simulator exercises invalid control CRCs, an unlisted talkgroup, a miss
 ### Entering a missing grant channel
 
 Open **Tools → Frequency Scan** while AUTO is receiving a control channel, then select **Missing channel**. In **Map channel**, press OK, enter the voice frequency in MHz and press OK again. The radio stores up to eight receive mappings per control frequency, keyed by protocol and by the complete grant channel number. Selecting the same control frequency in the VFO or a saved AUTO memory uses the same entries. Existing programmed plans and broadcast identifiers still work. P25 overrides are for Phase 1 FDMA. An advertised TDMA grant remains unsupported.
+
+### Recepción, identificación y avisos
+
+- **DMR**. En **Settings → Talk & listen → DMR alias format** elige ASCII de 7 bits, ISO de 8 bits (predeterminado), UTF-8 o UTF-16BE. Activa el envío de texto en el slot correspondiente del canal. El nombre del radio sigue siendo la fuente del alias.
+- **D-STAR**. El indicativo MY sale del nombre general del codeplug. Si ese campo no contiene un indicativo válido, se consulta el nombre guardado en el radio. Se admiten espacios iniciales, SSID de APRS y sufijos /P o /M. Comprueba el indicativo antes de transmitir.
+- **FM**. Con el tono de permiso activado, Default reproduce el chirrido antes de transmitir. Al soltar PTT durante el aviso se cancela la transmisión. Las preferencias de silencio del canal se respetan.
+- **Barras y LED**. Las barras apagadas usan el fondo del tema. La actividad digital con señal suficiente y poco ruido puede encender el LED verde antes de decodificar voz. Las mediciones de la gráfica RSSI se conservan.
+- **PL y DCS**. El audio se silencia tras cuatro lecturas consecutivas sin el tono configurado. Si el chip mantiene la detección durante un cambio de fase, todavía puede escucharse el cierre.
+- **700–900 MHz**. La ruta experimental puede aplicar la ganancia máxima de recepción también en la revisión A con señal débil. Revierte al perder el enganche del sintetizador. La ganancia adicional puede elevar el ruido. Falta medir la sensibilidad con un generador de RF.
+- **CPS compartido**. En sistemas Tier III del DM36 con el firmware compatible, activa **Marcación ETSI de grupos (DM36)** solo para redes que usen esta numeración, como dmrtc. Los sistemas existentes conservan los identificadores directos.
+
+### Opciones para compilaciones personalizadas del DM32
+
+El perfil habitual conserva sus modos y sus idiomas. La opción `--lto` de `tools/build_current.py` solicita optimización durante el enlazado. La selección de idiomas es opcional. La tecla Monitor permite escuchar APRS aunque el altavoz esté silenciado, sin abrir la transmisión durante el escaneo. La modulación AFSK compensa la diferencia de nivel entre tonos en el DM32.
+
+Usa `--extension NOMBRE` para probar funciones adicionales. Dentro de cada grupo puedes repetir la opción. Los tres grupos modifican archivos comunes y se compilan por separado.
+
+- `p25-gps`, `p25-alias`, `dstar-gps`, `ysf-gps` y `m17-gps` muestran información recibida de la estación. El envío de Soft ID en P25 requiere activar Talker alias en el canal convencional.
+- `networks` y `repeaters` permiten definir redes y buscar repetidores. La acción Link puede iniciar una transmisión breve. Comprueba el destino y la autorización de tu canal antes de usarla.
+- `units` permite seleccionar unidades métricas o imperiales.
+
+La opción `--extension saver` amplía los intervalos de ahorro de batería en FM. No cambia el valor guardado. Las funciones adicionales requieren espacio en flash y RAM. Si una combinación excede la capacidad, la compilación falla sin retirar otros modos automáticamente. Las pruebas de estos extras son de simulación y faltan pruebas en el equipo.
+
+Gracias a jeffgus, na7q, Arielfoever y ea1nk por sus contribuciones.

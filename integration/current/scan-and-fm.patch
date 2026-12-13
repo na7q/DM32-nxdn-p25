@@ -398,19 +398,6 @@ index 2908060..58a97f7 100644
  #endif
  	radio_dual_ref_t dual[2];	// SCAN_DUAL: the two channels
  	uint8_t dual_sel;		// ... the selected one (PTT)
-diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
-index 350cff2..1609679 100644
---- a/core/radio/radio_task.c
-+++ b/core/radio/radio_task.c
-@@ -140,7 +140,7 @@ static bool send(const radio_req_t *req, TickType_t wait)
- 	// in the queue and key the restored channel.
- 	if (board.radio->monitor_tx_blocked != NULL && board.radio->monitor_tx_blocked() &&
- 	    !(__atomic_load_n(&auto_navigation_enabled, __ATOMIC_ACQUIRE) && radio_auto_navigation(req->type)) &&
--	    req->type != RREQ_MONITOR_SCAN && req->type != RREQ_SETTINGS &&
-+	    req->type != RREQ_MONITOR_SCAN && req->type != RREQ_MONITOR && req->type != RREQ_SETTINGS &&
- 	    req->type != RREQ_POWER_OFF && req->type != RREQ_STANDBY)
- 		return false;
- #endif
 diff --git a/core/settings/settings.h b/core/settings/settings.h
 index d7ff5fb..9619174 100644
 --- a/core/settings/settings.h

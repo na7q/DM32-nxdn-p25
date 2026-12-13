@@ -6,6 +6,7 @@ fork: mode row with AM, extended RX, digital monitor on P25/NXDN, AES-256 for P2
 fetches the AMBE codec.
 
     python3 tools/build_current.py [--tree build/current] [--cross PREFIX] [--jobs N]
+                                   [--lang zh fr] [--default-lang zh]
 
 The image is TREE/build/dm32/rfoundry_dm32.bin; package it with TREE/tools/release.py.
 """
@@ -31,6 +32,23 @@ OPTIONAL_MODULES = {
 	**SIGNAL_MODULES,
 }
 EXPERIMENTAL_MODULES = {'monitor-scan': 'MONITOR_SCAN', 'cw': 'CW', 'satellite': 'SATELLITE_TLE'}
+# UI catalogs that have a CONFIG_LANG_<CODE> switch. English is always built in and needs no switch.
+LANGUAGES = {'es': 'ES', 'it': 'IT', 'fr': 'FR', 'zh': 'ZH'}
+LANGUAGE_CODES = ('en', *LANGUAGES)
+
+
+def language_codes(value):
+	"""One --lang word: a code or several codes separated by commas or spaces."""
+	codes = [code for code in value.replace(',', ' ').split() if code]
+	if not codes:
+		raise argparse.ArgumentTypeError('expected a language code: ' + ', '.join(LANGUAGE_CODES))
+	unknown = [code for code in codes if code not in LANGUAGE_CODES]
+	if unknown:
+		raise argparse.ArgumentTypeError('unknown language %s: choose from %s'
+		                                 % (', '.join(unknown), ', '.join(LANGUAGE_CODES)))
+	return codes
+
+
 PATCHES = (
 	'base.patch', 'channel-aes-ysf.patch', 'vfo-rx-bands.patch', 'ysf-tx-pcm.patch',
 	'ysf-vfo-identity.patch',
@@ -520,7 +538,10 @@ def main():
 	ap.add_argument('--source-version', help='fork commit ID for a source archive')
 	ap.add_argument('--build-tag', help='short suffix to identify a local firmware revision on the radio')
 	ap.add_argument('--source-date-epoch', type=int, help='fork commit timestamp in Unix seconds for a source archive')
-	ap.add_argument('--lto', action='store_true', help='enable link-time optimization for a size-test build')
+	ap.add_argument('--extension', action='append', default=[], choices=(
+		'units', 'saver', 'p25-gps', 'p25-alias', 'dstar-gps', 'ysf-gps', 'm17-gps', 'networks', 'repeaters'),
+		help='opt-in feature for a custom image, repeatable within the same family')
+	ap.add_argument('--lto', action='store_true', help='enable link-time optimization for the firmware image')
 	ap.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 8))
 	ap.add_argument('--variant', choices=RELEASE_VARIANTS, default='full', help='firmware preset')
 	ap.add_argument('--without', action='append', choices=OPTIONAL_MODULES, default=[], metavar='MODULE',
@@ -528,6 +549,12 @@ def main():
 	ap.add_argument('--with', dest='with_modules', action='append', choices=EXPERIMENTAL_MODULES, default=[],
 	                metavar='EXPERIMENTAL_MODULE',
 	                help='enable a module (repeatable; Frequency Scan and Morse are already on): ' + ', '.join(EXPERIMENTAL_MODULES))
+	ap.add_argument('--lang', action='append', nargs='+', type=language_codes, default=[], metavar='CODE',
+	                help='select the UI languages to compile (comma or space separated, repeatable): '
+	                + ', '.join(LANGUAGE_CODES) + '. English is always built; without --lang the tree defaults apply')
+	ap.add_argument('--default-lang', choices=LANGUAGE_CODES, default=None, metavar='CODE',
+	                help='the language the radio starts in (default: en): ' + ', '.join(LANGUAGE_CODES)
+	                + '; its catalog is built in even without --lang')
 	ap.add_argument('--dstar', action=argparse.BooleanOptionalAction, default=True,
 	                help='build experimental D-STAR DV for the VFO and stored channels (RF unverified)')
 	ap.add_argument('--dstar-tx-gmsk', action='store_true',
@@ -577,6 +604,21 @@ def main():
 		build_tree += '-dstar-gmsk'
 	tree = (args.tree or ROOT / 'build' / build_tree).resolve()
 	# Release presets share the same prepared source tree; CONFIG_DSTAR selects what is compiled.
+	# --lang selects the catalogs to compile; English is always built. The start language is English unless
+	# --default-lang names another one, whose catalog is then built in too.
+	languages = {LANGUAGES[code] for group in args.lang for codes in group for code in codes if code in LANGUAGES}
+	default_lang = args.default_lang or 'en'
+	if default_lang != 'en':
+		languages.add(LANGUAGES[default_lang])
+	# Battery saver is built into this fork, including custom images.
+	extra = set(args.extension) - {'saver'}
+	caller = extra & {'p25-gps', 'p25-alias', 'dstar-gps', 'ysf-gps', 'm17-gps'}
+	directory = extra & {'networks', 'repeaters'}
+	if sum((bool(caller), bool(directory), 'units' in extra)) > 1:
+		ap.error('caller metadata, networks/repeaters and display units use separate source overlays')
+	for feature in sorted(caller):
+		if feature.split('-')[0] in disabled:
+			ap.error('--extension %s needs its digital mode enabled' % feature)
 	prepare(tree, dstar=True)
 	if args.p25_phase2:
 		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2.patch', cwd=tree)
@@ -585,7 +627,7 @@ def main():
 		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-sync-fade.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-display-test.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'p25-retry-voice-tap.patch', cwd=tree)
-		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-factory-tx.patch', cwd=tree)
+		run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'p25-phase2-factory-tx.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-build-budget.patch', cwd=tree)
 		calibration = args.p25_phase2_calibration
 		default_calibration = ROOT / 'targets' / 'dm32-p25-phase2-tx.json'
@@ -626,7 +668,26 @@ def main():
 	for patch in ('m17-rx-recovery.patch', 'scan-and-fm.patch'):
 		run('git', 'apply', '--binary', '-C1', PATCH_DIR / patch, cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'p25-simulcast.patch', cwd=tree)
+	if args.p25_phase2:
+		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-rx-tracking.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'dtmf-memory-quick-power.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'radio-feedback-and-alias.patch', cwd=tree)
+	if args.weak_uhf_rx:
+		run('git', 'apply', '--binary', PATCH_DIR / 'upper-uhf-headroom.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'fd6818-dcs-turnoff.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dm32-airband-unmute.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dcs-qualified-release.patch', cwd=tree)
+	# Optional overlays are independent of the shipped presets. Keep explicit selections
+	# and fail the build on overflow rather than switching off an existing mode.
+	if caller:
+		for patch in ('p25-caller-position.patch', 'p25-soft-id.patch', 'p25-soft-id-tx.patch',
+		              'dstar-caller-position.patch', 'ysf-caller-position.patch', 'm17-caller-position.patch'):
+			run('git', 'apply', '--binary', PATCH_DIR / patch, cwd=tree)
+	if directory:
+		for patch in ('repeater-networks.patch', 'repeater-list.patch'):
+			run('git', 'apply', '--binary', PATCH_DIR / patch, cwd=tree)
+	if 'units' in extra:
+		run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'units-setting.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	p25_phase2_options = ()
 	if args.p25_phase2:
@@ -644,16 +705,33 @@ def main():
 		bench_options = (f'BUILD=build/dm32{variant_suffix}-bench-1p25m',)
 		version += '-bench-1p25m'
 	custom = (args.without or args.with_modules or not args.dstar or args.no_m17 or args.no_mdc1200 or bench_options
-	          or args.p25_phase2 or args.dstar_tx_gmsk)
+	          or args.p25_phase2 or args.dstar_tx_gmsk or args.lang or args.default_lang or args.lto or extra)
 	preset = 'custom' if custom else args.variant
 	options = {name: 'n' for key, name in OPTIONAL_MODULES.items() if key in disabled}
 	options['M17'] = 'n' if 'm17' in disabled else 'y'
 	options['MDC1200'] = 'n' if 'mdc1200' in disabled else 'y'
 	options['DSTAR'] = 'y' if dstar else 'n'
+	# --lang is a selection: the languages it does not name are left out, so several catalogs share the flash.
+	# Without it, the tree's own defaults apply; --default-lang only adds its catalog and the start switch.
+	if args.lang:
+		options.update({f'LANG_{code}': 'y' if code in languages else 'n' for code in LANGUAGES.values()})
+	elif languages:
+		options.update({f'LANG_{code}': 'y' for code in sorted(languages)})
+	if args.default_lang:
+		options.update({f'LANG_DEFAULT_{code}': 'y' if code == LANGUAGES.get(default_lang) else 'n'
+		                for code in LANGUAGES.values()})
 	if args.dstar_tx_gmsk:
 		options['DSTAR_TX_GMSK'] = 'y'
 	options.update({name: 'y' if key in args.with_modules or (key in SIGNAL_MODULES and key not in disabled)
 	                else 'n' for key, name in EXPERIMENTAL_MODULES.items()})
+	for feature in sorted(caller):
+		options[feature.upper().replace('-', '_')] = 'y'
+	if 'units' in extra:
+		options['UNITS'] = 'y'
+	if 'networks' in extra:
+		options['DMR_NETWORKS'] = 'y'
+	if 'repeaters' in extra:
+		options['REPEATER_LIST'] = 'y'
 	lto_options = ('LTO=1',) if args.lto else ()
 	run('make', '-j%d' % args.jobs, 'BOARD=dm32', 'CROSS=' + args.cross, 'GITVERSION=' + version,
 	    'GITDIRTY=', 'RFOUNDRY_GIT_TIME=' + git_time, 'RFOUNDRY_PRESET=' + preset, *variant, *bench_options, *lto_options,

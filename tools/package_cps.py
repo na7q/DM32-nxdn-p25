@@ -65,6 +65,9 @@ def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "b
         subprocess.run(["node", "--test", str(tree / "tests/dpmr446.test.mjs")], check=True)
         for name in ("static/js/codeplug/protected-backup.js", "static/js/editor/protectedpart.js"):
             shutil.copyfile(editor_source / name, tree / name)
+        git("apply", str(ASSETS / "tier3-dialing.patch"))
+        shutil.copyfile(ASSETS / "tier3-dialing.test.mjs", tree / "tests/tier3-dialing.test.mjs")
+        subprocess.run(["node", "--test", str(tree / "tests/tier3-dialing.test.mjs")], check=True)
         git("apply", "-C1", str(ASSETS / "p25-adp.patch"))
         shutil.copyfile(ASSETS / "p25-adp.test.mjs", tree / "tests/p25-adp.test.mjs")
         subprocess.run(["node", "--test", str(tree / "tests/p25-adp.test.mjs")], check=True)

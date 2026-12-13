@@ -1,0 +1,789 @@
+diff --git a/config/features.mk b/config/features.mk
+index e4d90191..0a82772d 100644
+--- a/config/features.mk
++++ b/config/features.mk
+@@ -223,6 +223,8 @@ CONFIG_CHANNEL_EDIT ?= $(CONFIG_CHANNEL_LIST)
+ CONFIG_ZONE_EDIT ?= $(CONFIG_CHANNEL_EDIT)
+ # the volume bar over the screen when a knob the MCU reads turns (docs/spec/radio-features.md 4.2)
+ CONFIG_VOLUME_BAR ?= y
++# Settings > Display > Units: distances, speeds and altitudes in miles, mph and feet as well as metric (docs/spec/ui.md)
++CONFIG_UNITS ?= n
+ # the contact editor: a new contact from Find, a call's actions or a typed number, its name, ID, type and timeslot
+ # (docs/spec/ui.md 2.4): with the channel editor (its text entry) and DMR
+ CONFIG_CONTACT_EDIT ?= $(if $(and $(filter y,$(CONFIG_CHANNEL_EDIT)),$(filter y,$(CONFIG_DMR))),y,n)
+@@ -386,7 +388,7 @@ FEATURES += P25_ADP
+ # The panel's width in pixels: the display class the board's board.toml names (hardware.gallery = "160x128", the width
+ # first). Empty when it names none, which counts as a narrow panel
+ PANEL_W := $(shell sed -n 's/^gallery = "\([0-9][0-9]*\)x.*/\1/p' boards/$(BOARD)/board.toml 2>/dev/null)
+-FEATURES += SIG_TONES TALKAROUND
++FEATURES += SIG_TONES TALKAROUND UNITS
+ # M17 receive through the high-fidelity Codec 2 decoder (core/codec2/codec2_hifi_3200_dec.c, docs/spec/m17.md 6): the
+ # reference decoder's steps in integers, close to its output, instead of the smaller and faster fixed-point spectral
+ # synthesis of core/codec2/codec2_fixed_3200.c. About 18 KB more flash and 11 KB more of the codec's arena (lookup
+diff --git a/core/config.h b/core/config.h
+index 877ba230..b8646f29 100644
+--- a/core/config.h
++++ b/core/config.h
+@@ -256,6 +256,9 @@
+ #ifndef CONFIG_VOLUME_BAR
+ #define CONFIG_VOLUME_BAR		1
+ #endif
++#ifndef CONFIG_UNITS
++#define CONFIG_UNITS			0
++#endif
+ #ifndef CONFIG_ZONE_EDIT
+ #define CONFIG_ZONE_EDIT		CONFIG_CHANNEL_EDIT
+ #endif
+diff --git a/core/settings/settings.h b/core/settings/settings.h
+index ea65311d..1abc9313 100644
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -292,6 +292,7 @@ typedef struct {
+ #define SETTINGS_HOME_GREEN_THEME	0x10u
+ #define SETTINGS_THEME_BLACK_ORANGE	4u
+ #define SETTINGS_THEME_NIGHT_GREEN	5u
++#define SETTINGS_HOME_IMPERIAL		0x20u	// distances, speeds and altitudes in miles, mph and feet (0 = metric)
+ #define SETTINGS_PAGE_BYTES	236u
+ #define SETTINGS_PAGES_MAX	16u
+ #define SETTINGS_PAGES		((sizeof(settings_t) + SETTINGS_PAGE_BYTES - 1u) / SETTINGS_PAGE_BYTES)
+diff --git a/core/ui/fmt.c b/core/ui/fmt.c
+index 81df2a74..1488ae54 100644
+--- a/core/ui/fmt.c
++++ b/core/ui/fmt.c
+@@ -219,20 +219,88 @@ void sb_compass(sbuf_t *b, uint16_t bearing)
+ 	sb_str(b, points[((bearing % 360u) * 2u + 45u) / 90u % 8u]);
+ }
+ 
+-void sb_range(sbuf_t *b, uint32_t meters, uint16_t bearing)
++#if CONFIG_UNITS
++bool fmt_imperial;
++#endif
++
++// Feet from meters, rounded (0.3048 m a foot)
++static int32_t feet(int32_t m)
++{
++	return (int32_t)(((int64_t)m * 10000 + (m < 0 ? -1524 : 1524)) / 3048);
++}
++
++void sb_distance(sbuf_t *b, uint32_t meters)
+ {
++	if (fmt_imperial) {
++		// Tenths of a mile, whole miles from 100; feet under what rounds to 0.1 mi (80 m, 264 ft)
++		uint32_t tenths = (uint32_t)(((uint64_t)meters * 10000u + 804672u) / 1609344u);
++		if (tenths == 0) {
++			sb_u32(b, (uint32_t)feet((int32_t)meters), 1);
++			sb_str(b, " ft");
++		} else if (tenths < 1000u) {
++			sb_u32(b, tenths / 10u, 1);
++			sb_chr(b, '.');
++			sb_u32(b, tenths % 10u, 1);
++			sb_str(b, " mi");
++		} else {
++			sb_u32(b, (tenths + 5u) / 10u, 1);
++			sb_str(b, " mi");
++		}
++		return;
++	}
+ 	if (meters < 1000u) {
+ 		sb_u32(b, meters, 1);
+-		sb_str(b, " m ");
++		sb_str(b, " m");
+ 	} else if (meters < 100000u) {
+ 		uint32_t h = (meters + 50u) / 100u;	// 0.1 km
+ 		sb_u32(b, h / 10u, 1);
+ 		sb_chr(b, '.');
+ 		sb_u32(b, h % 10u, 1);
+-		sb_str(b, " km ");
++		sb_str(b, " km");
++	} else {
++		sb_u32(b, (meters + 500u) / 1000u, 1);
++		sb_str(b, " km");
++	}
++}
++
++void sb_distance_whole(sbuf_t *b, uint32_t meters)
++{
++	if (fmt_imperial) {
++		sb_u32(b, (uint32_t)(((uint64_t)meters * 1000u + 804672u) / 1609344u), 1);
++		sb_str(b, "mi");
+ 	} else {
+ 		sb_u32(b, (meters + 500u) / 1000u, 1);
+-		sb_str(b, " km ");
++		sb_str(b, "km");
++	}
++}
++
++void sb_speed(sbuf_t *b, uint32_t kmh)
++{
++	if (fmt_imperial) {
++		sb_u32(b, (uint32_t)(((uint64_t)kmh * 1000000u + 804672u) / 1609344u), 1);
++		sb_str(b, " mph");
++	} else {
++		sb_u32(b, kmh, 1);
++		sb_str(b, " km/h");
+ 	}
++}
++
++void sb_altitude(sbuf_t *b, int32_t meters)
++{
++	sb_i32(b, fmt_imperial ? feet(meters) : meters);
++	sb_str(b, fmt_imperial ? " ft" : " m");
++}
++
++const char *fmt_radius_unit(void) { return fmt_imperial ? " mi" : " km"; }
++
++uint32_t fmt_radius_m(uint16_t radius)
++{
++	return fmt_imperial ? (uint32_t)(((uint64_t)radius * 1609344u + 500u) / 1000u) : (uint32_t)radius * 1000u;
++}
++
++void sb_range(sbuf_t *b, uint32_t meters, uint16_t bearing)
++{
++	sb_distance(b, meters);
++	sb_chr(b, ' ');
+ 	sb_compass(b, bearing);
+ }
+diff --git a/core/ui/fmt.h b/core/ui/fmt.h
+index 449db174..3a1bda7c 100644
+--- a/core/ui/fmt.h
++++ b/core/ui/fmt.h
+@@ -8,6 +8,7 @@
+ #include <stdint.h>
+ #include <stddef.h>
+ #include "hal_radio.h"
++#include "config.h"
+ 
+ // Appends to a fixed buffer, always terminated, silently truncated
+ typedef struct {
+@@ -43,7 +44,25 @@ void sb_degrees(sbuf_t *b, int32_t e7);
+ void sb_coord(sbuf_t *b, int32_t e7, char pos, char neg);
+ // The nearest of the 8 compass points to a bearing in degrees: "NE"
+ void sb_compass(sbuf_t *b, uint16_t bearing);
+-// A distance and a compass point: "850 m NE", "12.3 km S", "240 km W"
++// The units every distance, speed and altitude is shown in (Settings > Display > Units, UI_SET_UNITS): false metric,
++// true imperial. The UI sets it from the setting; the builders below read it
++#if CONFIG_UNITS
++extern bool fmt_imperial;
++#else
++#define fmt_imperial false
++#endif
++// A distance: "850 m", "12.3 km", "240 km"; imperial "420 ft" under a tenth of a mile, "7.6 mi", "150 mi"
++void sb_distance(sbuf_t *b, uint32_t meters);
++// A distance in whole kilometers or miles with no space, for tight rows: "12km", "8mi"
++void sb_distance_whole(sbuf_t *b, uint32_t meters);
++// A speed: "45 km/h", "28 mph"
++void sb_speed(sbuf_t *b, uint32_t kmh);
++// An altitude: "1250 m", "4101 ft"
++void sb_altitude(sbuf_t *b, int32_t meters);
++// A search radius picked from a list of whole kilometers or miles: its unit (" km", " mi") and its length in meters
++const char *fmt_radius_unit(void);
++uint32_t fmt_radius_m(uint16_t radius);
++// A distance and a compass point: "850 m NE", "12.3 km S", "240 km W"; imperial "7.6 mi S"
+ void sb_range(sbuf_t *b, uint32_t meters, uint16_t bearing);
+ 
+ #endif
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index 973e924a..ee3cd994 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -4602,6 +4602,16 @@ msgctxt "VALUE_3_MIN"
+ msgid "3 min"
+ msgstr "3 min"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_VALUE_UNITS_METRIC"
++msgid "Metric"
++msgstr "Métrico"
++
++#: core/ui/ui_menus.c
++msgctxt "SET_VALUE_UNITS_IMPERIAL"
++msgid "Imperial"
++msgstr "Imperial"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_VALUE_POSFMT_DEGREES"
+ msgid "Degrees"
+@@ -4977,6 +4997,11 @@ msgctxt "SET_LABEL_SCAN_CHANNEL_NUMBER"
+ msgid "Scan channel number"
+ msgstr "Número en escaneo"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_LABEL_UNITS"
++msgid "Units"
++msgstr "Unidades"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_LANGUAGE"
+ msgid "Language"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index 0f133266..64d53ff4 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -4602,6 +4602,16 @@ msgctxt "VALUE_3_MIN"
+ msgid "3 min"
+ msgstr "3 min"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_VALUE_UNITS_METRIC"
++msgid "Metric"
++msgstr "Métrique"
++
++#: core/ui/ui_menus.c
++msgctxt "SET_VALUE_UNITS_IMPERIAL"
++msgid "Imperial"
++msgstr "Impérial"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_VALUE_POSFMT_DEGREES"
+ msgid "Degrees"
+@@ -4977,6 +4997,11 @@ msgctxt "SET_LABEL_SCAN_CHANNEL_NUMBER"
+ msgid "Scan channel number"
+ msgstr "N° canal en scan"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_LABEL_UNITS"
++msgid "Units"
++msgstr "Unités"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_LANGUAGE"
+ msgid "Language"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index bcc1d67f..723e64e0 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -4602,6 +4602,16 @@ msgctxt "VALUE_3_MIN"
+ msgid "3 min"
+ msgstr "3 min"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_VALUE_UNITS_METRIC"
++msgid "Metric"
++msgstr "Metrico"
++
++#: core/ui/ui_menus.c
++msgctxt "SET_VALUE_UNITS_IMPERIAL"
++msgid "Imperial"
++msgstr "Imperiale"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_VALUE_POSFMT_DEGREES"
+ msgid "Degrees"
+@@ -4977,6 +4997,11 @@ msgctxt "SET_LABEL_SCAN_CHANNEL_NUMBER"
+ msgid "Scan channel number"
+ msgstr "N. canale in scan"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_LABEL_UNITS"
++msgid "Units"
++msgstr "Unità"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_LANGUAGE"
+ msgid "Language"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index 10b0ca7c..dbbae185 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -4604,6 +4604,16 @@ msgctxt "VALUE_3_MIN"
+ msgid "3 min"
+ msgstr "3 分钟"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_VALUE_UNITS_METRIC"
++msgid "Metric"
++msgstr "km, m"
++
++#: core/ui/ui_menus.c
++msgctxt "SET_VALUE_UNITS_IMPERIAL"
++msgid "Imperial"
++msgstr "mi, ft"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_VALUE_POSFMT_DEGREES"
+ msgid "Degrees"
+@@ -4979,6 +4999,11 @@ msgctxt "SET_LABEL_SCAN_CHANNEL_NUMBER"
+ msgid "Scan channel number"
+ msgstr "扫描时显示频道号"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_LABEL_UNITS"
++msgid "Units"
++msgstr "单位"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_LANGUAGE"
+ msgid "Language"
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index 1138d1d8..f969aa46 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -2705,6 +2705,9 @@ void ui_app_init(void)
+ 					  UI_SET_UPDOWN_HOME, UI_SET_LABEL_FIRST, UI_SET_LOW_BATTERY, UI_SET_AUTO_OFF_MIN, UI_SET_THEME, UI_SET_ACCENT,
+ 					  UI_SET_STRIP, UI_SET_VIBRATE, UI_SET_VOLUME, UI_SET_LANGUAGE,
+ 					  UI_SET_KNOB_WHEN_LOCKED, UI_SET_HOME_ZONE,
++#if CONFIG_UNITS
++					  UI_SET_UNITS,
++#endif
+ #if CONFIG_SCAN
+ 					  UI_SET_SCAN_CHANNEL_NUMBER,
+ #endif
+@@ -2823,6 +2826,9 @@ void ui_apply_setting(uint8_t id, int32_t v)
+ 	case UI_SET_HINTS: ui_st.hints = v != 0; break;
+ 	case UI_SET_LARGE_TEXT: ui_st.large_text = v != 0; break;
+ 	case UI_SET_HOME_ZONE: ui_st.home_no_zone = v == 0; break;
++#if CONFIG_UNITS
++	case UI_SET_UNITS: fmt_imperial = v == UI_UNITS_IMPERIAL; break;
++#endif
+ #if CONFIG_SCAN
+ 	case UI_SET_SCAN_CHANNEL_NUMBER: ui_st.home_no_scan_number = v == 0; break;
+ #endif
+diff --git a/core/ui/ui_aprs.c b/core/ui/ui_aprs.c
+index 38dfc82c..6820c2e8 100644
+--- a/core/ui/ui_aprs.c
++++ b/core/ui/ui_aprs.c
+@@ -693,12 +693,19 @@ static void sonde_item(uint16_t i, ui_item_t *it)
+ 	switch (i) {
+ 	case 0: sb_degrees(&b, v.lat_e7); break;
+ 	case 1: sb_degrees(&b, v.lon_e7); break;
+-	case 2: sb_i32(&b, v.altitude_m); sb_str(&b, " m"); break;
+-	case 3: sonde_decimal(&b, v.ascent_centi_ms, 100, 2); sb_str(&b, " m/s"); break;
++	case 2: sb_altitude(&b, v.altitude_m); break;
++	case 3:	// imperial: ft/s (0.3048 m a foot)
++		sonde_decimal(&b, fmt_imperial ? (int32_t)((int64_t)v.ascent_centi_ms * 10000 / 3048) : v.ascent_centi_ms,
++			100, 2);
++		sb_str(&b, fmt_imperial ? " ft/s" : " m/s");
++		break;
+ 	case 4: sb_u32(&b, v.satellites, 1); break;
+ 	case 5: sb_u32(&b, v.hour, 2); sb_chr(&b, ':'); sb_u32(&b, v.minute, 2);
+ 		sb_chr(&b, ':'); sb_u32(&b, v.second, 2); break;
+-	case 6: sonde_decimal(&b, v.temperature_centi_c, 100, 2); sb_str(&b, " C"); break;
++	case 6:	// imperial: Fahrenheit
++		sonde_decimal(&b, fmt_imperial ? v.temperature_centi_c * 9 / 5 + 3200 : v.temperature_centi_c, 100, 2);
++		sb_str(&b, fmt_imperial ? " F" : " C");
++		break;
+ 	case 7: sonde_decimal(&b, v.humidity_centi_pct, 100, 2); sb_chr(&b, '%'); break;
+ 	case 8: sonde_decimal(&b, (int32_t)v.pressure_centi_hpa, 100, 2); sb_str(&b, " hPa"); break;
+ 	case 9: sonde_decimal(&b, v.battery_deciv, 10, 1); sb_str(&b, " V"); break;
+@@ -837,8 +844,7 @@ static void station_item(uint16_t i, ui_item_t *it)
+ 		break;
+ 	case ST_SPEED:
+ 		label = TR(LABEL_SPEED, "Speed");
+-		sb_u32(&b, ((uint32_t)s.speed_kn * 1852u + 500u) / 1000u, 1);
+-		sb_str(&b, " km/h");
++		sb_speed(&b, ((uint32_t)s.speed_kn * 1852u + 500u) / 1000u);
+ 		break;
+ 	case ST_COURSE:
+ 		label = TR(APRS_LABEL_COURSE, "Course");
+diff --git a/core/ui/ui_dstar.c b/core/ui/ui_dstar.c
+index 9c3ec05a..407344de 100644
+--- a/core/ui/ui_dstar.c
++++ b/core/ui/ui_dstar.c
+@@ -78,17 +78,7 @@ static void received_item(uint16_t row, ui_item_t *it)
+ 	case DS_DISTANCE:
+ 		available = received.distance_valid;
+ 		if (available) {
+-			uint32_t m = received.distance_m;
+-			if (m < 1000u) {
+-				sb_u32(&b, m, 1);
+-				sb_str(&b, " m");
+-			} else {
+-				uint32_t tenths = (m + 50u) / 100u;
+-				sb_u32(&b, tenths / 10u, 1);
+-				sb_chr(&b, '.');
+-				sb_u32(&b, tenths % 10u, 1);
+-				sb_str(&b, " km");
+-			}
++			sb_distance(&b, received.distance_m);
+ 		}
+ 		break;
+ 	default: break;
+diff --git a/core/ui/ui_gps.c b/core/ui/ui_gps.c
+index 118efe45..2afb35e8 100644
+--- a/core/ui/ui_gps.c
++++ b/core/ui/ui_gps.c
+@@ -291,8 +291,7 @@ static void draw_status(const ui_position_t *p, int y)
+ 	// Keep the speed and coordinates above secondary data on displays with few rows.
+ 	if (p->fix && p->speed_kmh != 0xFFFFu) {
+ 		sb_init(&b, buf, sizeof buf);
+-		sb_u32(&b, p->speed_kmh, 1);
+-		sb_str(&b, " km/h");
++		sb_speed(&b, p->speed_kmh);
+ 		if (p->course != 0xFFFFu) {
+ 			sb_chr(&b, ' ');
+ 			sb_compass(&b, p->course);
+@@ -311,8 +310,7 @@ static void draw_status(const ui_position_t *p, int y)
+ 		return;
+ 	if (p->fix && p->alt_ok) {
+ 		sb_init(&b, buf, sizeof buf);
+-		sb_i32(&b, p->alt_m);
+-		sb_str(&b, " m");
++		sb_altitude(&b, p->alt_m);
+ 		if (!row(&y, TR(GPS_LABEL_ALT, "Alt"), buf, ui_col.fg))
+ 			return;
+ 	}
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index a7aee33b..2a6dcf5b 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -1215,8 +1215,8 @@ static void recent_item(uint16_t i, ui_item_t *it)
+ 		}
+ 		sb_chr(&vb, ' ');
+ 		if (r->gps_range) {	// the caller's position: how far
+-			sb_u32(&vb, (r->gps_dist_m + 500u) / 1000u, 1);
+-			sb_str(&vb, "km ");
++			sb_distance_whole(&vb, r->gps_dist_m);
++			sb_chr(&vb, ' ');
+ 		}
+ 	}
+ 	sb_age(&vb, ui_st.now_ms - r->ms);
+@@ -6034,8 +6034,7 @@ static const char *info_body(void)
+ 			if (p.alt_ok) {
+ 				sb_chr(&b, '\n');
+ 				sb_str(&b, TR(POS_BODY_ALTITUDE, "Altitude "));
+-				sb_i32(&b, p.alt_m);
+-				sb_str(&b, " m");
++				sb_altitude(&b, p.alt_m);
+ 			}
+ 		}
+ 		break;
+@@ -7759,7 +7758,10 @@ typedef struct { uint32_t meters; uint16_t zone, pos, number; } nearby_result_t;
+ static nearby_result_t nearby_results[NEARBY_MAX];
+ static uint8_t nearby_n, nearby_range = 1;
+ static bool nearby_all, nearby_fix;
++// The radius steps, in kilometers or miles as Settings > Display > Units shows them
+ static const uint16_t nearby_km[] = { 25, 50, 100, 250, 500 };
++static const uint16_t nearby_mi[] = { 15, 30, 60, 150, 300 };
++static uint16_t nearby_radius(void) { return (fmt_imperial ? nearby_mi : nearby_km)[nearby_range]; }
+ 
+ static void nearby_refresh(void)
+ {
+@@ -7787,7 +7789,7 @@ static void nearby_refresh(void)
+ 			if (!codeplug_channel_location(n, &lat, &lon))
+ 				continue;
+ 			uint32_t m = ui_svc_gps_distance(p.lat_e7, p.lon_e7, lat, lon);
+-			if (m > (uint32_t)nearby_km[nearby_range] * 1000u)
++			if (m > fmt_radius_m(nearby_radius()))
+ 				continue;
+ 			unsigned at = 0;
+ 			while (at < nearby_n && nearby_results[at].meters <= m)
+@@ -7849,8 +7851,8 @@ static void nearby_item(uint16_t i, ui_item_t *it)
+ 		break;
+ 	case 1:
+ 		str_copy(it->label, sizeof it->label, TR(NEARBY_RADIUS, "Radius"));
+-		sb_u32(&b, nearby_km[nearby_range], 1);
+-		sb_str(&b, " km");
++		sb_u32(&b, nearby_radius(), 1);
++		sb_str(&b, fmt_radius_unit());
+ 		break;
+ 	case 2:
+ 		str_copy(it->label, sizeof it->label, TR(NEARBY_REFRESH, "Refresh"));
+@@ -7865,10 +7867,7 @@ static void nearby_item(uint16_t i, ui_item_t *it)
+ 		const nearby_result_t *r = &nearby_results[i - NEARBY_ROWS];
+ 		if (!codeplug_channel_name(r->number, it->label))
+ 			str_copy(it->label, sizeof it->label, "?");
+-		sb_u32(&b, r->meters / 1000u, 1);
+-		sb_chr(&b, '.');
+-		sb_u32(&b, (r->meters % 1000u) / 100u, 1);
+-		sb_str(&b, " km");
++		sb_distance(&b, r->meters);
+ 		break;
+ 	}
+ 	}
+@@ -9200,6 +9199,10 @@ static const int16_t v_posfmt[] = { UI_POS_DEGREES, UI_POS_DMS, UI_POS_GRID,
+ 	UI_POS_UTM,
+ #endif
+ };
++#if CONFIG_UNITS
++static const int16_t v_units[] = { UI_UNITS_METRIC, UI_UNITS_IMPERIAL };
++static const tr_id_t n_units[] = { TRN(SET_VALUE_UNITS_METRIC, "Metric"), TRN(SET_VALUE_UNITS_IMPERIAL, "Imperial") };
++#endif
+ static const tr_id_t n_posfmt[] = { TRN(SET_VALUE_POSFMT_DEGREES, "Degrees"),
+ 	TRN(SET_VALUE_POSFMT_DEG_MIN_SEC, "Deg min sec"), TRN(WORD_GRID, "Grid"),
+ #if CONFIG_GPS_UTM
+@@ -9540,6 +9543,10 @@ static const set_item_t s_display[] = {
+ #if CONFIG_SCAN
+ 	TOGGLE(TRN(SET_LABEL_SCAN_CHANNEL_NUMBER, "Scan channel number"), "hide prefix zone scan name",
+ 		UI_SET_SCAN_CHANNEL_NUMBER),
++#endif
++#if CONFIG_UNITS
++	LIST(TRN(SET_LABEL_UNITS, "Units"), "metric imperial miles km feet mph distance speed altitude", UI_SET_UNITS,
++		v_units, n_units),
+ #endif
+ 	// Last, so the rows above keep their places; its search words are "language" in other languages, for a user who
+ 	// can't read the English
+diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+index e927e72b..9c428b40 100644
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -37,6 +37,8 @@
+ 
+ // Position format values stored in settings_t.pos_format.
+ enum { UI_POS_DEGREES, UI_POS_DMS, UI_POS_GRID, UI_POS_UTM };
++// UI_SET_UNITS (fmt.h fmt_imperial)
++enum { UI_UNITS_METRIC, UI_UNITS_IMPERIAL };
+ #define UI_POS_FORMAT_MAX (CONFIG_GPS_UTM ? UI_POS_UTM : UI_POS_GRID)
+ 
+ // The UI services' one radio view copy (the UI task's only; too big for its stack). A service fetches it with
+@@ -521,7 +523,8 @@ typedef enum {
+ 	// units like the VFO step: 2500 (25 kHz) or 833 (the 8.33 kHz grid)
+ 	UI_SET_AIRBAND_STEP,
+ 	UI_SET_SCAN_START, UI_SET_SCAN_RESUME, UI_SET_SCAN_HOLD,
+ 	UI_SET_ALIAS_FORMAT,
++	UI_SET_UNITS,		// UI_UNITS_*: how distances, speeds and altitudes show (Settings > Display)
+ 	UI_SET_COUNT
+ } ui_setting_t;
+ 
+diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
+index 84f3c5c0..26247c14 100644
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -333,6 +333,11 @@ int32_t ui_svc_setting_get(uint8_t id)
+ 	case UI_SET_SCAN_CHANNEL_NUMBER:
+ 		settings_read(&st);
+ 		return !(st.home_flags & SETTINGS_HOME_NO_SCAN_NUMBER);
++#if CONFIG_UNITS
++	case UI_SET_UNITS:
++		settings_read(&st);
++		return (st.home_flags & SETTINGS_HOME_IMPERIAL) ? UI_UNITS_IMPERIAL : UI_UNITS_METRIC;
++#endif
+ #if CONFIG_DMR_REPLAY
+ 	case UI_SET_DMR_REPLAY:
+ 		return ui_svc_view.dmr.replay_enabled;
+@@ -626,6 +631,14 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+ 					   st->home_flags | SETTINGS_HOME_NO_SCAN_NUMBER);
+ 		settings_end(hal_millis());
+ 		return true;
++#if CONFIG_UNITS
++	case UI_SET_UNITS:
++		st = settings_begin();
++		st->home_flags = (uint8_t)(value == UI_UNITS_IMPERIAL ? st->home_flags | SETTINGS_HOME_IMPERIAL :
++					   st->home_flags & ~SETTINGS_HOME_IMPERIAL);
++		settings_end(hal_millis());
++		return true;
++#endif
+ #if CONFIG_DMR_REPLAY
+ 	case UI_SET_DMR_REPLAY:
+ 		return (value == 0 || ui_svc_view.dmr.codec) &&
+diff --git a/docs/build-config.md b/docs/build-config.md
+index 181b0d9b..0c677162 100644
+--- a/docs/build-config.md
++++ b/docs/build-config.md
+@@ -186,6 +186,7 @@ below are for an STM32F4 radio.
+ | `CONFIG_CHANNEL_LIST` | y | the hub's Channels list: every codeplug channel by number, and a channel's settings (`docs/spec/ui.md` 2) |
+ | `CONFIG_CHANNEL_EDIT` | = `CHANNEL_LIST` | editing a channel on the radio, New channel from current settings, keypad text entry (`docs/spec/ui.md` 2.1). Needs `CONFIG_CHANNEL_LIST`; without it the channel's settings are read only |
+ | `CONFIG_VOLUME_BAR` | y | the volume bar over the screen for 3 s when a knob the MCU reads turns (`docs/spec/radio-features.md` 4.2). About 0.3 KB flash. Off, turning the knob shows nothing |
++| `CONFIG_UNITS` | n | Settings > Display > Units: distances, speeds and altitudes in miles, mph and feet as well as metric (`docs/spec/ui.md`). About 0.9 KB flash. Off, everything shows metric and the row is gone |
+ | `CONFIG_ZONE_EDIT` | = `CHANNEL_EDIT` | the zone editor in a zone's list: add, move, copy here and remove channels; rename, copy and delete zones (`docs/spec/ui.md` 2.2). Needs `CONFIG_CHANNEL_EDIT`; without it a zone's list only goes to its channels |
+ | `CONFIG_CONTACT_EDIT` | = `CHANNEL_EDIT` and `DMR` | the contact editor: a new contact from Find's Create contact or Save as contact in actions (`docs/spec/ui.md` 2.4). Needs `CONFIG_CHANNEL_EDIT` and `CONFIG_DMR`; without it contacts come only from a CPS |
+ | `CONFIG_KEY_ASSIGN` | y | key assignment: Settings > Keys and the codeplug's quick-key slots say what the board's programmable keys do (`docs/spec/ui.md` 3.1) |
+diff --git a/docs/spec/settings-store.md b/docs/spec/settings-store.md
+index b4da4ca6..48adb705 100644
+--- a/docs/spec/settings-store.md
++++ b/docs/spec/settings-store.md
+@@ -177,7 +177,7 @@ callsign. The own DMR ID is always the codeplug's.
+ | scan limits and LEDs | Page 1 appends `rs_led_mode` (default, scan amber, off) and both optional VFO limits in Hz. Zero keeps the original indicators and scans the entire current band. |
+ | VFO DMR privacy | Page 1 appends the Basic/Enhanced type for each VFO. Older saves use the legacy selection. |
+ | D-STAR TX tone | Page 1 reuses `reserved_fm_mdc` as `dstar_tx_eq`: 0 Normal, 1 Low cut, 2 Bright. Zero in older records and unknown values use Normal. The field stays present without D-STAR; its size and every following offset are unchanged. |
+-| Home appearance | Page 1 uses two reserved bytes after `rs_permit_style` for `home_flags` (zone hidden, compact dual watch, and channel number hidden during zone scan) and `home_text_color` (a palette index). An older record keeps the original appearance. |
++| Home appearance | Page 1 uses two reserved bytes after `rs_permit_style` for `home_flags` (zone hidden, compact dual watch, channel number hidden during zone scan, the black-orange and night-green themes in bits 3 and 4, and imperial units, bit 5 `SETTINGS_HOME_IMPERIAL`) and `home_text_color` (a palette index). An older record keeps the original appearance. |
+ | Black/orange theme | `home_flags` bit 3 selects theme 4. The original theme byte keeps its two palette bits and the crash-contact bits above them; theme 4 stores Dark in the original palette bits so older firmware has a valid fallback. `settings_theme()` and `settings_set_theme()` handle both parts. The layout and existing field offsets do not change. |
+ | Digital RX level | Page 1 uses the former `reserved_ui` byte as `digital_rx_trim`, 0 for the original level, 1–3 for attenuation, 4–5 for boost in 6 dB steps, 6 for Auto up (a gain for quiet voices) or 7 for Auto level (a gain that levels every talker). An older record or an unknown value keeps the original level, so a firmware without Auto reads 6 and 7 as 0 dB. |
+ | talk permit style | The appended `rs_permit_style` byte lets the owner pick a chirp or three beeps across modes. Zero keeps each mode's original behavior. The existing flags still store talk-permit enable and FM roger beep. |
+diff --git a/docs/spec/ui.md b/docs/spec/ui.md
+index 40ce0ceb..bae74926 100644
+--- a/docs/spec/ui.md
++++ b/docs/spec/ui.md
+@@ -111,6 +111,14 @@ independently of Large text. Pink Home can give the stored channel name priority
+ When Scan channel number is off, the standard, Centered and Pink Home layouts omit the channel number prefix
+ throughout a zone scan, including while held on a channel. The channel name can use the space the prefix occupied.
+ 
++Settings > Display > Units (`UI_SET_UNITS`, stored as `SETTINGS_HOME_IMPERIAL` in `home_flags`) picks metric or
++imperial for every distance, speed and altitude on screen. The text builders in `fmt.c` read `fmt_imperial`, which
++the UI sets from the setting: `sb_distance` and `sb_range` (m, 0.1 km to 100 km, whole km; imperial ft under what
++rounds to 0.1 mi, 0.1 mi to 100 mi, whole mi), `sb_distance_whole` for the call log's tight rows, `sb_speed` (km/h,
++mph) and `sb_altitude` (m, ft). The nearby channels' search radius steps through its own list in miles (15, 30, 60 ...) rather than converted kilometers; `fmt_radius_m` turns a step into meters. Positions
++on the air and in the codeplug stay metric. The row is a build option, `CONFIG_UNITS` (off by default); without it
++`fmt_imperial` is the constant `false` and every builder shows metric.
++
+ `uiSim --ellipsis` (section 7) lists what is still shortened; `uiSim --layout` fails the build on a middle ellipsis
+ with ordinary content.
+ 
+diff --git a/docs/user/17-settings.md b/docs/user/17-settings.md
+index cb2a7876..f2ef28b7 100644
+--- a/docs/user/17-settings.md
++++ b/docs/user/17-settings.md
+@@ -72,6 +72,7 @@ Some settings are on the menu before the feature behind them exists, or don't ap
+ | Home text color | Default, Red, Orange, Yellow, Teal, Light blue, Purple, Pink | Default | Changes the Home foreground without replacing transmit, receive or warning colors. The display adjusts the tint for the chosen background. | Color screens |
+ | Hide second watch pane | On, Off | Off | Home shows the selected channel and the DUAL or DW indicator. Both channels remain in the watch. | Dual watch builds |
+ | Status LEDs | Default, Scan amber, Off | Default | Gives an amber blink while a zone or VFO scan is searching, or turns the indicators off | Works |
++| Units | Metric, Imperial | Metric | How every distance, speed and altitude shows: kilometers, km/h and meters, or miles, mph and feet. Imperial gives distances in tenths of a mile (whole miles from 100), and in feet under about 0.05 mile. It covers the call log, Stations heard and APRS stations, the GPS screen, nearby channels and their search radius, the D-STAR position details, and the weather sonde (feet per second and Fahrenheit). Only the display changes: what the radio sends is the same in both. Only in firmware built with `CONFIG_UNITS`. | Works |
+ | Hint row | On, Off | On | The bottom line with key hints | Works |
+ | Talkgroup name first | On, Off | Off | Home's talk line reads "World TG 91" instead of "TG 91 World": on a small screen the name is what fits. A side key set to **TG name / number** switches it too. On radios with DMR | Works |
+ | Language | English, Español, Italiano | English, or the Radio language picked in the web installer | The language of the menus and messages. A factory reset goes back to that default. The list shows every language RadioFoundry has; one that isn't in your firmware is dimmed. Pick it when you install with the web flasher to get it ([Installing](02-installing.md)). Names, callsigns and the standard radio abbreviations (TG, CC, VFO) stay as they are | Works |
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index 6d6ac844..ac41a7ba 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -853,7 +853,7 @@ UI      := $(CORE)/ui/gfx.c $(CORE)/ui/fonts.c $(CORE)/ui/fmt.c $(CORE)/ui/i18n.
+ TESTS   += gfxTest
+ 
+ gfxTest: gfxTest.c $(UI) $(CORE)/radio/radio_am.c $(CORE)/radio/radio_bcast.c $(LANG_H) $(wildcard $(CORE)/ui/*.h $(CORE)/ui/fonts/*.inc)
+-	$(CC) $(CFLAGS) -I$(ROOT)/hal -Iout/gen -Wshadow -DGFX_INDEXED=1 -DCONFIG_NET_WEBCTL=1 -o $@ gfxTest.c $(UI) $(CORE)/radio/radio_am.c $(CORE)/radio/radio_bcast.c
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -Iout/gen -Wshadow -DGFX_INDEXED=1 -DCONFIG_NET_WEBCTL=1 -DCONFIG_UNITS=1 -o $@ gfxTest.c $(UI) $(CORE)/radio/radio_am.c $(CORE)/radio/radio_bcast.c
+ 
+ TESTS += gfxSplashTest
+ gfxSplashTest: gfxTest.c $(UI) $(CORE)/radio/radio_am.c $(CORE)/radio/radio_bcast.c $(LANG_H) $(wildcard $(CORE)/ui/*.h $(CORE)/ui/fonts/*.inc)
+@@ -890,7 +890,7 @@ UIAPP   := $(UI) $(CORE)/ui/ui_app.c $(CORE)/ui/ui_menus.c $(CORE)/ui/ui_find.c
+ ABOUT_H := out/gen/rfoundry_about.h
+ $(shell python3 $(ROOT)/tools/gen_about.py $(ROOT)/AUTHORS $(ROOT)/platform/stm32f4/THIRD_PARTY $(ABOUT_H) >/dev/null)
+ UIFLAGS := -std=gnu99 -Wall -Wextra -Wno-unused-parameter -Wshadow -g $(COVFLAGS) $(SANFLAGS) -I$(CORE) -I$(ROOT)/hal -I. -Iout/gen \
+-           '-DGFX_FB_BYTES=(320u*320u*2u)' -DGFX_MAX_ROWS=320 -DCONFIG_FONT_XL=1 -DFONT_BOTH -DGFX_INDEXED=1 -DGFX_FIT_TRACE
++           '-DGFX_FB_BYTES=(320u*320u*2u)' -DGFX_MAX_ROWS=320 -DCONFIG_FONT_XL=1 -DFONT_BOTH -DGFX_INDEXED=1 -DGFX_FIT_TRACE -DCONFIG_UNITS=1
+ UIDEPS  := $(UIAPP) $(ABOUT_H) $(LANG_H) $(wildcard $(CORE)/ui/*.h $(CORE)/ui/fonts/*.inc sim/ui_sim.h)
+ uiFlowTest: UIFLAGS += -DCONFIG_M17=1
+ TESTS   += uiFlowTest uiFlowTestNoColor uiFlowTestNxdnScrambler uiSim
+diff --git a/tests/host/gfxTest.c b/tests/host/gfxTest.c
+index 743b797d..3f8a746f 100644
+--- a/tests/host/gfxTest.c
++++ b/tests/host/gfxTest.c
+@@ -703,6 +703,40 @@ int main(void)
+ 		CHECK(strcmp(age, ranges[i].want) == 0);
+ 	}
+ 
++#if CONFIG_UNITS
++	// Settings > Display > Units imperial (fmt_imperial): feet under what rounds to 0.1 mi (80.47 m), tenths of a
++	// mile under 100, whole miles from there; mph and feet for speed and altitude; whole units for tight rows
++	static const struct { uint32_t m; const char *want; } miles[] = {
++		{ 0, "0 ft N" }, { 1, "3 ft N" }, { 80, "262 ft N" }, { 81, "0.1 mi N" }, { 1609, "1.0 mi N" },
++		{ 1690, "1.1 mi N" }, { 16013, "10.0 mi N" }, { 160853, "99.9 mi N" }, { 160934, "100 mi N" },
++		{ 169000, "105 mi N" }, { 20015087, "12437 mi N" },
++	};
++	fmt_imperial = true;
++	for (size_t i = 0; i < sizeof miles / sizeof miles[0]; i++) {
++		sb_init(&b, age, sizeof age);
++		sb_range(&b, miles[i].m, 0);
++		CHECK(strcmp(age, miles[i].want) == 0);
++	}
++	sb_init(&b, age, sizeof age); sb_speed(&b, 45);
++	CHECK(strcmp(age, "28 mph") == 0);
++	sb_init(&b, age, sizeof age); sb_altitude(&b, 1250);
++	CHECK(strcmp(age, "4101 ft") == 0);
++	sb_init(&b, age, sizeof age); sb_altitude(&b, -30);
++	CHECK(strcmp(age, "-98 ft") == 0);
++	sb_init(&b, age, sizeof age); sb_distance_whole(&b, 12874);
++	CHECK(strcmp(age, "8mi") == 0);
++	CHECK(fmt_radius_m(15) == 24140u && strcmp(fmt_radius_unit(), " mi") == 0);
++	fmt_imperial = false;
++#endif
++	sb_init(&b, age, sizeof age);
++	sb_speed(&b, 45);
++	CHECK(strcmp(age, "45 km/h") == 0);
++	sb_init(&b, age, sizeof age); sb_altitude(&b, 1250);
++	CHECK(strcmp(age, "1250 m") == 0);
++	sb_init(&b, age, sizeof age); sb_distance_whole(&b, 12874);
++	CHECK(strcmp(age, "13km") == 0);
++	CHECK(fmt_radius_m(25) == 25000u && strcmp(fmt_radius_unit(), " km") == 0);
++
+ 	// 160x120 color
+ 	ui_layout_init();
+ 	render_set("160x120");
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index 7b49069a..2bd17a2e 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -3226,6 +3226,9 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
+ #endif
+ 	ui_svc_setting_set(UI_SET_HOME_ZONE, 1);
+ 	ui_svc_setting_set(UI_SET_SCAN_CHANNEL_NUMBER, 1);
++#if CONFIG_UNITS
++	ui_svc_setting_set(UI_SET_UNITS, UI_UNITS_METRIC);
++#endif
+ 	ui_svc_setting_set(UI_SET_HOME_TEXT_COLOR, 0);
+ 	ui_svc_setting_set(UI_SET_HOME_COMPACT_DUAL, 0);
+ 	ui_svc_setting_set(UI_SET_BRIGHTNESS, 100);
+@@ -3854,6 +3857,19 @@ static bool run_token(char *t, char *err, size_t len)
+ 		advance(200);
+ 		return true;
+ 	}
++#if CONFIG_UNITS
++	if (strcmp(t, "units") == 0 && arg != NULL) {	// Settings > Display > Units: metric or imperial
++		int u = strcmp(arg, "imperial") == 0 ? UI_UNITS_IMPERIAL : strcmp(arg, "metric") == 0 ? UI_UNITS_METRIC : -1;
++		if (u < 0) {
++			snprintf(err, len, "units: expected metric or imperial, got %s", arg);
++			return false;
++		}
++		ui_svc_setting_set(UI_SET_UNITS, u);
++		ui_apply_setting(UI_SET_UNITS, u);
++		changed();
++		return true;
++	}
++#endif
+ 	if (strcmp(t, "pttlocked") == 0 && arg != NULL) {	// Settings > Key lock > PTT when locked
+ 		bool on = strcmp(arg, "on") == 0;
+ 		if (!on && strcmp(arg, "off") != 0) {
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index 56ac4fcb..6dca4797 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1044,6 +1044,11 @@ static const flow_t flows[] = {
+ 	{ "S D-STAR tone low cut", "ok 7 3 up ok", "ok", "focus=D-STAR_TX_tone shows=Low_cut", 1, false },
+ 	{ "S D-STAR tone bright", "ok 7 3 up ok ok", "ok", "focus=D-STAR_TX_tone shows=Bright", 1, false },
+ 	{ "S D-STAR tone returns to Treble", "ok 7 3 up ok ok ok", "ok", "focus=D-STAR_TX_tone shows=Treble", 1, false },
++#endif
++#if CONFIG_UNITS
++	// Settings > Display > Units (fmt_imperial): metric or imperial for every distance, speed and altitude
++	{ "S units: Imperial", "ok 7 2 up up", "ok", "focus=Units shows=Imperial", 1, false },
++	{ "S units: back to Metric", "ok 7 2 up up ok", "ok", "focus=Units shows=Metric", 1, false },
+ #endif
+ 	{ "S message tone", "", "msg:9991234,Hi", "beep=2", 0, false },
+ 	// The own DMR ID (Settings > My radio, set76, the codeplug's): digits type it, OK saves, BACK takes the last digit
+@@ -2370,6 +2375,12 @@ static void gps_format_checks(void)
+ 			}
+ 		}
+ 	}
++#if CONFIG_UNITS
++	sim_reset(sim_geom_find("240x320"), SIM_MAP_K);
++	if (!sim_run("units:imperial ok 6 2 expect:screen=gps expect:shows=2_mph expect:hides=km/h", err, sizeof err)) {
++		printf("FAIL GPS speed in mph: %s\n", err); fails++;
++	}
++#endif
+ }
+ #endif
+ 
+@@ -2612,6 +2623,12 @@ static void home_options_checks(void)
+ }
+ 
+ #if CONFIG_SCAN
++// Settings > Display ends with Units (with CONFIG_UNITS), Language, then the reply window and the rest
++#if CONFIG_UNITS
++#define UNITS_UP "up "
++#else
++#define UNITS_UP ""
++#endif
+ static void scan_channel_number_checks(void)
+ {
+ 	static const struct { const char *geom; unsigned style; bool pink; } cases[] = {
+@@ -2646,7 +2663,7 @@ static void scan_channel_number_checks(void)
+ 			continue;
+ 		}
+ 		int name_height = sim_text_height(name);
+-		if (!sim_run("back ok 7 2 up up expect:focus=Scan_channel_number ok showhome wait:2000",
++		if (!sim_run("back ok 7 2 up up " UNITS_UP "expect:focus=Scan_channel_number ok showhome wait:2000",
+ 			     error, sizeof error) || ui_svc_setting_get(UI_SET_SCAN_CHANNEL_NUMBER) != 0 ||
+ 		    !sim_run("reboot expect:scanning=0", error, sizeof error) || !sim_text_height(number) ||
+ 		    !sim_run("scankey expect:scanning=1 expect:shows=SCAN", error, sizeof error) ||
+@@ -3140,6 +3157,13 @@ static void dstar_received_checks(void)
+ 		"dstarnofix expect:shows=-- expect:hides=4.8_km", err, sizeof err)) {
+ 		printf("FAIL D-STAR range needs both positions: %s\n", err); fails++;
+ 	}
++#if CONFIG_UNITS
++	sim_reset(sim_geom_find("240x320"), SIM_MAP_K);
++	if (!sim_run("dstar dlmode:dstar units:imperial dstarposition:423601000,-710000000 quick 9 up "
++		"expect:focus=Distance expect:shows=3.0_mi expect:hides=km", err, sizeof err)) {
++		printf("FAIL D-STAR range in miles: %s\n", err); fails++;
++	}
++#endif
+ 	sim_reset(sim_geom_find("240x320"), SIM_MAP_K);
+ 	if (!sim_run("dstar dlmode:dstar dstarposition:423601000,-710589000 quick 9 up "
+ 		"expect:focus=Distance expect:shows=0_m", err, sizeof err)) {

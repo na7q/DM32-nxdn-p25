@@ -1,0 +1,55 @@
+diff --git a/drivers/rf/fd6818/fd6818.c b/drivers/rf/fd6818/fd6818.c
+index 9fb7d71..6f9ba66 100644
+--- a/drivers/rf/fd6818/fd6818.c
++++ b/drivers/rf/fd6818/fd6818.c
+@@ -179,15 +179,20 @@ void fd6818_weak_rx(fd6818_t *dev, uint32_t hz, int16_t dbm)
+ 		restore_rx_gain(dev);
+ 		return;
+ 	}
+-	if (dev->weak_rx_saved != 0 || dbm > -100)
++	if (!dev->weak_rx_saved && dbm > -100)
+ 		return;
+-	if (!(fd6818_read(dev, FD6818_REG_CSS_STATUS) & FD6818_CSS_PLL_LOCK))
++	if (!(fd6818_read(dev, FD6818_REG_CSS_STATUS) & FD6818_CSS_PLL_LOCK)) {
++		restore_rx_gain(dev);
++		return;
++	}
++	if (dev->weak_rx_saved)
+ 		return;
+ 	uint16_t normal = fd6818_read(dev, FD6818_REG_GAIN);
+ 	if (normal != 0x037Eu && normal != 0x03DFu)
+ 		return;
+ 	dev->weak_rx_saved = normal;
+-	fd6818_write(dev, FD6818_REG_GAIN, normal == 0x037Eu ? 0x03BFu : 0x03FFu);
++	// Setup A also has one higher characterized gain entry. Use it only in upper UHF.
++	fd6818_write(dev, FD6818_REG_GAIN, normal == 0x037Eu && hz < 700000000u ? 0x03BFu : 0x03FFu);
+ }
+ 
+ static void write_table(fd6818_t *dev, const regval_t *t, size_t n)
+diff --git a/tests/host/fd6818Test.c b/tests/host/fd6818Test.c
+index 982b356..5b011c2 100644
+--- a/tests/host/fd6818Test.c
++++ b/tests/host/fd6818Test.c
+@@ -913,14 +913,20 @@ static void check_weak_rx(const fd6818_variant_t *v, uint16_t normal, uint16_t r
+ 	fd6818_weak_rx(&dev, 850000000u, -99);
+ 	CHECK(chip.n == before);
+ 	fd6818_weak_rx(&dev, 850000000u, -100);
+-	CHECK(chip.n == before + 1 && chip.regs[FD6818_REG_GAIN] == raised);
++	CHECK(chip.n == before + 1 && chip.regs[FD6818_REG_GAIN] == 0x03FFu);
+ 	fd6818_weak_rx(&dev, 850000000u, -120);
+ 	fd6818_weak_rx(&dev, 850000000u, -81);
+ 	CHECK(chip.n == before + 1);
+ 	fd6818_weak_rx(&dev, 850000000u, -80);
+ 	CHECK(chip.n == before + 2 && chip.regs[FD6818_REG_GAIN] == normal);
+ 	fd6818_weak_rx(&dev, 900000000u, -110);
+-	CHECK(chip.regs[FD6818_REG_GAIN] == raised);
++	CHECK(chip.regs[FD6818_REG_GAIN] == 0x03FFu);
++	chip.regs[FD6818_REG_CSS_STATUS] = 0;
++	fd6818_weak_rx(&dev, 850000000u, -108);
++	CHECK(chip.regs[FD6818_REG_GAIN] == normal);
++	chip.regs[FD6818_REG_CSS_STATUS] = FD6818_CSS_PLL_LOCK;
++	fd6818_weak_rx(&dev, 700000000u, -108);
++	CHECK(chip.regs[FD6818_REG_GAIN] == 0x03FFu);
+ 	fd6818_set_freq(&dev, 445000000u);
+ 	CHECK(chip.regs[FD6818_REG_GAIN] == normal);
+ 	fd6818_set_mode(&dev, FD6818_MODE_FM);

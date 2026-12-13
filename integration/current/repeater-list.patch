@@ -1,0 +1,4653 @@
+diff --git a/Makefile b/Makefile
+index dec650d8..4d4b440c 100644
+--- a/Makefile
++++ b/Makefile
+@@ -159,6 +159,14 @@ ifneq ($(CONFIG_POSITION),y)
+ APP_SRC += core/position/nmea.c
+ endif
+ endif
++# The repeater list measures distances with the APRS geometry too
++ifeq ($(CONFIG_REPEATER_LIST),y)
++ifneq ($(CONFIG_APRS),y)
++ifneq ($(CONFIG_DSTAR),y)
++APP_SRC += core/aprs/aprs_fmt.c
++endif
++endif
++endif
+ ifneq ($(CONFIG_CW),y)
+ APP_SRC := $(filter-out core/radio/cw_rx.c core/radio/cw_audio.c,$(APP_SRC))
+ endif
+@@ -400,7 +408,8 @@ $(shell python3 tools/gen_about.py AUTHORS platform/$(PLATFORM)/THIRD_PARTY $(BU
+ # changed. A failure stops the build: the old tables would link without a word
+ I18N_OMIT := $(if $(filter y,$(CONFIG_MONITOR_SCAN)),,--without-monitor-scan) \
+              $(if $(filter y,$(CONFIG_CW)),,--without-cw) \
+-             $(if $(filter y,$(CONFIG_DMR_NETWORKS)),,--without-dmr-networks)
++             $(if $(filter y,$(CONFIG_DMR_NETWORKS)),,--without-dmr-networks) \
++             $(if $(filter y,$(CONFIG_REPEATER_LIST)),,--without-repeater-list)
+ I18N_GEN := $(shell python3 tools/i18n.py --gen $(BUILD)/gen/lang_tables.h $(I18N_OMIT) || echo i18n-failed)
+ ifneq ($(filter i18n-failed,$(I18N_GEN)),)
+ $(error tools/i18n.py --gen failed (above))
+diff --git a/config/features.mk b/config/features.mk
+index abbfff97..a82b7db1 100644
+--- a/config/features.mk
++++ b/config/features.mk
+@@ -222,6 +222,10 @@ CONFIG_CHANNEL_LIST ?= y
+ # editing a channel on the radio, New channel from current settings, keypad text entry (docs/spec/ui.md 2.1): with
+ # the Channels list
+ CONFIG_CHANNEL_EDIT ?= $(CONFIG_CHANNEL_LIST)
++# the repeater list: repeaters with positions, frequencies and modes in a file of their own in the data flash, found
++# near the GPS position or by call sign or name, tried on the VFO and added to the channels (Tools > Repeaters;
++# core/codeplug/rpt_list.c, core/ui/ui_rpt.c, docs/spec/repeater-list.md). Needs the channel editor
++CONFIG_REPEATER_LIST ?= n
+ # the zone editor in a zone's list: add, move, copy here, remove channels; rename, copy, delete zones (docs/spec/ui.md
+ # 2.2): with the channel editor
+ CONFIG_ZONE_EDIT ?= $(CONFIG_CHANNEL_EDIT)
+@@ -384,7 +388,7 @@ CONFIG_GPS_UTM ?= $(CONFIG_GPS_SKY)
+ 
+ FEATURES := USB_SERIAL_REQUEST FM SUBTONE TONE_SCAN DMR DMR_NETWORKS DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_TMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_TRUNK_TX DMR_TRUNK_SUPL DMR_TRUNK_GW VOICE_CAPTURE DMR_REPLAY DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_WEBCTL NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP TFTP_IDDB IDDB_COMPACT DMR_CONTROL_STATION SNMP SFR SFR_DUALPATH_RX SFR_CWID TASK_STACKS \
+ 	USB HOSTLINK USB_NETWORK NET_PPP HOTSPOT HOTSPOT_SPLIT DEBUGLINK CPS_OPENFW CPS_FAST VFO VFO_FM VFO_DMR DIAG BACKLIGHT_TEST FONT_XL FONT_AA FONT_BIG LANG_ES LANG_IT LANG_FR LANG_ZH LANG_DEFAULT_ES LANG_DEFAULT_IT LANG_DEFAULT_FR LANG_DEFAULT_ZH UI_COLOR UI_SETTINGS STARTUP_PIN SCAN DUAL_WATCH BEEP DIGITAL_RX_TRIM FM_TX_TONES DTMF \
+-	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF M17 DSTAR AIR_RAW UI_KAWAII MDC1200
++	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF M17 DSTAR AIR_RAW UI_KAWAII MDC1200 REPEATER_LIST
+ 
+ FEATURES += P25_ADP
+ # The panel's width in pixels: the display class the board's board.toml names (hardware.gallery = "160x128", the width
+diff --git a/core/codeplug/dmr_iddb.c b/core/codeplug/dmr_iddb.c
+index bf5c25d6..c0627861 100644
+--- a/core/codeplug/dmr_iddb.c
++++ b/core/codeplug/dmr_iddb.c
+@@ -72,8 +72,9 @@ static uint32_t room_end(void)
+ 	if (board.flash->map != NULL && board.flash->map->openfw_end < end) {
+ 		end = board.flash->map->openfw_end;
+ 	}
+-#if CONFIG_DMR_NETWORKS
+-	// The network directories' file takes the top of the area (net_dir.h net_dir_base, the same rule)
++#if CONFIG_DMR_NETWORKS || CONFIG_REPEATER_LIST
++	// The network directories' file and the repeater list take the top of the area (net_dir.h net_dir_base,
++	// rpt_list.c base: the same rule)
+ 	if (board.flash->map != NULL && (end % NET_DIR_PAGE) == 0u &&
+ 	    end >= board.flash->map->openfw_flash + 2u * NET_DIR_SIZE) {
+ 		end -= NET_DIR_SIZE;
+diff --git a/core/codeplug/rpt_list.c b/core/codeplug/rpt_list.c
+new file mode 100644
+index 00000000..0ab2714b
+--- /dev/null
++++ b/core/codeplug/rpt_list.c
+@@ -0,0 +1,500 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// The repeater list (see rpt_list.h, docs/spec/repeater-list.md): read in place, a few octets a step. Nothing of the
++// list is kept in RAM but its header.
++#include <string.h>
++#include "codeplug/rpt_list.h"
++#include "codeplug/net_dir.h"
++#include "aprs/aprs_fmt.h"	// aprs_distance_m, aprs_bearing_deg
++#include "board.h"
++
++#if CONFIG_REPEATER_LIST
++
++#define HEAD		64u
++#define REC		24u
++#define BANDS		180u
++#define SPLIT_NONE	(-0x8000)
++#define FREQ_UNIT	125u
++#define SPLIT_UNIT	1250
++#define F_EXACT		0x01u
++#define F_OFF_AIR	0x02u
++#define TONE_SHIFT	2u
++#define F_DCS_INV	0x10u
++#define F_CC		0x20u
++#define CHUNK		4u	// records read at once by a pass over the whole list (on the caller's stack)
++
++// The file's tone tables (docs/spec/repeater-list.md 2): CTCSS in Hz x 10, DCS codes as written (octal digits)
++static const uint16_t ctcss[51] = {
++	670, 693, 719, 744, 770, 797, 825, 854, 885, 915, 948, 974, 1000, 1035, 1072, 1109, 1148, 1188, 1230, 1273,
++	1318, 1365, 1413, 1462, 1500, 1514, 1567, 1598, 1622, 1655, 1679, 1713, 1738, 1773, 1799, 1835, 1862, 1899,
++	1928, 1966, 1995, 2035, 2065, 2107, 2181, 2257, 2291, 2336, 2418, 2503, 2541,
++};
++static const uint16_t dcs[104] = {
++	023, 025, 026, 031, 032, 036, 043, 047, 051, 053, 054, 065, 071, 072, 073, 074, 0114, 0115, 0116, 0122, 0125,
++	0131, 0132, 0134, 0143, 0145, 0152, 0155, 0156, 0162, 0165, 0172, 0174, 0205, 0212, 0223, 0225, 0226, 0243,
++	0244, 0245, 0246, 0251, 0252, 0255, 0261, 0263, 0265, 0266, 0271, 0274, 0306, 0311, 0315, 0325, 0331, 0332,
++	0343, 0346, 0351, 0356, 0364, 0365, 0371, 0411, 0412, 0413, 0423, 0431, 0432, 0445, 0446, 0452, 0454, 0455,
++	0462, 0464, 0465, 0466, 0503, 0506, 0516, 0523, 0526, 0532, 0546, 0565, 0606, 0612, 0624, 0627, 0631, 0632,
++	0654, 0662, 0664, 0703, 0712, 0723, 0731, 0732, 0734, 0743, 0754,
++};
++static const char alphabet[41] = " -./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
++
++static struct {
++	bool checked, valid;
++	const uint8_t *mem;	// rpt_list_use_mem
++	uint32_t mem_len;
++	uint16_t count, names;
++	uint32_t built, off_band, off_recs, off_calls, off_names, off_pool, size;
++	char source[17];
++} ls;
++
++static uint32_t le(const uint8_t *b, unsigned n)
++{
++	uint32_t v = 0;
++	while (n-- > 0u)
++		v = (v << 8) | b[n];
++	return v;
++}
++
++static int32_t s24(const uint8_t *b)
++{
++	uint32_t v = le(b, 3);
++	return (v & 0x800000u) ? (int32_t)(v | 0xFF000000u) : (int32_t)v;
++}
++
++// The area: the top RPT_LIST_SIZE of the network directories' area (net_dir.h, the same rule as net_dir_base, so
++// the ID database leaves both alone: dmr_iddb.c room_end)
++static uint32_t base(void)
++{
++	if (board.flash == NULL || board.flash->size == 0 || board.flash->map == NULL)
++		return 0;
++	const hal_flash_map_t *m = board.flash->map;
++	uint32_t end = m->openfw_end < board.flash->size ? m->openfw_end : board.flash->size;
++	if (end < m->openfw_flash + 2u * NET_DIR_SIZE || (end % NET_DIR_PAGE) != 0u)
++		return 0;
++	return end - RPT_LIST_SIZE;
++}
++
++static bool rd(uint32_t off, void *buf, uint32_t len)
++{
++	if (ls.mem != NULL) {
++		if (off > ls.mem_len || len > ls.mem_len - off)
++			return false;
++		memcpy(buf, ls.mem + off, len);
++		return true;
++	}
++	uint32_t b = base();
++	return b != 0u && off <= RPT_LIST_SIZE && len <= RPT_LIST_SIZE - off && board.flash->read(b + off, buf, len);
++}
++
++static uint32_t crc32(uint32_t crc, const uint8_t *p, uint32_t n)
++{
++	crc = ~crc;
++	while (n-- > 0u) {
++		crc ^= *p++;
++		for (int k = 0; k < 8; k++)
++			crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
++	}
++	return ~crc;
++}
++
++bool rpt_list_init(void)
++{
++	uint8_t h[HEAD];
++	const uint8_t *mem = ls.mem;
++	uint32_t mem_len = ls.mem_len;
++	memset(&ls, 0, sizeof ls);
++	ls.mem = mem;
++	ls.mem_len = mem_len;
++	ls.checked = true;
++	uint32_t room = ls.mem != NULL ? ls.mem_len : RPT_LIST_SIZE;
++	if (!rd(0, h, HEAD) || memcmp(h, "RLst", 4) != 0 || h[4] != 1u || h[5] != HEAD)
++		return false;
++	uint32_t count = le(&h[8], 4), size = le(&h[40], 4), crc = le(&h[44], 4);
++	ls.off_band = le(&h[16], 4);
++	ls.off_recs = le(&h[20], 4);
++	ls.off_calls = le(&h[24], 4);
++	ls.off_names = le(&h[28], 4);
++	ls.off_pool = le(&h[32], 4);
++	ls.names = (uint16_t)le(&h[36], 2);
++	if (count > 0xFFFFu || size > room || size < HEAD || ls.off_band + 2u * (BANDS + 1u) > size ||
++	    ls.off_recs + REC * count > size || ls.off_calls + 2u * count > size || ls.off_names + 3u * ls.names > size ||
++	    ls.off_pool > size)
++		return false;
++	uint32_t c = 0;
++	uint8_t buf[64];
++	for (uint32_t at = HEAD; at < size; at += sizeof buf) {
++		uint32_t n = size - at < sizeof buf ? size - at : (uint32_t)sizeof buf;
++		if (!rd(at, buf, n))
++			return false;
++		c = crc32(c, buf, n);
++	}
++	if (c != crc)
++		return false;
++	ls.count = (uint16_t)count;
++	ls.size = size;
++	ls.built = le(&h[12], 4);
++	for (unsigned i = 0; i < 16u; i++)
++		ls.source[i] = (h[48 + i] >= 0x20u && h[48 + i] < 0x7Fu) ? (char)h[48 + i] : '\0';
++	ls.source[16] = '\0';
++	ls.valid = true;
++	return true;
++}
++
++void rpt_list_use_mem(const uint8_t *data, uint32_t len)
++{
++	ls.mem = data;
++	ls.mem_len = data != NULL ? len : 0;
++	(void)rpt_list_init();
++}
++
++static bool ready(void)
++{
++	if (!ls.checked)
++		(void)rpt_list_init();
++	return ls.valid;
++}
++
++uint16_t rpt_list_count(void)
++{
++	return ready() ? ls.count : 0;
++}
++
++uint32_t rpt_list_built(void)
++{
++	return ready() ? ls.built : 0;
++}
++
++const char *rpt_list_source(void)
++{
++	return ready() ? ls.source : "";
++}
++
++// Degrees x 10^7 of the file's 24-bit units: latitude 90 / 2^23, longitude 180 / 2^23
++static int32_t lat_e7_of(int32_t raw)
++{
++	return (int32_t)(((int64_t)raw * 900000000) / 8388608);
++}
++
++static int32_t lon_e7_of(int32_t raw)
++{
++	return (int32_t)(((int64_t)raw * 1800000000) / 8388608);
++}
++
++static int32_t lon_raw_of(int64_t e7)
++{
++	int64_t r = e7 * 8388608 / 1800000000;
++	return r > 0x7FFFFF ? 0x7FFFFF : r < -0x7FFFFF ? -0x7FFFFF : (int32_t)r;
++}
++
++static void call_text(const uint8_t *b, char out[RPT_LIST_CALL + 1])
++{
++	uint64_t v = 0;
++	for (unsigned i = 0; i < 6u; i++)
++		v = (v << 8) | b[i];
++	for (int i = RPT_LIST_CALL - 1; i >= 0; i--) {
++		out[i] = alphabet[v % 40u];
++		v /= 40u;
++	}
++	out[RPT_LIST_CALL] = '\0';
++	for (int i = RPT_LIST_CALL - 1; i >= 0 && out[i] == ' '; i--)
++		out[i] = '\0';
++}
++
++static bool name_of(uint16_t n, char *out, size_t len)
++{
++	uint8_t o[3], l;
++	out[0] = '\0';
++	if (n >= ls.names || !rd(ls.off_names + 3u * n, o, 3) || !rd(ls.off_pool + le(o, 3), &l, 1))
++		return false;
++	if (l > RPT_LIST_NAME_MAX)
++		l = RPT_LIST_NAME_MAX;
++	if ((size_t)l >= len)
++		l = (uint8_t)(len - 1u);
++	if (!rd(ls.off_pool + le(o, 3) + 1u, out, l))
++		return false;
++	out[l] = '\0';
++	return true;
++}
++
++static void decode(uint16_t i, const uint8_t *r, rpt_t *out)
++{
++	memset(out, 0, sizeof *out);
++	out->index = i;
++	out->lat_e7 = lat_e7_of(s24(r));
++	out->lon_e7 = lon_e7_of(s24(r + 3));
++	out->rx_hz = le(r + 6, 3) * FREQ_UNIT;
++	int16_t split = (int16_t)le(r + 9, 2);
++	out->tx_hz = split == SPLIT_NONE ? 0 : (uint32_t)((int32_t)out->rx_hz + split * SPLIT_UNIT);
++	call_text(r + 11, out->call);
++	out->modes = r[17];
++	uint8_t flags = r[21], tone = r[18], kind = (uint8_t)((flags >> TONE_SHIFT) & 3u);
++	out->tone.type = TONE_NONE;
++	if (tone != 0 && kind == 3u && tone <= 104u) {
++		out->tone.type = (flags & F_DCS_INV) ? TONE_DCS_INV : TONE_DCS;
++		out->tone.value = dcs[tone - 1u];
++	} else if (tone != 0 && (kind == 1u || kind == 2u) && tone <= 51u) {
++		out->tone.type = TONE_CTCSS;
++		out->tone.value = ctcss[tone - 1u];
++		out->tsql = kind == 2u;
++	}
++	uint16_t code = (uint16_t)le(r + 19, 2);
++	out->cc = (flags & F_CC) ? (int8_t)(code & 0x0Fu) : -1;
++	out->nac = (uint16_t)(code >> 4);
++	out->exact = (flags & F_EXACT) != 0;
++	out->off_air = (flags & F_OFF_AIR) != 0;
++	(void)name_of((uint16_t)le(r + 22, 2), out->name, sizeof out->name);
++}
++
++bool rpt_list_get(uint16_t i, rpt_t *out)
++{
++	uint8_t r[REC];
++	if (!ready() || i >= ls.count || !rd(ls.off_recs + REC * i, r, REC))
++		return false;
++	decode(i, r, out);
++	return true;
++}
++
++static bool lon_raw_at(uint16_t i, int32_t *raw)
++{
++	uint8_t b[3];
++	if (!rd(ls.off_recs + REC * i + 3u, b, 3))
++		return false;
++	*raw = s24(b);
++	return true;
++}
++
++static uint16_t band_start(unsigned b)
++{
++	uint8_t v[2];
++	return rd(ls.off_band + 2u * b, v, 2) ? (uint16_t)le(v, 2) : ls.count;
++}
++
++// Insert h into hits (n of max, nearest first)
++static uint16_t keep_nearest(rpt_hit_t *hits, uint16_t n, uint16_t max, const rpt_hit_t *h)
++{
++	uint16_t at = n;
++	while (at > 0 && hits[at - 1u].m > h->m)
++		at--;
++	if (at >= max)
++		return n;
++	if (n < max)
++		n++;
++	for (uint16_t j = (uint16_t)(n - 1u); j > at; j--)
++		hits[j] = hits[j - 1u];
++	hits[at] = *h;
++	return n;
++}
++
++// The band of a latitude (degrees x 10^7): floor(degrees) + 90, held to 0..179
++static int band_of(int64_t e7)
++{
++	int64_t d = e7 >= 0 ? e7 / 10000000 : -((-e7 + 9999999) / 10000000);
++	d += 90;
++	return d < 0 ? 0 : d > (int64_t)BANDS - 1 ? (int)BANDS - 1 : (int)d;
++}
++
++// cos(x) for |x| <= pi/2, good to 1e-3: enough to size a search window that is checked exactly afterwards
++static float cos_small(float x)
++{
++	float x2 = x * x;
++	return 1.0f - x2 / 2.0f + x2 * x2 / 24.0f - x2 * x2 * x2 / 720.0f;
++}
++
++uint16_t rpt_list_near(int32_t lat_e7, int32_t lon_e7, uint16_t km, uint8_t mask, rpt_hit_t *hits, uint16_t max)
++{
++	if (!ready() || max == 0 || ls.count == 0)
++		return 0;
++	// The window, a little wider than km: 1 degree of latitude is 111.2 km
++	int64_t dlat = (int64_t)km * 10000000 * 102 / (1112 * 10);
++	int64_t lo_lat = lat_e7 - dlat, hi_lat = lat_e7 + dlat;
++	int64_t far = (lat_e7 < 0 ? -lat_e7 : lat_e7) + dlat;
++	float c = far >= 900000000 ? 0.0f : cos_small((float)far * (3.14159265f / 1800000000.0f));
++	int64_t dlon = c < 0.01f ? 1800000000 : (int64_t)((float)dlat / c);
++	int lo_b = band_of(lo_lat), hi_b = band_of(hi_lat);
++	// One or two longitude windows (across 180 degrees), in the file's units
++	int32_t wa[2], wb[2];
++	unsigned windows = 1;
++	if (dlon >= 1800000000) {
++		wa[0] = -0x7FFFFF;
++		wb[0] = 0x7FFFFF;
++	} else {
++		int64_t a = lon_e7 - dlon, b = lon_e7 + dlon;
++		if (a < -1800000000) {
++			wa[0] = lon_raw_of(a + 3600000000LL); wb[0] = 0x7FFFFF;
++			wa[1] = -0x7FFFFF; wb[1] = lon_raw_of(b);
++			windows = 2;
++		} else if (b > 1800000000) {
++			wa[0] = lon_raw_of(a); wb[0] = 0x7FFFFF;
++			wa[1] = -0x7FFFFF; wb[1] = lon_raw_of(b - 3600000000LL);
++			windows = 2;
++		} else {
++			wa[0] = lon_raw_of(a);
++			wb[0] = lon_raw_of(b);
++		}
++	}
++	uint32_t limit = (uint32_t)km * 1000u;
++	uint16_t n = 0;
++	for (int band = lo_b; band <= hi_b; band++) {
++		uint16_t first = band_start((unsigned)band), last = band_start((unsigned)band + 1u);
++		if (last > ls.count)
++			last = ls.count;
++		for (unsigned w = 0; w < windows; w++) {
++			// The first record of the band at or east of the window's west edge
++			uint16_t lo = first, hi = last;
++			while (lo < hi) {
++				uint16_t mid = (uint16_t)(lo + (hi - lo) / 2u);
++				int32_t v;
++				if (!lon_raw_at(mid, &v))
++					return n;
++				if (v < wa[w])
++					lo = (uint16_t)(mid + 1u);
++				else
++					hi = mid;
++			}
++			for (uint16_t i = lo; i < last; i++) {
++				uint8_t r[REC];
++				if (!rd(ls.off_recs + REC * i, r, REC) || s24(r + 3) > wb[w])
++					break;
++				if (mask != 0 && (r[17] & mask) == 0)
++					continue;
++				int32_t la = lat_e7_of(s24(r)), lo2 = lon_e7_of(s24(r + 3));
++				rpt_hit_t h = { i, aprs_distance_m(lat_e7, lon_e7, la, lo2), 0 };
++				if (h.m > limit)
++					continue;
++				h.bearing = aprs_bearing_deg(lat_e7, lon_e7, la, lo2);
++				n = keep_nearest(hits, n, max, &h);
++			}
++		}
++	}
++	return n;
++}
++
++static char up(char c)
++{
++	return (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
++}
++
++// Whether name holds text (upper case already), case ignored
++static bool holds(const char *name, const char *text, size_t tl)
++{
++	for (size_t i = 0; name[i] != '\0'; i++) {
++		size_t k = 0;
++		while (k < tl && name[i + k] != '\0' && up(name[i + k]) == text[k])
++			k++;
++		if (k == tl)
++			return true;
++	}
++	return false;
++}
++
++static bool listed(const rpt_hit_t *hits, uint16_t n, uint16_t index)
++{
++	for (uint16_t k = 0; k < n; k++) {
++		if (hits[k].index == index)
++			return true;
++	}
++	return false;
++}
++
++// The 6-octet call sign of record i
++static bool call_at(uint16_t i, uint8_t out[6])
++{
++	return rd(ls.off_recs + REC * i + 11u, out, 6);
++}
++
++static bool index_at(uint16_t k, uint16_t *i)
++{
++	uint8_t b[2];
++	if (!rd(ls.off_calls + 2u * k, b, 2))
++		return false;
++	*i = (uint16_t)le(b, 2);
++	return *i < ls.count;
++}
++
++// A call sign text packed as the file packs it, padded with pad (space: the lowest, 'Z': the highest)
++static void call_pack(const char *text, size_t tl, char pad, uint8_t out[6])
++{
++	uint64_t v = 0;
++	for (unsigned i = 0; i < RPT_LIST_CALL; i++) {
++		char ch = i < tl ? text[i] : pad;
++		const char *p = memchr(alphabet, ch, 40);
++		v = v * 40u + (p != NULL ? (uint64_t)(p - alphabet) : 0u);
++	}
++	for (int i = 5; i >= 0; i--) {
++		out[i] = (uint8_t)v;
++		v >>= 8;
++	}
++}
++
++uint16_t rpt_list_find(const char *text, uint8_t mask, bool have_pos, int32_t lat_e7, int32_t lon_e7, rpt_hit_t *hits,
++		       uint16_t max)
++{
++	char t[RPT_LIST_NAME_MAX + 1];
++	size_t tl = 0;
++	for (; text[tl] != '\0' && tl < RPT_LIST_NAME_MAX; tl++)
++		t[tl] = up(text[tl]);
++	t[tl] = '\0';
++	while (tl > 0 && t[tl - 1u] == ' ')
++		t[--tl] = '\0';
++	if (!ready() || max == 0 || tl == 0)
++		return 0;
++	uint16_t n = 0;
++	// Call signs that start with it: the index's range from the text padded low to the text padded high
++	if (tl <= RPT_LIST_CALL) {
++		uint8_t lo_key[6], hi_key[6], c[6];
++		call_pack(t, tl, ' ', lo_key);
++		call_pack(t, tl, 'Z', hi_key);
++		uint16_t lo = 0, hi = ls.count, i;
++		while (lo < hi) {
++			uint16_t mid = (uint16_t)(lo + (hi - lo) / 2u);
++			if (!index_at(mid, &i) || !call_at(i, c))
++				return 0;
++			if (memcmp(c, lo_key, 6) < 0)
++				lo = (uint16_t)(mid + 1u);
++			else
++				hi = mid;
++		}
++		for (uint16_t k = lo; k < ls.count && n < max; k++) {
++			if (!index_at(k, &i) || !call_at(i, c) || memcmp(c, hi_key, 6) > 0)
++				break;
++			uint8_t m;
++			if (mask != 0 && (!rd(ls.off_recs + REC * i + 17u, &m, 1) || (m & mask) == 0))
++				continue;
++			hits[n++] = (rpt_hit_t){ i, UINT32_MAX, 0 };
++		}
++	}
++	// Names that hold it: a pass over the records, a name read once for a run of records that share it
++	uint16_t last_name = 0xFFFFu;
++	bool last_match = false;
++	for (uint16_t at = 0; at < ls.count && n < max; at = (uint16_t)(at + CHUNK)) {
++		uint8_t r[REC * CHUNK];
++		uint16_t left = (uint16_t)(ls.count - at), k = left < CHUNK ? left : (uint16_t)CHUNK;
++		if (!rd(ls.off_recs + REC * at, r, REC * k))
++			break;
++		for (uint16_t j = 0; j < k && n < max; j++) {
++			const uint8_t *p = r + REC * j;
++			uint16_t nm = (uint16_t)le(p + 22, 2);
++			if (nm != last_name) {
++				char name[RPT_LIST_NAME_MAX + 1];
++				last_name = nm;
++				last_match = name_of(nm, name, sizeof name) && holds(name, t, tl);
++			}
++			if (last_match && (mask == 0 || (p[17] & mask) != 0) && !listed(hits, n, (uint16_t)(at + j)))
++				hits[n++] = (rpt_hit_t){ (uint16_t)(at + j), UINT32_MAX, 0 };
++		}
++	}
++	if (have_pos) {
++		for (uint16_t k = 0; k < n; k++) {
++			uint8_t r[6];
++			if (rd(ls.off_recs + REC * hits[k].index, r, 6)) {
++				int32_t la = lat_e7_of(s24(r)), lo2 = lon_e7_of(s24(r + 3));
++				hits[k].m = aprs_distance_m(lat_e7, lon_e7, la, lo2);
++				hits[k].bearing = aprs_bearing_deg(lat_e7, lon_e7, la, lo2);
++			}
++		}
++	}
++	return n;
++}
++
++#endif
+diff --git a/core/codeplug/rpt_list.h b/core/codeplug/rpt_list.h
+new file mode 100644
+index 00000000..68b34a77
+--- /dev/null
++++ b/core/codeplug/rpt_list.h
+@@ -0,0 +1,74 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// The repeater list (docs/spec/repeater-list.md): repeaters with their positions, frequencies and modes, in a file of
++// its own in the data flash (the top RPT_LIST_SIZE of the network directories' area), read in place. Not part of the
++// codeplug: it is loaded on its own (tools/net_write.py repeaters) and the radio only reads it. The UI finds the
++// repeaters near a position, or by the start of a call sign or a part of a name; a repeater is tried and added to the
++// channels from there (core/ui/ui_rpt.c).
++#ifndef RPT_LIST_H
++#define RPT_LIST_H
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include "config.h"
++#include "hal_radio.h"	// subtone_t
++
++#define RPT_LIST_SIZE		0x20000u	// 128 KB: the top of NET_DIR_SIZE's area (net_dir.h)
++#define RPT_LIST_CALL		8		// call sign characters (D-STAR: the module letter is the 8th)
++#define RPT_LIST_NAME_MAX	24
++
++// Modes (the record's octet 17)
++#define RPT_FM		0x01u
++#define RPT_DSTAR	0x02u
++#define RPT_DMR		0x04u
++#define RPT_P25		0x08u
++#define RPT_NXDN	0x10u
++#define RPT_YSF		0x20u
++#define RPT_M17		0x40u
++#define RPT_OTHER	0x80u
++
++#if CONFIG_REPEATER_LIST
++typedef struct {
++	uint16_t index;			// the record's number in the file
++	int32_t lat_e7, lon_e7;		// degrees x 10^7
++	uint32_t rx_hz;			// what the radio receives: the repeater's output
++	uint32_t tx_hz;			// what the radio sends: its input; 0 = not listed (cross band)
++	char call[RPT_LIST_CALL + 1];	// trailing spaces dropped; "" for an entry listed by its name only
++	char name[RPT_LIST_NAME_MAX + 1];
++	uint8_t modes;			// RPT_* bits
++	subtone_t tone;			// FM: the tone to send (TONE_NONE when none)
++	bool tsql;			// FM: the repeater sends the tone too (tone squelch on receive)
++	int8_t cc;			// DMR color code or M17 CAN, -1 not listed
++	uint16_t nac;			// P25 NAC, 0 not listed
++	bool exact;			// the position is the site's (else a town's)
++	bool off_air;			// listed as off the air
++} rpt_t;
++
++// A search's hit: the record and how far (meters) and which way (degrees) it is; distance UINT32_MAX = not measured
++typedef struct {
++	uint16_t index;
++	uint32_t m;
++	uint16_t bearing;
++} rpt_hit_t;
++
++// Read the header again (after a write, or at start). False: no list
++bool rpt_list_init(void);
++// Read the list from memory instead of the flash (the simulator, host tests); NULL goes back to the flash
++void rpt_list_use_mem(const uint8_t *data, uint32_t len);
++// Repeaters in the list (0 without one), when it was built (Unix seconds) and its source label ("" none)
++uint16_t rpt_list_count(void);
++uint32_t rpt_list_built(void);
++const char *rpt_list_source(void);
++// Record i. False: no such record (or a read failed)
++bool rpt_list_get(uint16_t i, rpt_t *out);
++// The repeaters within km of (lat, lon) that have one of the modes in mask (0 = any), nearest first, at most max of
++// them. Returns how many were put in hits
++uint16_t rpt_list_near(int32_t lat_e7, int32_t lon_e7, uint16_t km, uint8_t mask, rpt_hit_t *hits, uint16_t max);
++// The repeaters whose call sign starts with text, then those whose name holds it (case ignored), at most max. With
++// a position (have_pos), each hit's distance is filled in. Returns how many were put in hits
++uint16_t rpt_list_find(const char *text, uint8_t mask, bool have_pos, int32_t lat_e7, int32_t lon_e7, rpt_hit_t *hits,
++		       uint16_t max);
++#endif
++
++#endif
+diff --git a/core/config.h b/core/config.h
+index 36754e42..a908161e 100644
+--- a/core/config.h
++++ b/core/config.h
+@@ -256,6 +256,9 @@
+ #ifndef CONFIG_CHANNEL_EDIT
+ #define CONFIG_CHANNEL_EDIT		CONFIG_CHANNEL_LIST
+ #endif
++#ifndef CONFIG_REPEATER_LIST
++#define CONFIG_REPEATER_LIST		0
++#endif
+ #ifndef CONFIG_VOLUME_BAR
+ #define CONFIG_VOLUME_BAR		1
+ #endif
+@@ -592,6 +595,9 @@
+ #if CONFIG_IDDB_COMPACT && !CONFIG_DMR
+ #error "CONFIG_IDDB_COMPACT needs CONFIG_DMR"
+ #endif
++#if CONFIG_REPEATER_LIST && !CONFIG_CHANNEL_EDIT
++#error "CONFIG_REPEATER_LIST needs CONFIG_CHANNEL_EDIT"
++#endif
+ #if CONFIG_DMR_NETWORKS && !CONFIG_DMR
+ #error "CONFIG_DMR_NETWORKS needs CONFIG_DMR"
+ #endif
+diff --git a/core/dstar/radio_dstar.c b/core/dstar/radio_dstar.c
+index b74792a6..eda97752 100644
+--- a/core/dstar/radio_dstar.c
++++ b/core/dstar/radio_dstar.c
+@@ -535,6 +535,27 @@ bool radio_dstar_set_tx_route(const channel_t *channel, uint16_t number)
+ 	return radio && dstar_channel_route(number, channel, &radio->header);
+ }
+ 
++#if CONFIG_REPEATER_LIST
++bool radio_dstar_set_tx_repeater(const char rpt1[8], const char rpt2[8])
++{
++	if (!radio)
++		return false;
++	dstar_header_t *h = &radio->header;
++	bool routed = false;
++	for (unsigned i = 0; i < 8; i++)
++		routed = routed || (rpt1[i] != ' ' && rpt1[i] != '\0');
++	memset(h->flags, 0, sizeof h->flags);
++	h->flags[0] = routed ? DSTAR_FLAG_REPEATER : 0u;
++	for (unsigned i = 0; i < 8; i++) {
++		h->rpt1[i] = routed && rpt1[i] != '\0' ? (uint8_t)rpt1[i] : (uint8_t)(routed ? ' ' : "DIRECT  "[i]);
++		h->rpt2[i] = routed && rpt2[i] != '\0' ? (uint8_t)rpt2[i] : (uint8_t)(routed ? ' ' : "DIRECT  "[i]);
++	}
++	memcpy(h->ur, "CQCQCQ  ", 8);
++	memset(h->suffix, ' ', sizeof h->suffix);
++	return true;
++}
++#endif
++
+ bool radio_dstar_poll(radio_dstar_view_t *view)
+ {
+ 	radio_dstar_view_t v = {0};
+diff --git a/core/dstar/radio_dstar.h b/core/dstar/radio_dstar.h
+index 4341b0b5..548190b0 100644
+--- a/core/dstar/radio_dstar.h
++++ b/core/dstar/radio_dstar.h
+@@ -32,6 +32,11 @@ bool radio_dstar_running(void);
+ bool radio_dstar_streaming(void);
+ void radio_dstar_begin(void);
+ bool radio_dstar_set_tx_route(const channel_t *channel, uint16_t number);
++#if CONFIG_REPEATER_LIST
++// The route for a repeater being tried (no stored channel: the repeater list's Try): rpt1, the repeater with its
++// module, and rpt2, its gateway, 8 characters each, to CQCQCQ; both blank (or NUL): direct. False: not running
++bool radio_dstar_set_tx_repeater(const char rpt1[8], const char rpt2[8]);
++#endif
+ void radio_dstar_end(void);
+ bool radio_dstar_poll(radio_dstar_view_t *view);
+ #if CONFIG_DMR_NETWORKS
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index fa466144..88d142de 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -498,6 +498,9 @@ typedef struct {
+ 	uint8_t leds;		// RADIO_LED_* bits: what the radio core drives its LEDs to (board.power->led)
+ 	bool vfo;		// tuning a frequency by hand rather than a channel
+ 	uint8_t vfo_index;	// which VFO: 0, or 1 the second (dual watch gives each channel its own)
++#if CONFIG_REPEATER_LIST
++	bool trying;		// a repeater from the repeater list is being tried in the VFO (radio_req_try)
++#endif
+ 	uint16_t zone_index;
+ 	uint16_t zone_pos;	// position in the zone, 0-based
+ 	uint16_t zone_size;
+@@ -705,6 +708,20 @@ void radio_req_vfo_tx(uint32_t hz);		// the VFO's TX frequency (split), 0 = simp
+ // Copy to VFO: what is in effect on the channel now (temporary changes too) becomes the VFO's own settings and the VFO
+ // opens; the channel is unchanged (docs/spec/dmr-voice.md 2.2). Nothing changes when radio_vfo_copy_check refuses
+ void radio_req_vfo_copy(void);
++#if CONFIG_REPEATER_LIST
++// Try a repeater of the repeater list (docs/spec/repeater-list.md 4): ch, a plain channel (frequencies, mode, tones,
++// colour code and timeslot; name: what Home shows), goes into the VFO for now, with talk as its DMR talk target and,
++// for D-STAR, rpt1 and rpt2 as its route (space padded; empty: direct). The VFO's own settings are put aside and
++// nothing is saved while trying. radio_req_try_end, a channel step, a zone or channel pick, the VFO key or a codeplug
++// write ends it: the VFO's own settings come back, and the channel or VFO the radio was on. False: not sent
++typedef struct {
++	channel_t ch;
++	uint32_t talk;
++	char rpt1[8], rpt2[8];
++} radio_try_t;
++bool radio_req_try(const radio_try_t *t);
++void radio_req_try_end(void);
++#endif
+ #if CONFIG_SATELLITE_TLE
+ bool radio_req_satellite_tracking(bool enabled, uint8_t record_index);
+ void radio_req_satellite_arm(void);
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index a4cf881e..91b02f04 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -8392,7 +8392,13 @@ static void air_key(radio_sm_t *sm, uint32_t now_ms, uint32_t hz)
+ 	}
+ #if CONFIG_DSTAR
+ 	// Read the active memory at PTT: a CPS or menu edit can change URCALL without a retune.
++#if CONFIG_REPEATER_LIST
++	// (a repeater being tried has no stored route: the try brings its own)
++	if (o == &radio_dstar_air && !(sm->try_on ? radio_dstar_set_tx_repeater(sm->try_rpt, sm->try_rpt + 8) :
++				       radio_dstar_set_tx_route(&sm->view.ch, air_number(sm)))) {
++#else
+ 	if (o == &radio_dstar_air && !radio_dstar_set_tx_route(&sm->view.ch, air_number(sm))) {
++#endif
+ 		deny(sm, TXDENY_REFUSED);
+ 		return;
+ 	}
+@@ -9708,6 +9714,81 @@ static void restore_vfo(radio_sm_t *sm, const settings_t *st, uint8_t idx)
+ 	sm->vfo_seeded = true;
+ }
+ 
++#if CONFIG_REPEATER_LIST
++// --- Trying a repeater of the repeater list (radio_req_try, docs/spec/repeater-list.md 4): the VFO takes it for
++// now. Its own settings wait in try_vfo, persist() saves nothing meanwhile, and try_restore puts everything back ---
++bool radio_sm_try(radio_sm_t *sm, const radio_try_t *t, uint32_t now_ms)
++{
++	if (!VFO_AVAILABLE || sm->ptt || sm->view.state == RS_TX || sm->hotspot || sm->view.scan != 0 ||
++	    !board_in_band(t->ch.rx_hz, false) || (t->ch.tx_hz != 0 && !board_in_band(t->ch.tx_hz, false))) {
++		return false;
++	}
++	if (!sm->try_on) {
++		sm->try_on = true;
++		sm->try_was_vfo = sm->view.vfo;
++		sm->try_vfo = sm->vfo_ch;
++		sm->try_vfo_seeded = sm->vfo_seeded;
++		sm->try_talk_id = sm->vfo_talk_id;
++		sm->try_talk_private = sm->vfo_talk_private;
++	}
++	channel_t *v = &sm->vfo_ch;
++	*v = t->ch;
++	v->kind = CODEPLUG_KIND_NONE;
++	v->system = CODEPLUG_SYSTEM_NONE;
++	if (v->tx_hz == 0) {
++		v->tx_hz = v->rx_hz;
++	}
++	if (v->timeslot != 1 && v->timeslot != 2) {
++		v->timeslot = 2;
++	}
++	sm->vfo_seeded = true;
++	sm->vfo_talk_id = t->talk != 0 ? t->talk : 9;
++	sm->vfo_talk_private = false;
++	memcpy(sm->try_rpt, t->rpt1, 8);
++	memcpy(sm->try_rpt + 8, t->rpt2, 8);
++	sm->view.trying = true;
++	enter_vfo(sm, now_ms);
++	// load_vfo names the VFO "VFO"; Home shows the repeater's call while trying
++	memcpy(sm->view.ch.name, t->ch.name, sizeof(sm->view.ch.name));
++	sm->view.ch.name[sizeof(sm->view.ch.name) - 1u] = '\0';
++	changed(sm);
++	return true;
++}
++
++// The VFO's own settings back, and view.vfo as it was before the try; the caller retunes (or reload() does). False:
++// no try was on
++static bool try_restore(radio_sm_t *sm)
++{
++	if (!sm->try_on) {
++		return false;
++	}
++	sm->try_on = false;
++	sm->view.trying = false;
++	sm->vfo_ch = sm->try_vfo;
++	sm->vfo_seeded = sm->try_vfo_seeded;
++	sm->vfo_talk_id = sm->try_talk_id;
++	sm->vfo_talk_private = sm->try_talk_private;
++	memset(sm->try_rpt, 0, sizeof(sm->try_rpt));
++	return true;
++}
++
++// End the try: back on the VFO's own settings, or on the channel the radio was on
++static void try_end(radio_sm_t *sm, uint32_t now_ms)
++{
++	bool was_vfo = sm->try_was_vfo;
++	if (!try_restore(sm)) {
++		return;
++	}
++	if (was_vfo || !sm->have_channels) {
++		enter_vfo(sm, now_ms);
++	} else {
++		sm->view.vfo = false;
++		leave_vfo(sm, now_ms);
++	}
++	changed(sm);
++}
++#endif
++
+ // The VFO in use (vfo_ch and its target) into VFO idx's settings fields
+ static void persist_vfo(const radio_sm_t *sm, settings_t *st, uint8_t idx)
+ {
+@@ -9822,6 +9903,11 @@ static void persist(radio_sm_t *sm, uint32_t now_ms)
+ 	if (sm->hotspot) {
+ 		return;		// the hotspot's frequencies are the host's, not the radio's
+ 	}
++#if CONFIG_REPEATER_LIST
++	if (sm->try_on) {
++		return;		// a repeater being tried is nothing to power up on
++	}
++#endif
+ 	settings_t *st = settings_begin();
+ 	bool vfo = sm->view.vfo;
+ 	uint8_t vfo_index = sm->vfo_idx;
+@@ -10190,6 +10276,12 @@ static uint32_t zone_sum(const radio_sm_t *sm)
+ static void reload(radio_sm_t *sm, uint32_t now_ms)
+ {
+ 	settings_t *st = &st_copy;
++#if CONFIG_REPEATER_LIST
++	// A codeplug write ends a try (the UI's Add to channels writes one): reload tunes where the radio was before it
++	if (try_restore(sm)) {
++		sm->view.vfo = sm->try_was_vfo;
++	}
++#endif
+ 	roam_cancel(sm, now_ms);	// back to the site the search started from first
+ 	settings_read(st);
+ #if CONFIG_DMR_ROAMING
+@@ -12231,6 +12323,21 @@ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ 		const radio_dual_ref_t *o = &sm->dual[!sm->dual_sel];
+ 		vfo_pick = o->vfo && o->pos == sm->vfo_idx ? !sm->vfo_idx : sm->vfo_idx;
+ 	}
++#endif
++#if CONFIG_REPEATER_LIST
++	// A try ends with a channel or VFO step (which does nothing else), the VFO key (the same), a zone or channel pick
++	// (which then picks), a scan, or its own end
++	if (sm->try_on && !busy && (req->type == RREQ_CH_STEP || req->type == RREQ_VFO_STEP || req->type == RREQ_VFO ||
++				    req->type == RREQ_TRY_END ||
++				    req->type == RREQ_ZONE_POS || req->type == RREQ_ZONE || req->type == RREQ_VFO_COPY ||
++				    req->type == RREQ_DUAL || req->type == RREQ_SCAN)) {
++		try_end(sm, now_ms);
++		if (req->type == RREQ_CH_STEP || req->type == RREQ_VFO_STEP || req->type == RREQ_VFO ||
++		    req->type == RREQ_TRY_END) {
++			persist(sm, now_ms);
++			return;
++		}
++	}
+ #endif
+ 	if (retunes(req->type)) {
+ 		scan_stop(sm, dual_running(sm), now_ms);	// dual watch: the change starts from the selected one
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index 82e94922..777567cd 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -240,6 +240,8 @@ typedef enum {
+ 	RREQ_AIR_NET_CMD,	// ... on a P25 or NXDN channel: arg = the talk group, arg2 = its time in ms
+ 	RREQ_DSTAR_CMD,		// ... on a D-STAR channel: the eight characters of the destination, arg = 0-3, arg2 = 4-7
+ 				// (the first in the low byte)
++	RREQ_TRY,		// radio_task.c: a repeater to try was staged (radio_req_try); radio_sm_try takes it
++	RREQ_TRY_END,		// the try ends (radio_req_try_end)
+ } radio_req_type_t;
+ 
+ #if CONFIG_MONITOR_SCAN
+@@ -370,6 +372,14 @@ typedef struct {
+ 	zone_t zone;			// the current zone's channel list
+ 	channel_t vfo_ch;		// the VFO's settings, kept while on a channel
+ 	uint8_t oirt_mask;		// VFOs using the broadcast receiver inside the overlapping low band
++#if CONFIG_REPEATER_LIST
++	// A repeater being tried (radio_req_try): the VFO's own settings and talk target, put back when it ends, whether
++	// the radio was in the VFO, and the D-STAR route (rpt1 then rpt2; empty: direct)
++	bool try_on, try_was_vfo, try_vfo_seeded, try_talk_private;
++	channel_t try_vfo;
++	uint32_t try_talk_id;
++	char try_rpt[16];
++#endif
+ 	bool vfo_seeded;		// vfo_ch holds a frequency
+ #if CONFIG_AM_RX
+ 	uint8_t vfo_am_mask;		// manual AM selection, one bit per VFO, for this power-on session
+@@ -791,6 +801,11 @@ void radio_sm_tick(radio_sm_t *sm, uint32_t now_ms);
+ #if CONFIG_MONITOR_SCAN
+ bool radio_sm_monitor_start(radio_sm_t *sm, const struct mc_cfg *cfg, uint32_t now_ms);
+ #endif
++#if CONFIG_REPEATER_LIST
++// radio_req_try's request, from the radio task (which copies the staged try). False: refused (transmitting, a
++// hotspot, a scan or dual watch, no VFO, a frequency outside the bands)
++bool radio_sm_try(radio_sm_t *sm, const radio_try_t *t, uint32_t now_ms);
++#endif
+ 
+ // Hotspot frequencies the board can use: RX in a band, TX in a band that allows transmit (the amateur band plan does
+ // not apply, docs/spec/gotchas.md 8.7)
+diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
+index 4d8a41ac..116714b5 100644
+--- a/core/radio/radio_task.c
++++ b/core/radio/radio_task.c
+@@ -64,6 +64,11 @@
+ 
+ static radio_sm_t sm RFOUNDRY_CPU_RAM;	// owned by the radio task; CPU only
+ static radio_settings_t pending_settings;	// radio_set_settings -> the radio task, under view_lock
++#if CONFIG_REPEATER_LIST
++static radio_try_t pending_try;		// radio_req_try: the repeater to try, under view_lock
++static bool try_pending;
++#endif
++
+ #if CONFIG_MONITOR_SCAN
+ static struct mc_cfg pending_monitor;
+ static bool monitor_start_pending;	// both under view_lock
+@@ -394,6 +399,15 @@ static void radio_task(void *arg)
+ 						else
+ 							radio_sm_cw_text(&sm, text, len, (uint32_t)req.arg);
+ 					}
++#endif
++#if CONFIG_REPEATER_LIST
++				} else if (req.type == RREQ_TRY) {
++					static radio_try_t t;	// (a channel: off the task's stack)
++					xSemaphoreTake(view_lock, portMAX_DELAY);
++					t = pending_try;
++					try_pending = false;
++					xSemaphoreGive(view_lock);
++					(void)radio_sm_try(&sm, &t, hal_millis());
+ #endif
+ 				} else if (req.type == RREQ_SETTINGS) {
+ 					apply_pending_settings();
+@@ -768,6 +782,21 @@ void radio_req_zone(uint16_t index) { post(RREQ_ZONE, index, 0); }
+ void radio_req_vfo(bool on) { post(RREQ_VFO, on, 0); }
+ void radio_req_vfo_step(int8_t dir) { post(RREQ_VFO_STEP, dir, 0); }
+ void radio_req_vfo_copy(void) { post(RREQ_VFO_COPY, 0, 0); }
++#if CONFIG_REPEATER_LIST
++bool radio_req_try(const radio_try_t *t)
++{
++	static const radio_req_t req = { .type = RREQ_TRY };
++	if (requests == NULL || view_lock == NULL || t == NULL)
++		return false;
++	xSemaphoreTake(view_lock, portMAX_DELAY);
++	pending_try = *t;	// a second try before the first is taken replaces it
++	bool sent = try_pending || send(&req, 0);
++	try_pending = sent;
++	xSemaphoreGive(view_lock);
++	return sent;
++}
++void radio_req_try_end(void) { post(RREQ_TRY_END, 0, 0); }
++#endif
+ #if CONFIG_SATELLITE_TLE
+ bool radio_req_satellite_tracking(bool enabled, uint8_t record_index)
+ {
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index 405a924d..268bf9d9 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -402,6 +402,11 @@ msgctxt "TALK_TOAST_DEFAULT"
+ msgid "Default: "
+ msgstr "Predet.: "
+ 
++#: core/ui/ui_app.c core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_TRY_ENDED"
++msgid "Back where you were"
++msgstr "De vuelta donde estabas"
++
+ #: core/ui/ui_app.c
+ msgctxt "DIAL_TOAST_SPEED_DIAL"
+ msgid "Speed dial "
+@@ -4177,6 +4182,11 @@ msgctxt "MSCAN_COPY"
+ msgid "Frequency Copy"
+ msgstr "Copiar frecuencia"
+ 
++#: core/ui/ui_menus.c core/ui/ui_rpt.c
++msgctxt "RPT_TITLE"
++msgid "Repeaters"
++msgstr "Repetidores"
++
+ #: core/ui/ui_menus.c
+ msgctxt "WORD_DUAL_WATCH"
+ msgid "Dual watch"
+@@ -6182,6 +6192,151 @@ msgctxt "POS_TOAST_RANGE"
+ msgid "Up to 90 N/S, 180 E/W"
+ msgstr "Hasta 90 N/S, 180 E/W"
+ 
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_SEARCH"
++msgid "Search call or name"
++msgstr "Buscar indicativo o nombre"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_MODES"
++msgid "Modes"
++msgstr "Modos"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_ALL"
++msgid "All"
++msgstr "Todos"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_END_TRY"
++msgid "End try"
++msgstr "Terminar prueba"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NO_LIST"
++msgid "No repeater list. Load one with net_write.py repeaters."
++msgstr "Sin lista de repetidores. Cárguela con net_write.py repeaters."
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NONE_FOUND"
++msgid "No call sign or name has that text."
++msgstr "Ningún indicativo ni nombre tiene ese texto."
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NO_FIX"
++msgid "No position yet: search by call or name."
++msgstr "Aún sin posición: busque por indicativo o nombre."
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NONE_NEAR"
++msgid "None within 1000 km."
++msgstr "Ninguno a menos de 1000 km."
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_WITHIN"
++msgid "Nearest first, within "
++msgstr "El más cercano primero, a menos de "
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_HINT_LIST"
++msgid "OK open  Back"
++msgstr "OK abrir  Atrás"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_TRY"
++msgid "Try"
++msgstr "Probar"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_ADD"
++msgid "Add to channels"
++msgstr "Añadir a canales"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_MODE"
++msgid "Mode"
++msgstr "Modo"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_OUTPUT"
++msgid "Output"
++msgstr "Salida"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_INPUT"
++msgid "Input"
++msgstr "Entrada"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_COLOR_CODE"
++msgid "Color code"
++msgstr "Código de color"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_GATEWAY"
++msgid "Gateway"
++msgstr "Pasarela"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_TONE"
++msgid "Tone"
++msgstr "Tono"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_DISTANCE"
++msgid "Distance"
++msgstr "Distancia"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_OFF_AIR"
++msgid "Listed as off the air"
++msgstr "Figura fuera del aire"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_EXACT"
++msgid "Position: the site"
++msgstr "Posición: el sitio"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_APPROX"
++msgid "Position: the town"
++msgstr "Posición: la población"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_WHY_NO_MODE"
++msgid "This radio has none of its modes"
++msgstr "Esta radio no tiene ninguno de sus modos"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_WHY_BUSY"
++msgid "Not while transmitting"
++msgstr "No mientras transmite"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_WHY_SCAN"
++msgid "Stop scanning first"
++msgstr "Detenga el escaneo primero"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_TRYING"
++msgid "Trying: the knob or End try returns"
++msgstr "Probando: el mando o Terminar prueba regresa"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_SAVED_AS"
++msgid "Saved as channel "
++msgstr "Guardado como canal "
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_IN_ZONE"
++msgid " in "
++msgstr " en "
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_HINT_INFO"
++msgid "OK pick  Back"
++msgstr "OK elegir  Atrás"
++
+ #: core/ui/ui_rssi.c
+ msgctxt "RSSI_GRAPH_HINT"
+ msgid "Up/Down Time  OK Scale"
+@@ -6362,6 +6517,11 @@ msgctxt "TOP_CHIP_ROAM"
+ msgid "ROAM"
+ msgstr "ROAM"
+ 
++#: core/ui/ui_screens.c
++msgctxt "RPT_HOME_TRYING"
++msgid "Trying "
++msgstr "Probando "
++
+ #: core/ui/ui_screens.c
+ msgctxt "HOME_LABEL_STEP"
+ msgid "Step "
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index 8ae0aebe..047a331c 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -402,6 +402,11 @@ msgctxt "TALK_TOAST_DEFAULT"
+ msgid "Default: "
+ msgstr "Par défaut : "
+ 
++#: core/ui/ui_app.c core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_TRY_ENDED"
++msgid "Back where you were"
++msgstr "Retour où vous étiez"
++
+ #: core/ui/ui_app.c
+ msgctxt "DIAL_TOAST_SPEED_DIAL"
+ msgid "Speed dial "
+@@ -4177,6 +4182,11 @@ msgctxt "MSCAN_COPY"
+ msgid "Frequency Copy"
+ msgstr "Copie de fréquence"
+ 
++#: core/ui/ui_menus.c core/ui/ui_rpt.c
++msgctxt "RPT_TITLE"
++msgid "Repeaters"
++msgstr "Relais"
++
+ #: core/ui/ui_menus.c
+ msgctxt "WORD_DUAL_WATCH"
+ msgid "Dual watch"
+@@ -6182,6 +6192,151 @@ msgctxt "POS_TOAST_RANGE"
+ msgid "Up to 90 N/S, 180 E/W"
+ msgstr "Max 90 N/S, 180 E/O"
+ 
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_SEARCH"
++msgid "Search call or name"
++msgstr "Chercher indicatif ou nom"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_MODES"
++msgid "Modes"
++msgstr "Modes"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_ALL"
++msgid "All"
++msgstr "Tous"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_END_TRY"
++msgid "End try"
++msgstr "Fin de l'essai"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NO_LIST"
++msgid "No repeater list. Load one with net_write.py repeaters."
++msgstr "Pas de liste de relais. Chargez-en une avec net_write.py repeaters."
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NONE_FOUND"
++msgid "No call sign or name has that text."
++msgstr "Aucun indicatif ni nom ne contient ce texte."
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NO_FIX"
++msgid "No position yet: search by call or name."
++msgstr "Pas encore de position : cherchez par indicatif ou nom."
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NONE_NEAR"
++msgid "None within 1000 km."
++msgstr "Aucun à moins de 1000 km."
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_WITHIN"
++msgid "Nearest first, within "
++msgstr "Le plus proche d'abord, à moins de "
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_HINT_LIST"
++msgid "OK open  Back"
++msgstr "OK ouvrir  Retour"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_TRY"
++msgid "Try"
++msgstr "Essayer"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_ADD"
++msgid "Add to channels"
++msgstr "Ajouter aux canaux"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_MODE"
++msgid "Mode"
++msgstr "Mode"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_OUTPUT"
++msgid "Output"
++msgstr "Sortie"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_INPUT"
++msgid "Input"
++msgstr "Entrée"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_COLOR_CODE"
++msgid "Color code"
++msgstr "Code couleur"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_GATEWAY"
++msgid "Gateway"
++msgstr "Passerelle"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_TONE"
++msgid "Tone"
++msgstr "Tonalité"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_DISTANCE"
++msgid "Distance"
++msgstr "Distance"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_OFF_AIR"
++msgid "Listed as off the air"
++msgstr "Indiqué hors service"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_EXACT"
++msgid "Position: the site"
++msgstr "Position : le site"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_APPROX"
++msgid "Position: the town"
++msgstr "Position : la ville"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_WHY_NO_MODE"
++msgid "This radio has none of its modes"
++msgstr "Cette radio n'a aucun de ses modes"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_WHY_BUSY"
++msgid "Not while transmitting"
++msgstr "Pas pendant l'émission"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_WHY_SCAN"
++msgid "Stop scanning first"
++msgstr "Arrêtez d'abord le balayage"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_TRYING"
++msgid "Trying: the knob or End try returns"
++msgstr "Essai : le bouton ou Fin de l'essai revient"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_SAVED_AS"
++msgid "Saved as channel "
++msgstr "Enregistré comme canal "
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_IN_ZONE"
++msgid " in "
++msgstr " dans "
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_HINT_INFO"
++msgid "OK pick  Back"
++msgstr "OK choisir  Retour"
++
+ #: core/ui/ui_rssi.c
+ msgctxt "RSSI_GRAPH_HINT"
+ msgid "Up/Down Time  OK Scale"
+@@ -6362,6 +6517,11 @@ msgctxt "TOP_CHIP_ROAM"
+ msgid "ROAM"
+ msgstr "RMNG"
+ 
++#: core/ui/ui_screens.c
++msgctxt "RPT_HOME_TRYING"
++msgid "Trying "
++msgstr "Essai "
++
+ #: core/ui/ui_screens.c
+ msgctxt "HOME_LABEL_STEP"
+ msgid "Step "
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index e53ffee0..26985007 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -402,6 +402,11 @@ msgctxt "TALK_TOAST_DEFAULT"
+ msgid "Default: "
+ msgstr "Predef.: "
+ 
++#: core/ui/ui_app.c core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_TRY_ENDED"
++msgid "Back where you were"
++msgstr "Di nuovo dove eri"
++
+ #: core/ui/ui_app.c
+ msgctxt "DIAL_TOAST_SPEED_DIAL"
+ msgid "Speed dial "
+@@ -4177,6 +4182,11 @@ msgctxt "MSCAN_COPY"
+ msgid "Frequency Copy"
+ msgstr "Copia frequenza"
+ 
++#: core/ui/ui_menus.c core/ui/ui_rpt.c
++msgctxt "RPT_TITLE"
++msgid "Repeaters"
++msgstr "Ripetitori"
++
+ #: core/ui/ui_menus.c
+ msgctxt "WORD_DUAL_WATCH"
+ msgid "Dual watch"
+@@ -6182,6 +6192,151 @@ msgctxt "POS_TOAST_RANGE"
+ msgid "Up to 90 N/S, 180 E/W"
+ msgstr "Fino a 90 N/S, 180 E/O"
+ 
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_SEARCH"
++msgid "Search call or name"
++msgstr "Cerca nominativo o nome"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_MODES"
++msgid "Modes"
++msgstr "Modi"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_ALL"
++msgid "All"
++msgstr "Tutti"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_END_TRY"
++msgid "End try"
++msgstr "Fine prova"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NO_LIST"
++msgid "No repeater list. Load one with net_write.py repeaters."
++msgstr "Nessun elenco di ripetitori. Caricarlo con net_write.py repeaters."
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NONE_FOUND"
++msgid "No call sign or name has that text."
++msgstr "Nessun nominativo o nome contiene quel testo."
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NO_FIX"
++msgid "No position yet: search by call or name."
++msgstr "Ancora nessuna posizione: cerca per nominativo o nome."
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NONE_NEAR"
++msgid "None within 1000 km."
++msgstr "Nessuno entro 1000 km."
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_WITHIN"
++msgid "Nearest first, within "
++msgstr "Prima il più vicino, entro "
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_HINT_LIST"
++msgid "OK open  Back"
++msgstr "OK apri  Indietro"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_TRY"
++msgid "Try"
++msgstr "Prova"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_ADD"
++msgid "Add to channels"
++msgstr "Aggiungi ai canali"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_MODE"
++msgid "Mode"
++msgstr "Modo"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_OUTPUT"
++msgid "Output"
++msgstr "Uscita"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_INPUT"
++msgid "Input"
++msgstr "Ingresso"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_COLOR_CODE"
++msgid "Color code"
++msgstr "Codice colore"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_GATEWAY"
++msgid "Gateway"
++msgstr "Gateway"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_TONE"
++msgid "Tone"
++msgstr "Tono"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_DISTANCE"
++msgid "Distance"
++msgstr "Distanza"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_OFF_AIR"
++msgid "Listed as off the air"
++msgstr "Indicato fuori servizio"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_EXACT"
++msgid "Position: the site"
++msgstr "Posizione: il sito"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_APPROX"
++msgid "Position: the town"
++msgstr "Posizione: il paese"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_WHY_NO_MODE"
++msgid "This radio has none of its modes"
++msgstr "Questa radio non ha nessuno dei suoi modi"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_WHY_BUSY"
++msgid "Not while transmitting"
++msgstr "Non durante la trasmissione"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_WHY_SCAN"
++msgid "Stop scanning first"
++msgstr "Ferma prima la scansione"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_TRYING"
++msgid "Trying: the knob or End try returns"
++msgstr "Prova: la manopola o Fine prova torna"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_SAVED_AS"
++msgid "Saved as channel "
++msgstr "Salvato come canale "
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_IN_ZONE"
++msgid " in "
++msgstr " in "
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_HINT_INFO"
++msgid "OK pick  Back"
++msgstr "OK scegli  Indietro"
++
+ #: core/ui/ui_rssi.c
+ msgctxt "RSSI_GRAPH_HINT"
+ msgid "Up/Down Time  OK Scale"
+@@ -6362,6 +6517,11 @@ msgctxt "TOP_CHIP_ROAM"
+ msgid "ROAM"
+ msgstr "ROAM"
+ 
++#: core/ui/ui_screens.c
++msgctxt "RPT_HOME_TRYING"
++msgid "Trying "
++msgstr "Prova "
++
+ #: core/ui/ui_screens.c
+ msgctxt "HOME_LABEL_STEP"
+ msgid "Step "
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index fcfad4e0..6b057d0d 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -404,6 +404,11 @@ msgctxt "TALK_TOAST_DEFAULT"
+ msgid "Default: "
+ msgstr "默认： "
+ 
++#: core/ui/ui_app.c core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_TRY_ENDED"
++msgid "Back where you were"
++msgstr "已返回"
++
+ #: core/ui/ui_app.c
+ msgctxt "DIAL_TOAST_SPEED_DIAL"
+ msgid "Speed dial "
+@@ -4179,6 +4184,11 @@ msgctxt "MSCAN_COPY"
+ msgid "Frequency Copy"
+ msgstr "频率复制"
+ 
++#: core/ui/ui_menus.c core/ui/ui_rpt.c
++msgctxt "RPT_TITLE"
++msgid "Repeaters"
++msgstr "中继台"
++
+ #: core/ui/ui_menus.c
+ msgctxt "WORD_DUAL_WATCH"
+ msgid "Dual watch"
+@@ -6184,6 +6194,151 @@ msgctxt "POS_TOAST_RANGE"
+ msgid "Up to 90 N/S, 180 E/W"
+ msgstr "北南 90，东西 180"
+ 
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_SEARCH"
++msgid "Search call or name"
++msgstr "搜索呼号或名称"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_MODES"
++msgid "Modes"
++msgstr "模式"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_ALL"
++msgid "All"
++msgstr "全部"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_END_TRY"
++msgid "End try"
++msgstr "结束试用"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NO_LIST"
++msgid "No repeater list. Load one with net_write.py repeaters."
++msgstr "无中继台列表。用 net_write.py repeaters 加载。"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NONE_FOUND"
++msgid "No call sign or name has that text."
++msgstr "无呼号或名称包含该文字。"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NO_FIX"
++msgid "No position yet: search by call or name."
++msgstr "尚无位置：按呼号或名称搜索。"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_NONE_NEAR"
++msgid "None within 1000 km."
++msgstr "1000 km 内无中继。"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_BODY_WITHIN"
++msgid "Nearest first, within "
++msgstr "由近到远，范围 "
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_HINT_LIST"
++msgid "OK open  Back"
++msgstr "OK 打开  返回"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_TRY"
++msgid "Try"
++msgstr "试用"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_ADD"
++msgid "Add to channels"
++msgstr "添加到信道"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_MODE"
++msgid "Mode"
++msgstr "模式"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_OUTPUT"
++msgid "Output"
++msgstr "输出"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_INPUT"
++msgid "Input"
++msgstr "输入"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_COLOR_CODE"
++msgid "Color code"
++msgstr "色码"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_GATEWAY"
++msgid "Gateway"
++msgstr "网关"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_TONE"
++msgid "Tone"
++msgstr "亚音"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_ROW_DISTANCE"
++msgid "Distance"
++msgstr "距离"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_OFF_AIR"
++msgid "Listed as off the air"
++msgstr "列为停用"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_EXACT"
++msgid "Position: the site"
++msgstr "位置：站点"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_VALUE_APPROX"
++msgid "Position: the town"
++msgstr "位置：地区"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_WHY_NO_MODE"
++msgid "This radio has none of its modes"
++msgstr "本机不支持其任何模式"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_WHY_BUSY"
++msgid "Not while transmitting"
++msgstr "发射时不可用"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_WHY_SCAN"
++msgid "Stop scanning first"
++msgstr "请先停止扫描"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_TRYING"
++msgid "Trying: the knob or End try returns"
++msgstr "试用中：旋钮或结束试用可返回"
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_SAVED_AS"
++msgid "Saved as channel "
++msgstr "已存为信道 "
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_TOAST_IN_ZONE"
++msgid " in "
++msgstr " 于 "
++
++#: core/ui/ui_rpt.c
++msgctxt "RPT_HINT_INFO"
++msgid "OK pick  Back"
++msgstr "OK 选择  返回"
++
+ #: core/ui/ui_rssi.c
+ msgctxt "RSSI_GRAPH_HINT"
+ msgid "Up/Down Time  OK Scale"
+@@ -6364,6 +6519,11 @@ msgctxt "TOP_CHIP_ROAM"
+ msgid "ROAM"
+ msgstr "漫游"
+ 
++#: core/ui/ui_screens.c
++msgctxt "RPT_HOME_TRYING"
++msgid "Trying "
++msgstr "试用 "
++
+ #: core/ui/ui_screens.c
+ msgctxt "HOME_LABEL_STEP"
+ msgid "Step "
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index b256477e..46332516 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -1280,6 +1280,14 @@ bool ui_home_key(const input_event_t *ev)
+ 		// Settings > Keys > Up/Down on Home: the channel (default), the zone, or the talk target (DMR channels). The
+ 		// arrow keys only: the channel knob always steps the channel, so the two can do different jobs (#25)
+ 		bool arrows = ev->action != ACT_ENC_STEP;
++#if CONFIG_REPEATER_LIST
++		if (view->trying) {
++			// A repeater being tried (Tools > Repeaters): the knob or an arrow goes back where the radio was
++			radio_req_try_end();
++			ui_toast(TR(RPT_TOAST_TRY_ENDED, "Back where you were"));
++			return true;
++		}
++#endif
+ 		if (arrows && !view->vfo && ui_st.updown == 1) {
+ 			zone_step(nav_dir(ev));
+ 			return true;
+@@ -2726,6 +2734,9 @@ void ui_app_init(void)
+ #endif
+ #if CONFIG_DMR_NETWORKS
+ 	ui_net_reset();
++#endif
++#if CONFIG_REPEATER_LIST
++	ui_rpt_reset();
+ #endif
+ 	recent_n = 0;
+ #if CONFIG_DMR
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index a7d9f5b4..9af58f89 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8205,7 +8205,11 @@ static bool mixed_rx_start(void)
+ // Internal tool IDs stay independent of the shortcuts assigned to visible rows.
+ enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_BATTERY, T_ZONE_OFFER,
+        T_ZONE_SCAN, T_RX_EXT, T_VFO_SCAN_LOW, T_VFO_SCAN_HIGH, T_TONE_SCAN, T_RSSI_GRAPH, T_MONITOR_SCAN, T_CW,
+-       T_SATELLITE, T_NXDN_CHMAP, T_FREQ_COPY, T_DTMF, T_COUNT };
++       T_SATELLITE, T_NXDN_CHMAP, T_FREQ_COPY, T_DTMF,
++#if CONFIG_REPEATER_LIST
++       T_REPEATERS,
++#endif
++       T_COUNT };
+ 
+ // Defined with the generic settings groups below; appended to Tools so every existing tool keeps its number
+ #if CONFIG_SCAN && CONFIG_UI_SETTINGS
+@@ -8319,6 +8323,9 @@ static void tools_item(uint16_t row, ui_item_t *it)
+ #endif
+ #if UI_CHMAP
+ 		[T_NXDN_CHMAP] = TRN(CHMAP_TITLE, "Trunk table"),
++#endif
++#if CONFIG_REPEATER_LIST
++		[T_REPEATERS] = TRN(RPT_TITLE, "Repeaters"),
+ #endif
+ 	};
+ 	uint16_t i = tools_row(row);
+@@ -8492,6 +8499,9 @@ static void tools_select(uint16_t row, bool hold)
+ 	case T_ZONE_OFFER: ui_push(SCR_OFFER, 0); break;
+ #if CONFIG_SATELLITE_TLE
+ 	case T_SATELLITE: ui_push(SCR_SATELLITE_PASSES, 0); break;
++#endif
++#if CONFIG_REPEATER_LIST
++	case T_REPEATERS: ui_push(SCR_RPT_LIST, 0); break;
+ #endif
+ 	default: break;
+ 	}
+@@ -11669,4 +11679,7 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+ #if CONFIG_DMR_NETWORKS
+ 	[SCR_NET_LINK] = &ui_net_link_screen, [SCR_NET_DIR] = &ui_net_dir_screen, [SCR_NET_FIND] = &ui_net_find_screen,
+ #endif
++#if CONFIG_REPEATER_LIST
++	[SCR_RPT_LIST] = &ui_rpt_list_screen, [SCR_RPT_INFO] = &ui_rpt_info_screen,
++#endif
+ };
+diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
+index 6905e3ac..fd617e19 100644
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -94,6 +94,9 @@ typedef enum {
+ #endif
+ #if CONFIG_DTMF_MEMORY && CONFIG_DTMF
+ 	SCR_DTMF_MEMORY,
++#endif
++#if CONFIG_REPEATER_LIST
++	SCR_RPT_LIST, SCR_RPT_INFO,	// Tools > Repeaters (ui_rpt.c): the list, nearby or a search's; one repeater (arg: its record)
+ #endif
+ 	SCR_COUNT
+ } ui_scr_t;
+@@ -249,6 +252,11 @@ const char *ui_net_air_name(const radio_view_t *v);	// ... its talk group's name
+ bool ui_net_dir_open(void);			// the directory as the talk target picker; false: not a direct network
+ bool ui_net_tick(uint32_t now);			// what became of a call, a search's next page; true: redraw
+ #endif
++#if CONFIG_REPEATER_LIST
++// Tools > Repeaters (ui_rpt.c, docs/spec/repeater-list.md 4)
++extern const ui_scr_def_t ui_rpt_list_screen, ui_rpt_info_screen;
++void ui_rpt_reset(void);			// at ui_app_init
++#endif
+ 
+ // Filtered lists: row i -> raw index; the filter text
+ uint16_t ui_filter_count(void);
+diff --git a/core/ui/ui_rpt.c b/core/ui/ui_rpt.c
+new file mode 100644
+index 00000000..a8a189b2
+--- /dev/null
++++ b/core/ui/ui_rpt.c
+@@ -0,0 +1,641 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Tools > Repeaters (docs/spec/repeater-list.md 4, docs/user/07-channels-zones-vfo.md): the repeater list, a file of
++// its own in the data flash that is not part of the programming. The list opens on the repeaters near the radio's
++// position (the GPS, or the fixed position), nearest first; Search finds a call sign by its start or a name by a part
++// of it. A repeater's screen tries it (the radio core tunes the VFO to it for now: radio_req_try) and adds it to the
++// channels, in the zone in use, in the mode picked.
++#include "config.h"
++#if CONFIG_REPEATER_LIST	// the whole file
++#include <string.h>
++#include "ui_nav.h"
++#include "ui_app.h"
++#include "fmt.h"
++#include "board.h"
++#include "codeplug/codeplug.h"
++#include "codeplug/codeplug_modes.h"
++#include "codeplug/codeplug_tag.h"
++#include "codeplug/rpt_list.h"
++#include "aprs/aprs_fmt.h"	// aprs_distance_m, aprs_bearing_deg
++#if CONFIG_M17
++#include "m17/m17_frame.h"	// M17_DEST_ALL
++#endif
++
++#define RPT_HITS	24	// rows a list shows
++#define RPT_ENOUGH	8	// the nearby list widens its radius until it has this many
++#define NEEDLE_MAX	12
++
++static const uint16_t radius_km[] = { 25, 50, 100, 300, 1000 };
++
++static struct {
++	rpt_hit_t hits[RPT_HITS];
++	uint8_t hit_n;
++	char needle[NEEDLE_MAX + 1];	// a search's text; "" = the nearby list
++	uint8_t filter;			// RPT_* bit of the mode shown, 0 = every mode
++	uint16_t km;			// the nearby list's radius
++	bool have_pos;
++	int32_t lat_e7, lon_e7;
++	// The repeater on view (SCR_RPT_INFO) and the mode picked for it
++	rpt_t cur;
++	uint8_t mode;
++} rp;
++
++// --- The modes: the list's bits, the radio's modes, their names ---
++static const struct { uint8_t bit, mode; const char *name; } modes[] = {
++	{ RPT_FM, RADIO_MODE_FM, "FM" },
++#if CONFIG_DSTAR
++	{ RPT_DSTAR, RADIO_MODE_DSTAR, "D-STAR" },
++#endif
++#if CONFIG_DMR
++	{ RPT_DMR, RADIO_MODE_DMR, "DMR" },
++#endif
++#if CONFIG_P25
++	{ RPT_P25, RADIO_MODE_P25, "P25" },
++#endif
++#if CONFIG_NXDN
++	{ RPT_NXDN, RADIO_MODE_NXDN, "NXDN" },
++#endif
++#if CONFIG_YSF
++	{ RPT_YSF, RADIO_MODE_YSF, "YSF" },
++#endif
++#if CONFIG_M17
++	{ RPT_M17, RADIO_MODE_M17, "M17" },
++#endif
++};
++#define MODE_N	(sizeof modes / sizeof modes[0])
++
++// The modes of this build, as list bits
++static uint8_t radio_modes(void)
++{
++	uint8_t m = 0;
++	for (unsigned i = 0; i < MODE_N; i++)
++		m |= modes[i].bit;
++	return m;
++}
++
++static const char *mode_name(uint8_t bit)
++{
++	for (unsigned i = 0; i < MODE_N; i++) {
++		if (modes[i].bit == bit)
++			return modes[i].name;
++	}
++	return "";
++}
++
++// The modes of a repeater, as names ("FM DMR"), those this radio has
++static void mode_names(sbuf_t *b, uint8_t bits)
++{
++	bool first = true;
++	for (unsigned i = 0; i < MODE_N; i++) {
++		if (bits & modes[i].bit) {
++			if (!first)
++				sb_chr(b, ' ');
++			sb_str(b, modes[i].name);
++			first = false;
++		}
++	}
++}
++
++// A call sign as the screens show it: one space before a D-STAR module ("Q1ABC B"), not the padding
++static void call_show(sbuf_t *b, const char *call)
++{
++	bool gap = false;
++	for (; *call != '\0'; call++) {
++		if (*call == ' ') {
++			gap = true;
++			continue;
++		}
++		if (gap)
++			sb_chr(b, ' ');
++		gap = false;
++		sb_chr(b, *call);
++	}
++}
++
++// A mode's short name for a row: DV for D-STAR, and "+" after the first of several
++static void mode_tag(sbuf_t *b, uint8_t bits)
++{
++	for (unsigned i = 0; i < MODE_N; i++) {
++		if (bits & modes[i].bit) {
++			sb_str(b, modes[i].bit == RPT_DSTAR ? "DV" : modes[i].name);
++			if (bits & (uint8_t)~(modes[i].bit | (uint8_t)(modes[i].bit - 1u)))
++				sb_chr(b, '+');
++			return;
++		}
++	}
++}
++
++// --- Finding ---
++static void refresh(void)
++{
++	ui_position_t p;
++	rp.hit_n = 0;
++	rp.have_pos = ui_svc_position(&p) && p.fix;
++	if (rp.have_pos) {
++		rp.lat_e7 = p.lat_e7;
++		rp.lon_e7 = p.lon_e7;
++	}
++	uint8_t mask = rp.filter != 0 ? rp.filter : radio_modes();
++	if (rp.needle[0] != '\0') {
++		rp.hit_n = (uint8_t)rpt_list_find(rp.needle, mask, rp.have_pos, rp.lat_e7, rp.lon_e7, rp.hits, RPT_HITS);
++		return;
++	}
++	if (!rp.have_pos)
++		return;
++	for (unsigned i = 0; i < sizeof radius_km / sizeof radius_km[0]; i++) {
++		rp.km = radius_km[i];
++		rp.hit_n = (uint8_t)rpt_list_near(rp.lat_e7, rp.lon_e7, rp.km, mask, rp.hits, RPT_HITS);
++		if (rp.hit_n >= RPT_ENOUGH)
++			break;
++	}
++}
++
++static void search_kept(void)
++{
++	refresh();
++	ui_frame()->focus = 0;
++	ui_dirty();
++}
++
++// --- The list: Search, the mode shown, End try while trying, then the repeaters ---
++enum { R_SEARCH, R_MODE, R_FIXED };
++
++static bool trying(void)
++{
++	return ui_view()->trying;
++}
++
++static uint16_t fixed_rows(void)
++{
++	return (uint16_t)(R_FIXED + (trying() ? 1u : 0u));
++}
++
++static uint16_t list_count(void)
++{
++	return (uint16_t)(fixed_rows() + rp.hit_n);
++}
++
++static void hit_item(const rpt_hit_t *h, ui_item_t *it)
++{
++	rpt_t r;
++	sbuf_t b;
++	if (!rpt_list_get(h->index, &r))
++		return;
++	sb_init(&b, it->label, sizeof it->label);
++	if (r.call[0] != '\0')
++		call_show(&b, r.call);
++	else
++		sb_str(&b, r.name);
++	sb_chr(&b, ' ');
++	mode_tag(&b, r.modes & radio_modes());
++	sb_init(&b, it->value, sizeof it->value);
++	if (h->m != UINT32_MAX)
++		sb_range(&b, h->m, h->bearing);
++	else
++		sb_freq(&b, r.rx_hz);
++	if (r.off_air)
++		it->flags |= UI_ITEM_DIM;
++}
++
++static void list_item(uint16_t i, ui_item_t *it)
++{
++	sbuf_t b;
++	sb_init(&b, it->value, sizeof it->value);
++	if (i == R_SEARCH) {
++		str_copy(it->label, sizeof it->label, TR(RPT_ROW_SEARCH, "Search call or name"));
++		sb_str(&b, rp.needle);
++		return;
++	}
++	if (i == R_MODE) {
++		str_copy(it->label, sizeof it->label, TR(RPT_ROW_MODES, "Modes"));
++		sb_str(&b, rp.filter != 0 ? mode_name(rp.filter) : TR(RPT_VALUE_ALL, "All"));
++		return;
++	}
++	if (trying() && i == R_FIXED) {
++		str_copy(it->label, sizeof it->label, TR(RPT_ROW_END_TRY, "End try"));
++		sb_str(&b, ui_view()->ch.name);
++		return;
++	}
++	i = (uint16_t)(i - fixed_rows());
++	if (i < rp.hit_n)
++		hit_item(&rp.hits[i], it);
++}
++
++// The next mode the filter shows: every mode, then each mode of this build
++static void filter_step(void)
++{
++	unsigned at = 0;
++	if (rp.filter != 0) {
++		while (at < MODE_N && modes[at].bit != rp.filter)
++			at++;
++		at++;
++	}
++	rp.filter = at < MODE_N ? modes[at].bit : 0;
++}
++
++static void list_select(uint16_t i, bool hold)
++{
++	(void)hold;
++	if (i == R_SEARCH) {
++		ui_menu_text_open(rp.needle, NEEDLE_MAX, search_kept);
++		return;
++	}
++	if (i == R_MODE) {
++		filter_step();
++		refresh();
++		ui_dirty();
++		return;
++	}
++	if (trying() && i == R_FIXED) {
++		radio_req_try_end();
++		ui_toast(TR(RPT_TOAST_TRY_ENDED, "Back where you were"));
++		return;
++	}
++	i = (uint16_t)(i - fixed_rows());
++	if (i < rp.hit_n)
++		ui_push(SCR_RPT_INFO, rp.hits[i].index);
++}
++
++// Back clears a search first: the nearby list again
++static bool list_key(const input_event_t *ev)
++{
++	if (ev->action == ACT_BACK && ev->gesture == GESTURE_PRESS && rp.needle[0] != '\0') {
++		rp.needle[0] = '\0';
++		refresh();
++		ui_frame()->focus = 0;
++		ui_dirty();
++		return true;
++	}
++	return false;
++}
++
++static const char *list_title(void)
++{
++	return rp.needle[0] != '\0' ? rp.needle : NULL;
++}
++
++static const char *list_body(void)
++{
++	static char text[64];
++	sbuf_t b;
++	if (rpt_list_count() == 0)
++		return TR(RPT_BODY_NO_LIST, "No repeater list. Load one with net_write.py repeaters.");
++	if (rp.needle[0] != '\0')
++		return rp.hit_n == 0 ? TR(RPT_BODY_NONE_FOUND, "No call sign or name has that text.") : NULL;
++	if (!rp.have_pos)
++		return TR(RPT_BODY_NO_FIX, "No position yet: search by call or name.");
++	if (rp.hit_n == 0)
++		return TR(RPT_BODY_NONE_NEAR, "None within 1000 km.");
++	sb_init(&b, text, sizeof text);
++	sb_str(&b, TR(RPT_BODY_WITHIN, "Nearest first, within "));
++	sb_u32(&b, rp.km, 1);
++	sb_str(&b, " km");
++	return text;
++}
++
++static void list_enter(void)
++{
++	(void)rpt_list_init();		// the list may have been written since
++	refresh();
++}
++
++const ui_scr_def_t ui_rpt_list_screen = {
++	.name = "repeaters", .flags = SF_LIST | SF_FIELD, .prefix = TRN(RPT_TITLE, "Repeaters"),
++	.hint = TRN(RPT_HINT_LIST, "OK open  Back"),
++	.count = list_count, .item = list_item, .select = list_select, .key = list_key, .title = list_title,
++	.body = list_body, .enter = list_enter,
++};
++
++// --- One repeater: Try, Add to channels, the mode, then what the list says about it ---
++enum { I_TRY, I_ADD, I_MODE, I_OUT, I_IN, I_CODE, I_WHERE, I_NAME, I_POS, I_COUNT };
++
++// The modes of the repeater on view that this radio has
++static uint8_t cur_modes(void)
++{
++	return rp.cur.modes & radio_modes();
++}
++
++static uint8_t radio_mode_of(uint8_t bit)
++{
++	for (unsigned i = 0; i < MODE_N; i++) {
++		if (modes[i].bit == bit)
++			return modes[i].mode;
++	}
++	return RADIO_MODE_FM;
++}
++
++static void dstar_calls(char rpt1[9], char rpt2[9]);
++
++static uint16_t info_count(void)
++{
++	return I_COUNT;
++}
++
++static void info_item(uint16_t i, ui_item_t *it)
++{
++	const rpt_t *r = &rp.cur;
++	sbuf_t b;
++	sb_init(&b, it->value, sizeof it->value);
++	if (i >= I_OUT)
++		it->flags |= UI_ITEM_INFO;
++	switch (i) {
++	case I_TRY:
++		str_copy(it->label, sizeof it->label, TR(RPT_ROW_TRY, "Try"));
++		sb_str(&b, mode_name(rp.mode));
++		if (rp.mode == 0)
++			it->flags |= UI_ITEM_DIM;
++		break;
++	case I_ADD:
++		str_copy(it->label, sizeof it->label, TR(RPT_ROW_ADD, "Add to channels"));
++		if (rp.mode == 0)
++			it->flags |= UI_ITEM_DIM;
++		break;
++	case I_MODE:
++		str_copy(it->label, sizeof it->label, TR(RPT_ROW_MODE, "Mode"));
++		mode_names(&b, cur_modes());
++		if (r->modes & ~radio_modes() & 0x7Fu) {
++			sb_str(&b, " +");	// modes this radio hasn't
++		}
++		break;
++	case I_OUT:
++		str_copy(it->label, sizeof it->label, TR(RPT_ROW_OUTPUT, "Output"));
++		sb_freq(&b, r->rx_hz);
++		break;
++	case I_IN:
++		str_copy(it->label, sizeof it->label, TR(RPT_ROW_INPUT, "Input"));
++		if (r->tx_hz != 0)
++			sb_split(&b, r->rx_hz, r->tx_hz);
++		else
++			sb_str(&b, "?");
++		break;
++	case I_CODE:
++		if (rp.mode == RPT_DMR || rp.mode == RPT_M17) {
++			str_copy(it->label, sizeof it->label, rp.mode == RPT_DMR ? TR(RPT_ROW_COLOR_CODE, "Color code") : "CAN");
++			if (r->cc >= 0)
++				sb_u32(&b, (uint32_t)r->cc, 1);
++		} else if (rp.mode == RPT_P25) {
++			str_copy(it->label, sizeof it->label, "NAC");
++			if (r->nac != 0)
++				sb_hex(&b, r->nac, 3);
++		} else if (rp.mode == RPT_DSTAR) {
++			char r1[9], r2[9];
++			str_copy(it->label, sizeof it->label, TR(RPT_ROW_GATEWAY, "Gateway"));
++			dstar_calls(r1, r2);
++			call_show(&b, r2);
++		} else {
++			str_copy(it->label, sizeof it->label, TR(RPT_ROW_TONE, "Tone"));
++			if (r->tone.type != TONE_NONE) {
++				sb_tone(&b, &r->tone);
++				if (r->tsql)
++					sb_str(&b, " TSQL");
++			}
++		}
++		break;
++	case I_WHERE: {
++		str_copy(it->label, sizeof it->label, TR(RPT_ROW_DISTANCE, "Distance"));
++		ui_position_t p;
++		if (ui_svc_position(&p) && p.fix)
++			sb_range(&b, aprs_distance_m(p.lat_e7, p.lon_e7, r->lat_e7, r->lon_e7),
++				 aprs_bearing_deg(p.lat_e7, p.lon_e7, r->lat_e7, r->lon_e7));
++		break;
++	}
++	case I_NAME:
++		str_copy(it->label, sizeof it->label, r->name);
++		break;
++	default:
++		str_copy(it->label, sizeof it->label, r->off_air ? TR(RPT_VALUE_OFF_AIR, "Listed as off the air") :
++			r->exact ? TR(RPT_VALUE_EXACT, "Position: the site") : TR(RPT_VALUE_APPROX, "Position: the town"));
++		break;
++	}
++}
++
++// The repeater on view as a channel in the mode picked: what Try tunes and Add stores
++static void as_channel(channel_t *ch)
++{
++	const rpt_t *r = &rp.cur;
++	memset(ch, 0, sizeof *ch);
++	str_copy(ch->name, sizeof ch->name, r->call[0] != '\0' ? r->call : r->name);
++	ch->rx_hz = r->rx_hz;
++	ch->tx_hz = r->tx_hz != 0 ? r->tx_hz : r->rx_hz;
++	ch->mode = radio_mode_of(rp.mode);
++	ch->bw = rp.mode == RPT_FM ? RADIO_BW_25K : RADIO_BW_12K5;
++	ch->power = CODEPLUG_POWER_DEFAULT;
++	ch->squelch = CODEPLUG_SQUELCH_DEFAULT;
++	ch->system = CODEPLUG_SYSTEM_NONE;
++	if (rp.mode == RPT_FM) {
++		ch->tx_tone = r->tone;
++		if (r->tsql)
++			ch->rx_tone = r->tone;
++	}
++	ch->color_code = r->cc >= 0 ? (uint8_t)r->cc : 1u;
++	ch->timeslot = 2;
++}
++
++// D-STAR: the repeater with its module, and its gateway (the call with G in the module's place)
++static void dstar_calls(char rpt1[9], char rpt2[9])
++{
++	memset(rpt1, ' ', 8);
++	memcpy(rpt1, rp.cur.call, strlen(rp.cur.call));
++	memcpy(rpt2, rpt1, 8);
++	rpt2[7] = 'G';
++	rpt1[8] = rpt2[8] = '\0';
++}
++
++static const char *why_not(const channel_t *ch)
++{
++	const radio_view_t *v = ui_view();
++	if (rp.mode == 0)
++		return TR(RPT_WHY_NO_MODE, "This radio has none of its modes");
++	if (!board_in_band(ch->rx_hz, false))
++		return TR(CHAN_WHY_RX_OUTSIDE_BANDS, "RX is outside the radio's bands");
++	if (v->state == RS_TX || v->hotspot)
++		return TR(RPT_WHY_BUSY, "Not while transmitting");
++	if (v->scan != 0)
++		return TR(RPT_WHY_SCAN, "Stop scanning first");
++	return NULL;
++}
++
++static void try_it(void)
++{
++	radio_try_t t;
++	memset(&t, 0, sizeof t);
++	as_channel(&t.ch);
++	const char *why = why_not(&t.ch);
++	if (why != NULL) {
++		ui_toast(why);
++		return;
++	}
++	if (!board_in_band(t.ch.tx_hz, true))
++		t.ch.rx_only = true;	// heard, not keyed: the radio can't transmit there
++	if (rp.mode == RPT_DSTAR) {
++		char r1[9], r2[9];
++		dstar_calls(r1, r2);
++		memcpy(t.rpt1, r1, 8);
++		memcpy(t.rpt2, r2, 8);
++	}
++	t.talk = 9;
++	if (!radio_req_try(&t)) {
++		ui_toast(TR(TOAST_CANT_SAVE_NOW, "Couldn't save now: try again"));
++		return;
++	}
++	ui_go_home();
++	ui_toast(TR(RPT_TOAST_TRYING, "Trying: the knob or End try returns"));
++}
++
++static bool write_channel(uint16_t num, channel_t *ch)
++{
++#if CONFIG_P25 || CONFIG_NXDN || CONFIG_YSF || CONFIG_DSTAR
++	ui_air_conv_t air;
++	memset(&air, 0, sizeof air);
++#endif
++	switch (rp.mode) {
++#if CONFIG_DMR
++	case RPT_DMR:
++		ch->contact = codeplug_contact_find_index(9, true, NULL);	// talkgroup 9 when it is a contact
++		break;
++#endif
++#if CONFIG_P25
++	case RPT_P25:
++		air.p25.rx_nac = rp.cur.nac != 0 ? rp.cur.nac : P25_NAC_ANY;
++		air.p25.tx_nac = rp.cur.nac != 0 ? rp.cur.nac : P25_NAC_DEFAULT;
++		return ui_svc_write_channel_air_own(num, ch, 0, &air);
++#endif
++#if CONFIG_NXDN
++	case RPT_NXDN:
++		air.nxdn.rx_ran = 0;
++		air.nxdn.tx_ran = NXDN_CP_TX_RAN_DEFAULT;
++		return ui_svc_write_channel_air_own(num, ch, 0, &air);
++#endif
++#if CONFIG_YSF
++	case RPT_YSF:
++		strcpy(air.ysf.dest, YSF_CP_DEST_ALL);
++		return ui_svc_write_channel_air_own(num, ch, 0, &air);
++#endif
++#if CONFIG_M17 && (CONFIG_P25 || CONFIG_NXDN || CONFIG_YSF || CONFIG_DSTAR)
++	case RPT_M17:
++		air.m17.can = rp.cur.cc >= 0 ? (uint8_t)rp.cur.cc : 0;
++		strcpy(air.m17.dest, M17_DEST_ALL);
++		return ui_svc_write_channel_air_own(num, ch, 0, &air);
++#endif
++#if CONFIG_DSTAR
++	case RPT_DSTAR: {
++		char r1[9], r2[9];
++		dstar_calls(r1, r2);
++		strcpy(air.dstar.call[DSTAR_UR], "CQCQCQ");
++		str_copy(air.dstar.call[DSTAR_RPT1], sizeof air.dstar.call[DSTAR_RPT1], r1);
++		str_copy(air.dstar.call[DSTAR_RPT2], sizeof air.dstar.call[DSTAR_RPT2], r2);
++		return ui_svc_write_channel_air_own(num, ch, 0, &air);
++	}
++#endif
++	default:
++		break;
++	}
++	return ui_svc_write_channel(num, ch, 0);
++}
++
++static void add_it(void)
++{
++	static char msg[CODEPLUG_NAME_LEN + 32];
++	channel_t ch;
++	as_channel(&ch);
++	const char *why = rp.mode == 0 ? TR(RPT_WHY_NO_MODE, "This radio has none of its modes") :
++		!board_in_band(ch.rx_hz, false) ? TR(CHAN_WHY_RX_OUTSIDE_BANDS, "RX is outside the radio's bands") : NULL;
++	if (why != NULL) {
++		ui_toast(why);
++		return;
++	}
++	if (!board_in_band(ch.tx_hz, true))
++		ch.rx_only = true;
++	// The name says the mode when the repeater has more than one: "Q1AAA DMR"
++	if ((cur_modes() & (uint8_t)(cur_modes() - 1u)) != 0) {
++		sbuf_t nb;
++		char name[CODEPLUG_NAME_LEN + 1];
++		str_copy(name, sizeof name, ch.name);
++		sb_init(&nb, ch.name, sizeof ch.name);
++		sb_str(&nb, name);
++		sb_chr(&nb, ' ');
++		sb_str(&nb, mode_name(rp.mode));
++	}
++	uint16_t num = codeplug_free_channel();
++	if (num == 0) {
++		ui_toast(TR(TOAST_NO_FREE_CHANNEL, "No free channel"));
++		return;
++	}
++	if (!write_channel(num, &ch)) {
++		ui_toast(TR(TOAST_CANT_SAVE_NOW, "Couldn't save now: try again"));
++		return;
++	}
++	sbuf_t b;
++	sb_init(&b, msg, sizeof msg);
++	sb_str(&b, TR(RPT_TOAST_SAVED_AS, "Saved as channel "));
++	sb_u32(&b, num, 1);
++#if CONFIG_ZONE_EDIT
++	// At the end of the zone in use (the zone editor moves it from there)
++	const radio_view_t *v = ui_view();
++	if (codeplug_zone_count() > 0) {
++		zone_op_t op;
++		memset(&op, 0, sizeof op);
++		op.kind = ZONE_OP_INSERT;
++		op.zone = v->zone_index;
++		op.pos = v->zone_size;
++		op.channel = num;
++		if (ui_svc_zone_edit(&op)) {
++			sb_str(&b, TR(RPT_TOAST_IN_ZONE, " in "));
++			sb_str(&b, v->zone_name);
++		}
++	}
++#endif
++	ui_toast(msg);
++}
++
++static void info_select(uint16_t i, bool hold)
++{
++	(void)hold;
++	if (i == I_TRY) {
++		try_it();
++	} else if (i == I_ADD) {
++		add_it();
++	} else if (i == I_MODE) {
++		// The next mode of this repeater that the radio has
++		uint8_t m = cur_modes();
++		for (unsigned k = 0; k < 8u && m != 0; k++) {
++			uint8_t next = (uint8_t)(rp.mode << 1);
++			rp.mode = next == 0 ? 1u : next;
++			if (m & rp.mode)
++				break;
++		}
++		ui_dirty();
++	}
++}
++
++static const char *info_title(void)
++{
++	static char t[RPT_LIST_CALL + 1];
++	sbuf_t b;
++	if (rp.cur.call[0] == '\0')
++		return rp.cur.name;
++	sb_init(&b, t, sizeof t);
++	call_show(&b, rp.cur.call);
++	return t;
++}
++
++static void info_enter(void)
++{
++	if (!rpt_list_get(ui_frame()->arg, &rp.cur))
++		memset(&rp.cur, 0, sizeof rp.cur);
++	// The mode shown in the list, else the first of the repeater's this radio has
++	uint8_t m = cur_modes();
++	rp.mode = (rp.filter & m) != 0 ? rp.filter : (uint8_t)(m & (uint8_t)(0u - m));
++}
++
++const ui_scr_def_t ui_rpt_info_screen = {
++	.name = "repeater", .flags = SF_LIST | SF_FIELD, .prefix = TR_NONE,
++	.hint = TRN(RPT_HINT_INFO, "OK pick  Back"),
++	.count = info_count, .item = info_item, .select = info_select, .title = info_title, .enter = info_enter,
++};
++
++void ui_rpt_reset(void)
++{
++	memset(&rp, 0, sizeof rp);
++}
++#endif
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+index 5593fb47..e25051ce 100644
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -1657,6 +1657,45 @@ static void sb_talk_alts(sbuf_t *b, uint32_t id, bool private_call, const char *
+ #endif
+ #endif
+ 
++static bool view_trying(const radio_view_t *v)
++{
++#if CONFIG_REPEATER_LIST
++	return v->trying;
++#else
++	(void)v;
++	return false;
++#endif
++}
++
++// What Home calls the VFO: "VFO", or while a repeater of the repeater list is tried in it, "Trying" and its call
++static const char *vfo_word(const radio_view_t *v)
++{
++#if CONFIG_REPEATER_LIST
++	static char word[CODEPLUG_NAME_LEN + 16];
++	if (v->trying) {
++		sbuf_t b;
++		sb_init(&b, word, sizeof word);
++		sb_str(&b, TR(RPT_HOME_TRYING, "Trying "));
++		// the call as written ("Q1ABC B"), not its padding
++		bool gap = false;
++		for (const char *c = v->ch.name; *c != '\0'; c++) {
++			if (*c == ' ') {
++				gap = true;
++				continue;
++			}
++			if (gap)
++				sb_chr(&b, ' ');
++			gap = false;
++			sb_chr(&b, *c);
++		}
++		return word;
++	}
++#else
++	(void)v;
++#endif
++	return "VFO";
++}
++
+ static void draw_place(const radio_view_t *v, const ui_state_t *s)
+ {
+ 	const ui_layout_t *L = &ui_layout;
+@@ -1673,8 +1712,9 @@ static void draw_place(const radio_view_t *v, const ui_state_t *s)
+ 
+ #if CONFIG_UI_KAWAII
+ 	if (kawaii()) {
+-		const char *zone = v->vfo ? "VFO" : v->zone_name;
+-		if (v->vfo && v->ch.mode == RADIO_MODE_DMR && !v->ch.rx_only && radio_tx_frequency(v) != v->ch.rx_hz) {
++		const char *zone = v->vfo ? vfo_word(v) : v->zone_name;
++		if (v->vfo && !view_trying(v) && v->ch.mode == RADIO_MODE_DMR && !v->ch.rx_only &&
++		    radio_tx_frequency(v) != v->ch.rx_hz) {
+ 			sb_init(&b, buf, sizeof buf);
+ 			sb_str(&b, "VFO  TX ");
+ 			sb_freq(&b, radio_tx_frequency(v));
+@@ -1729,7 +1769,9 @@ static void draw_place(const radio_view_t *v, const ui_state_t *s)
+ 		// Zone (or VFO and its step) left, position in the zone right
+ 		char right[16];
+ 		sb_init(&b, right, sizeof right);
+-		if (v->vfo) {
++		if (v->vfo && view_trying(v)) {
++			// (the repeater's call has the room: no step while trying)
++		} else if (v->vfo) {
+ 			sb_str(&b, TR(HOME_LABEL_STEP, "Step "));
+ 			uint32_t st = v->vfo_step_hz;
+ 			sb_u32(&b, st / 1000u, 1);
+@@ -1746,8 +1788,9 @@ static void draw_place(const radio_view_t *v, const ui_state_t *s)
+ 			sb_u32(&b, v->zone_size, 1);
+ 		}
+ 		int rw = gfx_text_width(L->small, right);
+-		const char *left = v->vfo ? "VFO" : v->zone_name;
+-		if (v->vfo && v->ch.mode == RADIO_MODE_DMR && !v->ch.rx_only && radio_tx_frequency(v) != v->ch.rx_hz) {
++		const char *left = v->vfo ? vfo_word(v) : v->zone_name;
++		if (v->vfo && !view_trying(v) && v->ch.mode == RADIO_MODE_DMR && !v->ch.rx_only &&
++		    radio_tx_frequency(v) != v->ch.rx_hz) {
+ 			// A split DMR VFO shows TX here because its talk row names the target.
+ 			// A frequency is never cut short: the step gives way, then "VFO".
+ 			sb_init(&b, buf, sizeof buf);
+@@ -1795,7 +1838,8 @@ static void draw_place(const radio_view_t *v, const ui_state_t *s)
+ 		if (show_unit)	// 5 decimals leave no room on 120 px
+ 			gfx_text(L->small, x + L->small->w / 2, base - L->small->ascent, "MHz", ui_col.dim);
+ 		if (L->zone_y < 0 && !s->entry)
+-			gfx_text(L->small, w - 3 * L->small->w, base - L->small->ascent, "VFO", ui_col.dim);
++			gfx_text(L->small, w - 3 * L->small->w, base - L->small->ascent, view_trying(v) ? "TRY" : "VFO",
++				 view_trying(v) ? ui_col.warn : ui_col.dim);	// (no room for the call: Quick names it)
+ 		return;
+ 	}
+ 
+@@ -3919,7 +3963,7 @@ static void draw_ysf_portrait(const radio_view_t *v, const ui_state_t *s)
+ 	char buf[48];
+ 	sbuf_t b;
+ 	gfx_clear(ui_col.bg);
+-	int y = ui_draw_top(v, s, v->vfo ? "VFO" : NULL, v->vfo ? NULL : v->zone_name) + 2;
++	int y = ui_draw_top(v, s, v->vfo ? vfo_word(v) : NULL, v->vfo ? NULL : v->zone_name) + 2;
+ 	if (!v->vfo) {
+ 		int x = 0;
+ 		if (!(CONFIG_SCAN && s->home_no_scan_number && v->scan == SCAN_ZONE)) {
+@@ -3980,7 +4024,7 @@ static bool draw_dmr_portrait_tx(const radio_view_t *v, const ui_state_t *s)
+ 	char buf[64];
+ 	sbuf_t b;
+ 	gfx_clear(ui_col.bg);
+-	int y = ui_draw_top(v, s, v->vfo ? "VFO" : NULL, v->vfo ? NULL : v->zone_name) + 2;
++	int y = ui_draw_top(v, s, v->vfo ? vfo_word(v) : NULL, v->vfo ? NULL : v->zone_name) + 2;
+ 	if (!v->vfo)
+ 		y = call_line(L->medium, y, v->ch.name, ui_col.fg);
+ 	y = digital_freq(v, y, true);
+@@ -6603,7 +6647,7 @@ static void __attribute__((noinline)) draw_quick_list(const radio_view_t *v, con
+ 	quick_v = v;
+ 	quick_s = s;
+ 	quick_list_focus = s->quick_focus;
+-	ui_list_t l = { TR(QUICK_TITLE, "Quick"), v->vfo ? "VFO" : v->ch.name, NULL, NULL, UI_QUICK_TILES,
++	ui_list_t l = { TR(QUICK_TITLE, "Quick"), v->vfo ? vfo_word(v) : v->ch.name, NULL, NULL, UI_QUICK_TILES,
+ 		quick_list_focus, &top,
+ 			quick_list_item, NULL, split_hint != NULL ? split_hint :
+ #if CONFIG_MONITOR_SCAN || CONFIG_CW
+@@ -6617,7 +6661,7 @@ static void __attribute__((noinline)) draw_quick_tiles(const radio_view_t *v, co
+ {
+ 	const ui_layout_t *L = &ui_layout;
+ 	int w = gfx_width(), h = gfx_height();
+-	const char *name = v->vfo ? "VFO" : v->ch.name;
++	const char *name = v->vfo ? vfo_word(v) : v->ch.name;
+ 	char label[24];	// a tile's label, and the hint's text after the tiles (one buffer: the ui task's stack is tight)
+ 	const char *split_hint = quick_split_hint(v, s, label, sizeof label);
+ 
+diff --git a/docs/build-config.md b/docs/build-config.md
+index bfff25cc..27050a7f 100644
+--- a/docs/build-config.md
++++ b/docs/build-config.md
+@@ -187,6 +187,7 @@ below are for an STM32F4 radio.
+ | `CONFIG_CHANNEL_LIST` | y | the hub's Channels list: every codeplug channel by number, and a channel's settings (`docs/spec/ui.md` 2) |
+ | `CONFIG_CHANNEL_EDIT` | = `CHANNEL_LIST` | editing a channel on the radio, New channel from current settings, keypad text entry (`docs/spec/ui.md` 2.1). Needs `CONFIG_CHANNEL_LIST`; without it the channel's settings are read only |
+ | `CONFIG_VOLUME_BAR` | y | the volume bar over the screen for 3 s when a knob the MCU reads turns (`docs/spec/radio-features.md` 4.2). About 0.3 KB flash. Off, turning the knob shows nothing |
++| `CONFIG_REPEATER_LIST` | n | Tools > Repeaters: a repeater list with positions, frequencies and modes, in a file of its own in the data flash (the top 128 KB of the network directories' area), found near the position or by call sign or name, tried on the VFO and added to the channels (`docs/spec/repeater-list.md`). Needs `CONFIG_CHANNEL_EDIT`. When off, its texts (the `RPT_` keys) are left out of the language tables |
+ | `CONFIG_ZONE_EDIT` | = `CHANNEL_EDIT` | the zone editor in a zone's list: add, move, copy here and remove channels; rename, copy and delete zones (`docs/spec/ui.md` 2.2). Needs `CONFIG_CHANNEL_EDIT`; without it a zone's list only goes to its channels |
+ | `CONFIG_CONTACT_EDIT` | = `CHANNEL_EDIT` and `DMR` | the contact editor: a new contact from Find's Create contact or Save as contact in actions (`docs/spec/ui.md` 2.4). Needs `CONFIG_CHANNEL_EDIT` and `CONFIG_DMR`; without it contacts come only from a CPS |
+ | `CONFIG_KEY_ASSIGN` | y | key assignment: Settings > Keys and the codeplug's quick-key slots say what the board's programmable keys do (`docs/spec/ui.md` 3.1) |
+diff --git a/docs/spec/repeater-list.md b/docs/spec/repeater-list.md
+new file mode 100644
+index 00000000..34f591ea
+--- /dev/null
++++ b/docs/spec/repeater-list.md
+@@ -0,0 +1,147 @@
++<!-- SPDX-License-Identifier: MIT -->
++<!-- Copyright (c) 2026 The RadioFoundry Authors -->
++# The repeater list
++
++`CONFIG_REPEATER_LIST`; `core/codeplug/rpt_list.c` reads it, `core/ui/ui_rpt.c` is its screen, `tools/net_write.py
++repeaters` loads it.
++
++A list of repeaters with their positions, frequencies and modes, for finding the ones near the radio and trying them.
++It is not part of the programming: it is not in the codeplug, a codeplug write leaves it alone, and the radio only
++reads it.
++
++## 1. Where it is
++
++The top 128 KB (`RPT_LIST_SIZE`) of the network directories' area (`dmr-networks.md` 4: the last 512 KB below the
++open-firmware image's end). The directory file may use the 384 KB below it; the ID database stops below both
++(`dmr_iddb.c` `room_end`).
++
++`tools/net_write.py repeaters FILE` writes a file (its first page erased first and written last, so a cut write leaves
++no list rather than a damaged one), `repeaters -` erases it, and `show` says what is there. The screen reads the
++header again each time it opens.
++
++## 2. The file
++
++All numbers little endian; each section starts on a multiple of 4 at the offset the header gives.
++
++| Octet | Size | Header field |
++|---|---|---|
++| 0 | 4 | `RLst` |
++| 4 | 1 | version, 1 |
++| 5 | 1 | header size, 64 |
++| 6 | 2 | 0 |
++| 8 | 4 | records (at most 65,535) |
++| 12 | 4 | when it was built, Unix seconds |
++| 16, 20, 24, 28, 32 | 4 each | offsets of the band table, the records, the call sign index, the name offsets, the name pool |
++| 36 | 2 | names |
++| 38 | 2 | 0 |
++| 40 | 4 | file size |
++| 44 | 4 | CRC-32 (IEEE) of octets 64 to the size |
++| 48 | 16 | source label, ASCII, NUL padded |
++
++A file whose magic, version, header size, offsets or CRC is wrong is no list.
++
++**Band table:** 181 counts of 2 octets. The records are sorted by latitude band (band *b* holds latitudes *b* − 90 to
++*b* − 89; 90 N is in band 179), then by longitude. Entry *b* is the first record of band *b*, entry 180 the count.
++
++**Record (24 octets):**
++
++| Octet | Size | Field |
++|---|---|---|
++| 0 | 3 | latitude, signed, degrees × 2²³ / 90 |
++| 3 | 3 | longitude, signed, degrees × 2²³ / 180 |
++| 6 | 3 | output frequency (what the radio receives), 125 Hz units |
++| 9 | 2 | input − output, signed, 1.25 kHz units; −32768: not listed |
++| 11 | 6 | call sign: 8 characters of `" -./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"`, base 40, first character most significant, big endian. The alphabet is in ASCII order, so the values sort as the text does. A D-STAR module is the 8th character |
++| 17 | 1 | modes: bit 0 FM, 1 D-STAR, 2 DMR, 3 P25, 4 NXDN, 5 YSF, 6 M17, 7 another |
++| 18 | 1 | tone: index 1-51 into the CTCSS list (67.0 to 254.1 Hz) or 1-104 into the DCS list (023 to 754), as bits 2-3 of the flags say; 0 none |
++| 19 | 2 | bits 0-3 DMR color code or M17 CAN (when flag bit 5), bits 4-15 P25 NAC |
++| 21 | 1 | flags: bit 0 the position is the site's (else a town's), 1 listed as off the air, 2-3 tone (0 none, 1 CTCSS sent, 2 CTCSS sent and decoded, 3 DCS), 4 DCS inverted, 5 a color code or CAN is given |
++| 22 | 2 | name number |
++
++**Call sign index:** one record number of 2 octets per record, sorted by the 6-octet call sign, then the frequency.
++
++**Names:** 3-octet offsets into the pool; each name is a length octet and up to 24 octets of text (ASCII and Latin-1).
++
++## 3. Searches
++
++- **Near a position:** the bands that a circle of the radius can touch, in each a binary search for the west edge of
++  the longitude window and a read to its east edge (two windows across 180°), then the great-circle distance
++  (`aprs_distance_m`). The nearest first, at most the count asked for.
++- **Text:** call signs that start with it (two binary searches in the index: the text padded with spaces, then with
++  Z), then names that hold it (case ignored), from a pass over the records that reads a name once for a run of
++  records sharing it.
++
++## 4. The screen (Tools > Repeaters)
++
++The list opens on the repeaters near the position `ui_svc_position` gives (the GPS fix, or the fixed position), nearest
++first: the radius grows from 25 km (50, 100, 300, 1000) until the list has 8. Each row is the call sign (with a
++D-STAR module, "Q1ABC B"), a short mode name (DV for D-STAR; "+" when there are more) and the distance and direction.
++
++| Row | Does |
++|---|---|
++| Search call or name | text entry; the list becomes what the text finds. Back clears it |
++| Modes | All, or one mode of the build: the rows of the others are left out |
++| End try | while a repeater is tried: back where the radio was |
++| A repeater | its screen |
++
++A repeater's screen: **Try** (the mode on the right), **Add to channels**, **Mode** (steps through the repeater's modes
++this radio has), then the output, the input, the tone (FM), color code (DMR), NAC (P25), CAN (M17) or gateway
++(D-STAR), the distance and direction, the name, and whether the position is the site's or a town's.
++
++**Try** (`radio_req_try`, `radio.h`): the radio core puts the VFO's own settings and talk target aside, tunes the VFO
++to the repeater in the mode picked (FM: its tone, and tone squelch when it sends the tone; DMR: its color code,
++timeslot 2, talkgroup 9; D-STAR: RPT1 the repeater and module, RPT2 its gateway, UR CQCQCQ), and saves nothing while it
++lasts (`persist` returns at once). Home names it ("Trying Q1ABC B"; "TRY" where Home has no zone line), and Quick's
++title too. PTT keys it as any VFO: a repeater whose input the radio can't transmit on is tried receive only.
++
++The try ends, and the VFO's own settings come back with the channel or VFO the radio was on, with:
++
++- the knob or an arrow on Home, End try in the list (`radio_req_try_end`);
++- a channel step, a zone or channel pick, the VFO key, a scan or dual watch;
++- a codeplug write (`reload`), such as Add to channels;
++- a power cycle (nothing of it was saved).
++
++**Add to channels:** a new channel at the lowest free number (`codeplug_free_channel`), named the call sign (with the
++mode when the repeater has several: "Q1ABC DMR"), in the mode picked with what the list gives (P25: NAC; M17: CAN;
++D-STAR: the route above; DMR: talkgroup 9's contact when there is one), put at the end of the zone in use
++(`ZONE_OP_INSERT`). A toast says the number and the zone.
++
++## 5. Making a file
++
++`tools/repeaters/rptlist.py` builds a file from CSV files in one common form, and reads one back:
++
++```sh
++python3 tools/repeaters/rptlist.py build mine.csv --bands 144-148,420-450 --out repeaters.rlst
++python3 tools/repeaters/rptlist.py near repeaters.rlst 42.36,-71.06 --km 40
++python3 tools/net_write.py repeaters repeaters.rlst --port PORT
++```
++
++The columns (found by name; lines starting with `#` are skipped):
++
++`call, name, lat, lon, exact, freq_mhz, input_mhz, modes, tone_mode, tone, dmr_cc, p25_nac, m17_can, on_air, source`
++
++- `modes` joins mode names with `+` (`fm+dmr`): `fm`, `dstar`, `dmr`, `p25`, `nxdn`, `ysf`, `m17`.
++- `tone_mode` is `tone`, `tsql` or `dcs`; `p25_nac` is hexadecimal.
++- A D-STAR repeater's module letter is the eighth character of `call` ("Q1ABC  B"; one space before it is enough).
++
++`build` keeps the first row of each call sign and frequency pair. It merges the modes of later rows for that pair and
++fills in what the first row lacks (a later row's exact position replaces an approximate one). Its filters:
++`--near LAT,LON --km N`, `--modes dstar,dmr` and `--bands` in MHz (144-148,420-450 for a radio without 23 cm). It
++prints what it rounded, merged or left out. `show`, `near`, `find` and `carray` read a file back.
++
++The CSV can be written by hand or by a script from any list one has the right to use; no list ships with the
++firmware. `tests/host/sim/sim_repeaters.csv` is a made-up one (Q-prefix call signs, which are never issued).
++
++## 6. Tests
++
++- `rptListTest` (host): the reader on a file, a search's hits, and the file read from a simulated data flash; a
++  damaged octet is refused.
++- `netWriteTest.py`: files built the plain way read back by the reader; the near and text searches against a brute
++  force one on 1,500 random repeaters (both sides of 180°, near the poles); `net_write.py repeaters` put, show, put
++  again, erase and a damaged file, against `cpsSim`.
++- `radioCoreTest` `test_try`: tune, key on the input, nothing saved across a restart, each way out, refusals.
++- `uiFlowTest` "Repeaters:" flows on the simulator's made-up list (`tests/host/sim/sim_repeaters.c`, from
++  `tests/host/sim/sim_repeaters.csv`); the simulator takes `gps:LAT,LON`, `gps:none` and
++  `rptlist:none`.
++- `rptlistToolTest.py`: `rptlist.py` fields, tones and positions; a file's round trip, size and damage; near and
++  call sign searches against a brute force one; merging; and that `sim_repeaters.c` is the carray of the sample.
+diff --git a/docs/user/07-channels-zones-vfo.md b/docs/user/07-channels-zones-vfo.md
+index 81a1c6e1..b126da05 100644
+--- a/docs/user/07-channels-zones-vfo.md
++++ b/docs/user/07-channels-zones-vfo.md
+@@ -546,6 +546,30 @@ half with the command as the destination, without PTT. Your channel's destinatio
+ Press **OK**, **4**, then **OK** on the VFO row again ("Back to channels"). Or pick a zone or channel. A **VFO/MR** key
+ or a side key set to "VFO/Channel" goes back to the channel you came from.
+ 
++## Repeaters near you
++
++**Tools**, **Repeaters** finds repeaters from a repeater list: the repeaters of an area with where they are, their
++frequencies and their modes. The list is not part of the radio's programming; it is loaded on its own with
++`tools/net_write.py repeaters FILE`, and a codeplug write leaves it alone. `tools/repeaters/rptlist.py` makes one from
++a CSV list (`docs/spec/repeater-list.md` 5).
++
++- The list opens on the repeaters nearest the radio's position (the GPS, or the fixed position in Settings), with
++  their distance and direction. It looks 25 km around first, and further (to 1000 km) until it has a few.
++- **Search call or name**: type the start of a call sign or part of a town's name. **Back** goes back to the nearby
++  list.
++- **Modes**: all of them, or only one.
++- **OK** on a repeater opens it: its output and input frequencies, its tone, color code, NAC or gateway, and how far
++  it is.
++
++**Try** tunes the radio to the repeater for now, in the mode on the right (**Mode** changes it on a repeater with
++several). Home says "Trying" and the call sign. Listen, and key up to test it: kerchunk, a radio check, a call
++through the network. Nothing is saved while trying. The knob or an arrow on Home, **End try** in the list, choosing a
++channel or zone, or switching the radio off and on brings back the channel or VFO you were on, with the VFO's own
++settings as they were.
++
++**Add to channels** stores the repeater as a new channel in that mode, at the end of the zone in use. The toast says
++its number. Move or rename it like any channel.
++
+ ## Air band and FM broadcast
+ 
+ Some radios also receive the aircraft band in AM and FM broadcast stations ([Radio reference](23-radios.md)). There is
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index 7560529d..97a907f9 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -390,7 +390,7 @@ RCORE   := radioCoreTest.c $(CORE)/radio/radio_sm.c $(CORE)/codeplug/codeplug_ke
+ radioCoreTest: CFLAGS += -DCODEPLUG_DM32_ZONE_SCAN=1
+ radioCoreTest: $(RCORE) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(CORE)/dmr/dmrDataService.h \
+                $(CORE)/ui/ui_svc.h
+-	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 -DCONFIG_DMR_NETWORKS=1 -o $@ $(RCORE) $(CORE)/codeplug/net_cfg.c $(CORE)/codeplug/net_dir.c -lm
++	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 -DCONFIG_DMR_NETWORKS=1 -DCONFIG_REPEATER_LIST=1 -o $@ $(RCORE) $(CORE)/codeplug/net_cfg.c $(CORE)/codeplug/net_dir.c -lm
+ 
+ ifneq ($(wildcard $(CORE)/radio/monitor_session.h),)
+ TESTS   += radioCoreTestMonitor
+@@ -887,14 +887,16 @@ i18nTestDefault: i18nTest.c $(I18N) $(LANG_H) $(wildcard $(CORE)/ui/*.h $(CORE)/
+ # the long-press rules; uiSim renders screens to PNG (make ui-gallery: docs/ux/screens/, contact sheets in
+ # docs/ux/screens/sheets/). Built without the __attribute__ override above so the weak service stubs
+ # (ui_svc_stub.c) give way to the simulator's.
+-UIAPP   := $(UI) $(CORE)/ui/ui_app.c $(CORE)/ui/ui_menus.c $(CORE)/ui/ui_find.c $(CORE)/ui/ui_aprs.c $(CORE)/ui/ui_position.c $(CORE)/ui/ui_gps.c $(CORE)/ui/ui_satellite.c $(CORE)/ui/ui_rssi.c $(CORE)/ui/ui_dual.c $(CORE)/ui/ui_dstar.c $(CORE)/radio/tones.c $(CORE)/ui/ui_net.c \
++UIAPP   := $(UI) $(CORE)/ui/ui_app.c $(CORE)/ui/ui_menus.c $(CORE)/ui/ui_find.c $(CORE)/ui/ui_aprs.c $(CORE)/ui/ui_position.c $(CORE)/ui/ui_gps.c $(CORE)/ui/ui_satellite.c $(CORE)/ui/ui_rssi.c $(CORE)/ui/ui_dual.c $(CORE)/ui/ui_dstar.c $(CORE)/radio/tones.c $(CORE)/ui/ui_net.c $(CORE)/ui/ui_rpt.c \
+            $(CORE)/codeplug/codeplug_talk.c $(CORE)/codeplug/zone_edit.c $(CORE)/codeplug/zone_shift.c $(CORE)/radio/radio_am.c \
+-           $(CORE)/radio/radio_bcast.c sim/ui_sim.c sim/ui_png.c
++           $(CORE)/radio/radio_bcast.c $(CORE)/codeplug/rpt_list.c $(CORE)/aprs/aprs_fmt.c sim/sim_repeaters.c \
++           sim/ui_sim.c sim/ui_png.c
+ # The About page's data header, as the firmware build makes it (tools/gen_about.py; the STM32F4 list stands in)
+ ABOUT_H := out/gen/rfoundry_about.h
+ $(shell python3 $(ROOT)/tools/gen_about.py $(ROOT)/AUTHORS $(ROOT)/platform/stm32f4/THIRD_PARTY $(ABOUT_H) >/dev/null)
+ UIFLAGS := -std=gnu99 -Wall -Wextra -Wno-unused-parameter -Wshadow -g $(COVFLAGS) $(SANFLAGS) -I$(CORE) -I$(ROOT)/hal -I. -Iout/gen \
+-           '-DGFX_FB_BYTES=(320u*320u*2u)' -DGFX_MAX_ROWS=320 -DCONFIG_FONT_XL=1 -DFONT_BOTH -DGFX_INDEXED=1 -DGFX_FIT_TRACE -DCONFIG_DMR_NETWORKS=1
++           '-DGFX_FB_BYTES=(320u*320u*2u)' -DGFX_MAX_ROWS=320 -DCONFIG_FONT_XL=1 -DFONT_BOTH -DGFX_INDEXED=1 -DGFX_FIT_TRACE -DCONFIG_DMR_NETWORKS=1 \
++           -DCONFIG_REPEATER_LIST=1
+ UIDEPS  := $(UIAPP) $(ABOUT_H) $(LANG_H) $(wildcard $(CORE)/ui/*.h $(CORE)/ui/fonts/*.inc sim/ui_sim.h)
+ uiFlowTest: UIFLAGS += -DCONFIG_M17=1
+ TESTS   += uiFlowTest uiFlowTestNoColor uiFlowTestNxdnScrambler uiSim
+@@ -917,10 +919,10 @@ uiFlowTestBubble uiFlowTestBubbleCompact: UIFLAGS += -DCONFIG_UI_BUBBLES=1 -DCON
+ uiFlowTestBubbleCompact: UIFLAGS += -DCONFIG_UI_BUBBLE_FONT=0
+ uiFlowTestBubble uiFlowTestBubbleCompact: $(CORE)/ui/custom_ui.inc
+ uiFlowTestClassic uiFlowTestBubble uiFlowTestBubbleCompact: uiFlowTest.c $(UIDEPS) $(CORE)/ui/factory_hub_art.inc
+-	$(CC) $(UIFLAGS) -DCONFIG_UI_KAWAII=1 -DCONFIG_FONT_AA=1 -DCONFIG_FONT_BIG=1 -DCONFIG_RSSI_GRAPH=1 -DCONFIG_M17=1 -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 $(CLASSIC_DSTAR_FLAGS) -o $@ uiFlowTest.c $(UIAPP) $(CLASSIC_DSTAR) $(if $(CLASSIC_DSTAR),$(CORE)/aprs/aprs_fmt.c,) -lz -lm
++	$(CC) $(UIFLAGS) -DCONFIG_UI_KAWAII=1 -DCONFIG_FONT_AA=1 -DCONFIG_FONT_BIG=1 -DCONFIG_RSSI_GRAPH=1 -DCONFIG_M17=1 -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 $(CLASSIC_DSTAR_FLAGS) -o $@ uiFlowTest.c $(UIAPP) $(CLASSIC_DSTAR) -lz -lm
+ # Use the real splash-enabled scratch configuration in the simulator, too.
+ uiFlowTestClassicRam: uiFlowTest.c $(UIDEPS) $(CORE)/ui/factory_hub_art.inc
+-	$(CC) $(UIFLAGS) -DCONFIG_SPLASH_IMAGE=1 -DCONFIG_UI_KAWAII=1 -DCONFIG_FONT_AA=1 -DCONFIG_FONT_BIG=1 -DCONFIG_RSSI_GRAPH=1 -DCONFIG_M17=1 -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 $(CLASSIC_DSTAR_FLAGS) -o $@ uiFlowTest.c $(UIAPP) $(CLASSIC_DSTAR) $(if $(CLASSIC_DSTAR),$(CORE)/aprs/aprs_fmt.c,) -lz -lm
++	$(CC) $(UIFLAGS) -DCONFIG_SPLASH_IMAGE=1 -DCONFIG_UI_KAWAII=1 -DCONFIG_FONT_AA=1 -DCONFIG_FONT_BIG=1 -DCONFIG_RSSI_GRAPH=1 -DCONFIG_M17=1 -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 $(CLASSIC_DSTAR_FLAGS) -o $@ uiFlowTest.c $(UIAPP) $(CLASSIC_DSTAR) -lz -lm
+ check-classic-ui: uiFlowTestClassic check-bubble-ui
+ 	./uiFlowTestClassic --classic
+ 
+@@ -934,10 +936,10 @@ uiFlowTest: uiFlowTest.c $(UIDEPS)
+ 
+ TESTS += uiFlowTestDstar
+ uiFlowTestDstar: uiFlowTest.c $(UIDEPS) $(CORE)/dstar/dstar_codeplug.c $(CORE)/dstar/dstar_codeplug.h $(CORE)/aprs/aprs_fmt.c
+-	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_DSTAR=1 -o $@ uiFlowTest.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c -lz -lm
++	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_DSTAR=1 -o $@ uiFlowTest.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c -lz -lm
+ 
+ uiSimDstar: uiSim.c $(UIDEPS) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c $(CJK)
+-	$(CC) $(UIFLAGS) $(UI_LANG_FLAG) -DCONFIG_P25=1 -DCONFIG_NXDN=1 -DCONFIG_DSTAR=1 -o $@ uiSim.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c $(CJK) -lz -lm
++	$(CC) $(UIFLAGS) $(UI_LANG_FLAG) -DCONFIG_P25=1 -DCONFIG_NXDN=1 -DCONFIG_DSTAR=1 -o $@ uiSim.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CJK) -lz -lm
+ 
+ uiFlowTestNxdnScrambler: uiFlowTest.c $(UIDEPS)
+ 	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_NXDN_SCRAMBLER=1 -o $@ uiFlowTest.c $(UIAPP) -lz -lm
+@@ -1779,6 +1781,10 @@ run-cpkv: codeplugKvTest
+ 
+ # DMR repeaters on a network (CONFIG_DMR_NETWORKS, docs/spec/dmr-networks.md): the directory file read in place and the
+ # definitions, bindings, prefix and favorites; netWriteTest.py checks tools/net_write.py's file against the reader
++TESTS   += rptListTest
++rptListTest: rptListTest.c $(CORE)/codeplug/rpt_list.c $(CORE)/codeplug/rpt_list.h $(CORE)/aprs/aprs_fmt.c sim/sim_flash.c sim/sim_flash.h
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCONFIG_REPEATER_LIST=1 -o $@ rptListTest.c $(CORE)/codeplug/rpt_list.c $(CORE)/aprs/aprs_fmt.c sim/sim_flash.c -lm
++
+ TESTS   += netCfgTest
+ netCfgTest: netCfgTest.c $(CPEDIT) $(CORE)/codeplug/net_dir.c $(CORE)/codeplug/net_cfg.c $(CORE)/codeplug/dmr_iddb.c $(CORE)/ui/ui_svc_net.c $(CORE)/ui/ui_svc.h $(wildcard $(CORE)/codeplug/*.h $(CORE)/storage/*.h sim/sim_flash.h)
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCONFIG_DMR_NETWORKS=1 -o $@ netCfgTest.c $(CPEDIT) $(CORE)/codeplug/net_dir.c $(CORE)/codeplug/net_cfg.c $(CORE)/codeplug/dmr_iddb.c $(CORE)/ui/ui_svc_net.c
+@@ -1922,12 +1928,13 @@ cpsSim: cpsSim.c $(CPS) $(SIMDL) $(CORE)/codeplug/dmr_iddb.c $(wildcard $(CORE)/
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCONFIG_TFTP=0 -o $@ cpsSim.c $(CPS) $(SIMDL) $(CORE)/codeplug/dmr_iddb.c
+ 
+ run: run-cpsclient
+-run-cpsclient: cpsSim netCfgTest
++run-cpsclient: cpsSim netCfgTest rptListTest
+ ifneq ($(PYTHON),)
+ 	$(PYTHON) -B cpsClientTest.py
+ 	$(PYTHON) -B cpsFastClientTest.py
+ 	$(PYTHON) -B iddbLookupClientTest.py
+ 	$(PYTHON) -B netWriteTest.py
++	$(PYTHON) -B rptlistToolTest.py
+ else
+ 	@echo "# cpsClientTest, cpsFastClientTest, iddbLookupClientTest skipped (no python3)"
+ endif
+@@ -2123,7 +2130,7 @@ run-boards::
+ # Every test in TESTS must be run by a group: run: $(TESTS) above expands before the later TESTS += lines, so a test
+ # missing from its group's run lines is built by no rule and run by none (two were, unnoticed). HELPERS are programs
+ # a test script drives, not tests of their own
+-HELPERS := pppPeer cpsSim snmpPeer
++HELPERS := pppPeer cpsSim snmpPeer rptListTest
+ run: check-run
+ check-run:
+ 	@for t in $(filter-out $(HELPERS),$(TESTS)); do \
+diff --git a/tests/host/netWriteTest.py b/tests/host/netWriteTest.py
+index 9a6db81a..5547187f 100644
+--- a/tests/host/netWriteTest.py
++++ b/tests/host/netWriteTest.py
+@@ -317,6 +317,95 @@ def nxdn_ids_check(d):
+             check(False, f"refused: {why}")
+         except nw.DefsError as e:
+             check(why in str(e), f"refused: {e}")
++def rpt_file(recs, source=b"test"):
++    """A repeater list file (docs/spec/repeater-list.md) of recs: (lat, lon, MHz, call, modes, name), all in one
++    latitude band per record as given, written the plain way to check the radio's reader and the loader"""
++    import zlib
++    recs = sorted(recs, key=lambda r: (int(r[0] // 1) + 90, r[1]))
++    names = sorted({r[5] for r in recs})
++    band = [0] * 181
++    for r in recs:
++        band[int(r[0] // 1) + 90 + 1] += 1
++    for b in range(180):
++        band[b + 1] += band[b]
++    alpha = " -./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
++    body = b""
++    for lat, lon, mhz, call, modes, name in recs:
++        v = 0
++        for ch in call.ljust(8):
++            v = v * 40 + alpha.index(ch)
++        body += (struct.pack("<i", round(lat * (1 << 23) / 90))[:3] + struct.pack("<i", round(lon * (1 << 23) / 180))[:3] +
++                 struct.pack("<I", round(mhz * 1e6 / 125))[:3] + struct.pack("<h", 0) + v.to_bytes(6, "big") +
++                 bytes([modes, 0]) + bytes(3) + struct.pack("<H", names.index(name)))
++    calls = sorted(range(len(recs)), key=lambda i: recs[i][3].ljust(8))
++    pool, offs = b"", b""
++    for n in names:
++        offs += struct.pack("<I", len(pool))[:3]
++        pool += bytes([len(n)]) + n.encode()
++    def pad(b):
++        return b + bytes(-len(b) % 4)
++    parts = [pad(struct.pack("<181H", *band)), pad(body), pad(struct.pack(f"<{len(calls)}H", *calls)), pad(offs),
++             pad(pool)]
++    offsets, at = [], 64
++    for p in parts:
++        offsets.append(at)
++        at += len(p)
++    data = b"".join(parts)
++    head = (b"RLst" + bytes([1, 64]) + bytes(2) + struct.pack("<IIIIIIIHH", len(recs), 1795000000, *offsets,
++                                                               len(names), 0) +
++            struct.pack("<II", 64 + len(data), zlib.crc32(data) & 0xFFFFFFFF) + source.ljust(16, b"\0"))
++    return head + data
++
++
++def rpt_search_check(d):
++    """The radio's nearby and text searches against a plain one, on made-up repeaters all over the globe"""
++    import math
++    import random
++    rnd = random.Random(5)
++    recs = []
++    for i in range(1500):
++        lat = rnd.uniform(-88, 88)
++        lon = rnd.uniform(-180, 180) if i % 7 else rnd.choice([-179.95, 179.95])
++        recs.append((round(lat, 4), round(lon, 4), 145.0 + i * 0.0125, f"Q{i:05d}", 1 << rnd.randrange(7),
++                     f"TOWN {i % 53}"))
++    data = rpt_file(recs)
++    path = os.path.join(d, "random.rlst")
++    with open(path, "wb") as f:
++        f.write(data)
++    order = sorted(recs, key=lambda r: (int(r[0] // 1) + 90, r[1]))    # the file's order: its record numbers
++
++    def back(raw, scale):
++        return raw / scale
++
++    def at(r):
++        lat = back(round(r[0] * (1 << 23) / 90), (1 << 23) / 90)
++        lon = back(round(r[1] * (1 << 23) / 180), (1 << 23) / 180)
++        return lat, lon
++
++    def dist(a, b):
++        p1, p2 = math.radians(a[0]), math.radians(b[0])
++        dl = math.radians(b[1] - a[1])
++        h = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
++        return 2 * 6371000.0 * math.asin(min(1.0, math.sqrt(h)))
++
++    for lat, lon, km, mask in ((40, -100, 600, 0), (10, 179.9, 900, 0), (-30, 20, 1500, 4), (85, 0, 800, 0),
++                               (-60, -179.99, 2000, 1), (0, 0, 300, 0)):
++        got = subprocess.run([os.path.join(HERE, "rptListTest"), path, "near", str(lat), str(lon), str(km), str(mask)],
++                             capture_output=True, text=True)
++        lines = got.stdout.split("\n")
++        hits = [int(x.split()[0]) for x in lines[1:] if x.strip()]
++        meters = [int(x.split()[1]) for x in lines[1:] if x.strip()]
++        want = {i for i, r in enumerate(order) if (not mask or r[4] & mask) and dist((lat, lon), at(r)) <= km * 1000 - 50}
++        edge = {i for i, r in enumerate(order) if (not mask or r[4] & mask) and
++                abs(dist((lat, lon), at(r)) - km * 1000) < 50}
++        check(want <= set(hits) <= want | edge, f"near {lat},{lon} {km} km: {len(hits)} found, {len(want)} wanted")
++        check(meters == sorted(meters), f"near {lat},{lon}: nearest first")
++    got = subprocess.run([os.path.join(HERE, "rptListTest"), path, "find", "q0012"], capture_output=True, text=True)
++    hits = [order[int(x.split()[0])][3] for x in got.stdout.split("\n")[1:] if x.strip()]
++    check(hits == [f"Q0012{i}" for i in range(10)], f"find a call sign's start: {hits}")
++    got = subprocess.run([os.path.join(HERE, "rptListTest"), path, "find", "town 52"], capture_output=True, text=True)
++    hits = {order[int(x.split()[0])][3] for x in got.stdout.split("\n")[1:] if x.strip()}
++    check(hits == {r[3] for r in recs if r[5] == "TOWN 52"}, f"find a name: {len(hits)}")
+ 
+ 
+ def dump(path, tag):
+@@ -537,6 +626,39 @@ def main():
+         check(r.returncode == 0, f"restore: {r.stdout} {r.stderr}")
+         r = run("show")
+         check("directories: none" in r.stdout and "network" not in r.stdout, f"show after restore: {r.stdout}")
++        # The repeater list: read back by the firmware's reader, then written, shown, written again (nothing to
++        # write) and erased on the simulated radio
++        rpt = rpt_file([(42.40, -71.10, 146.67, "Q1AAA", 1, "Hilltop"), (42.30, -71.00, 442.10, "Q1BBB  B", 2,
++                                                                          "Harbor")])
++        rpt_path = os.path.join(d, "repeaters.rlst")
++        with open(rpt_path, "wb") as f:
++            f.write(rpt)
++        got = subprocess.run([os.path.join(HERE, "rptListTest"), rpt_path], capture_output=True, text=True)
++        check(got.returncode == 0 and "2 repeaters" in got.stdout and "Q1BBB  B 442100000 Harbor" in got.stdout,
++              f"the radio's reader: {got.stdout} {got.stderr}")
++        r = run("repeaters", rpt_path)
++        check(r.returncode == 0 and "repeater list 2 repeaters" in r.stdout, f"repeaters: {r.stdout} {r.stderr}")
++        with open(img, "rb") as f:
++            flash = f.read()
++        check(flash[info["end"] - nw.RPT_SIZE:][:len(rpt)] == rpt, "the list is at the top of the directories' area")
++        r = run("show")
++        check("repeater list: 2 repeaters" in r.stdout and "from test" in r.stdout, f"show the list: {r.stdout}")
++        r = run("repeaters", rpt_path)
++        check(r.returncode == 0 and ": 0 block(s) written" in r.stdout, f"repeaters again: {r.stdout}")
++        r = run("repeaters", "-")
++        check(r.returncode == 0 and "erased" in r.stdout, f"erase the list: {r.stdout} {r.stderr}")
++        r = run("show")
++        check("repeater list: none" in r.stdout, f"show after the erase: {r.stdout}")
++        got = subprocess.run([os.path.join(HERE, "rptListTest"), rpt_path, "flash"], capture_output=True, text=True)
++        check(got.returncode == 0 and "2 repeaters" in got.stdout and "damaged: refused" in got.stdout,
++              f"the list read from the data flash: {got.stdout} {got.stderr}")
++        rpt_search_check(d)
++        bad = bytearray(rpt)
++        bad[100] ^= 1
++        with open(rpt_path, "wb") as f:
++            f.write(bad)
++        r = run("repeaters", rpt_path)
++        check(r.returncode == 1 and "damaged" in r.stderr, f"a damaged list: {r.stderr}")
+         with open(defs_path, "w", encoding="utf-8") as f:
+             f.write(text.replace(names[second].decode("latin-1"), "No such channel"))
+         r = run("put", defs_path)
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index e8b2e458..1cf59308 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -2993,6 +2993,88 @@ static void test_vfo_dmr(void)
+ 
+ static void reload_channel(void);
+ 
++#if CONFIG_REPEATER_LIST
++// Trying a repeater of the repeater list (RREQ_TRY, docs/spec/repeater-list.md 4): the VFO takes it for now, nothing
++// is saved, and every way out puts the VFO's own settings and the channel back
++static void test_try(void)
++{
++	setup_codeplug();
++	start();
++	req(RREQ_ZONE, 2);
++	run(20);
++	CHECK(sm.view.channel_number == 7 && !sm.view.vfo);
++	uint16_t pos = sm.view.zone_pos;
++	// The VFO's own settings, to be kept
++	req(RREQ_VFO, 1);
++	req(RREQ_VFO_SET, 440000000);
++	req(RREQ_VFO, 0);
++	run(20);
++	CHECK(!sm.view.vfo && sm.vfo_ch.rx_hz == 440000000);
++	radio_try_t t;
++	memset(&t, 0, sizeof t);
++	strcpy(t.ch.name, "Q1AAA");
++	t.ch.rx_hz = 146670000;
++	t.ch.tx_hz = 146070000;
++	t.ch.mode = RADIO_MODE_FM;
++	t.ch.bw = RADIO_BW_25K;
++	t.ch.tx_tone = (subtone_t){ TONE_CTCSS, 1000 };
++	t.ch.power = CODEPLUG_POWER_DEFAULT;
++	CHECK(radio_sm_try(&sm, &t, now));
++	run(20);
++	CHECK(sm.view.vfo && sm.view.trying && sm.try_on && sm.view.channel_number == 0);
++	CHECK(sm.view.ch.rx_hz == 146670000 && sm.view.ch.tx_hz == 146070000 && hw.rx_hz == 146670000);
++	CHECK(sm.view.ch.tx_tone.type == TONE_CTCSS && sm.view.ch.tx_tone.value == 1000);
++	CHECK(strcmp(sm.view.ch.name, "Q1AAA") == 0);
++	req(RREQ_PTT, 1);			// keyed on the repeater's input
++	CHECK(sm.view.state == RS_TX && hw.tx_hz == 146070000);
++	req(RREQ_PTT, 0);
++	run(20);
++	// Nothing saved: a restart comes back on the channel, with the VFO's own frequency
++	boot();
++	run(20);
++	CHECK(!sm.view.vfo && !sm.view.trying && sm.view.channel_number == 7 && sm.vfo_ch.rx_hz == 440000000);
++	// A channel step ends it without stepping
++	CHECK(radio_sm_try(&sm, &t, now));
++	run(20);
++	CHECK(sm.view.trying);
++	req(RREQ_CH_STEP, 1);
++	run(20);
++	CHECK(!sm.view.trying && !sm.view.vfo && sm.view.channel_number == 7 && sm.view.zone_pos == pos);
++	CHECK(sm.vfo_ch.rx_hz == 440000000);
++	// From the VFO, its own end: back in the VFO on its own frequency
++	req(RREQ_VFO, 1);
++	run(20);
++	CHECK(radio_sm_try(&sm, &t, now));
++	run(20);
++	CHECK(sm.view.trying && sm.view.ch.rx_hz == 146670000);
++	req(RREQ_TRY_END, 0);
++	run(20);
++	CHECK(!sm.view.trying && sm.view.vfo && sm.view.ch.rx_hz == 440000000 && strcmp(sm.view.ch.name, "VFO") == 0);
++	// A DMR repeater: its colour code, timeslot 2 and talkgroup 9 when none is given
++	t.ch.mode = RADIO_MODE_DMR;
++	t.ch.rx_hz = 444925000;
++	t.ch.tx_hz = 449925000;
++	t.ch.color_code = 3;
++	t.ch.timeslot = 0;
++	CHECK(radio_sm_try(&sm, &t, now));
++	run(20);
++	CHECK(sm.view.ch.mode == RADIO_MODE_DMR && sm.view.ch.color_code == 3 && sm.view.ch.timeslot == 2 &&
++	      sm.vfo_talk_id == 9);
++	// A zone pick ends it and picks
++	req(RREQ_ZONE, 0);
++	run(20);
++	CHECK(!sm.view.trying && !sm.view.vfo && sm.view.zone_index == 0 && sm.vfo_ch.rx_hz == 440000000);
++	// Refused: out of band, and while transmitting
++	t.ch.rx_hz = 520000000;
++	CHECK(!radio_sm_try(&sm, &t, now) && !sm.view.trying);
++	t.ch.rx_hz = 444925000;
++	req(RREQ_PTT, 1);
++	CHECK(!radio_sm_try(&sm, &t, now) && !sm.view.trying);
++	req(RREQ_PTT, 0);
++	run(20);
++}
++#endif
++
+ // Copy to VFO (RREQ_VFO_COPY, docs/spec/dmr-voice.md 2.2): what is in effect on the channel becomes the VFO's own
+ // settings, the VFO opens, the channel stays as it was
+ static void test_vfo_copy(void)
+@@ -15867,6 +15949,9 @@ int main(int argc, char **argv)
+ 	test_vfo_no_dmr();
+ #endif
+ 	test_vfo_copy();
++#if CONFIG_REPEATER_LIST
++	test_try();
++#endif
+ 	test_vfo_copy_dmr();
+ 	test_dmr_denied();
+ 	test_dmr_wake_leds();
+diff --git a/tests/host/rptListTest.c b/tests/host/rptListTest.c
+new file mode 100644
+index 00000000..3d11db07
+--- /dev/null
++++ b/tests/host/rptListTest.c
+@@ -0,0 +1,91 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// The repeater list's reader (core/codeplug/rpt_list.c, docs/spec/repeater-list.md) on a file: netWriteTest.py builds
++// files, runs this on them and checks what it prints against its own reading of them.
++//   rptListTest FILE                       the count, then each record: call, receive Hz, name
++//   rptListTest FILE near LAT LON KM [MASK]  the hits: record, meters, bearing
++//   rptListTest FILE find TEXT [MASK]      the hits: record
++//   rptListTest FILE flash                 the file read from a simulated data flash, as the radio reads it
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "codeplug/rpt_list.h"
++#include "codeplug/net_dir.h"
++#include "board.h"
++#include "sim/sim_flash.h"
++
++static const hal_flash_map_t map = { .openfw_eeprom = 0x700000u, .openfw_flash = 0x720000u, .openfw_end = 0xF00000u };
++static band_t bands[] = { { 136000000u, 174000000u, true }, { 400000000u, 480000000u, true } };
++const board_t board = { .name = "test", .bands = bands, .band_count = 2, .flash = &sim_flash };
++
++static uint8_t file[RPT_LIST_SIZE];
++
++static void list_all(void)
++{
++	printf("%u repeaters\n", rpt_list_count());
++	for (uint16_t i = 0; i < rpt_list_count(); i++) {
++		rpt_t r;
++		if (!rpt_list_get(i, &r)) {
++			printf("record %u unreadable\n", i);
++			continue;
++		}
++		printf("%-8s %lu %s|%ld %ld %lu %u %u.%u %d %u %d %d %d\n", r.call, (unsigned long)r.rx_hz, r.name,
++		       (long)r.lat_e7, (long)r.lon_e7, (unsigned long)r.tx_hz, r.modes, r.tone.type, r.tone.value, r.tsql,
++		       r.nac, r.cc, r.exact, r.off_air);
++	}
++}
++
++int main(int argc, char **argv)
++{
++	if (argc < 2) {
++		fprintf(stderr, "usage: rptListTest FILE [near LAT LON KM [MASK] | find TEXT [MASK] | flash]\n");
++		return 2;
++	}
++	FILE *f = fopen(argv[1], "rb");
++	if (f == NULL) {
++		perror(argv[1]);
++		return 2;
++	}
++	size_t len = fread(file, 1, sizeof file, f);
++	fclose(f);
++	if (argc >= 3 && strcmp(argv[2], "flash") == 0) {
++		sim_flash_create(16u * 1024u * 1024u, &map);
++		uint32_t at = map.openfw_end - RPT_LIST_SIZE;
++		if (!sim_flash.write(at, file, (uint32_t)len)) {
++			printf("flash write failed\n");
++			return 1;
++		}
++		if (!rpt_list_init()) {
++			printf("no list in the flash\n");
++			return 1;
++		}
++		list_all();
++		// A damaged byte: no list
++		uint8_t b = 0;
++		(void)sim_flash.read(at + 70u, &b, 1);
++		sim_flash_data[at + 70u] = (uint8_t)(b ^ 0x01u);
++		printf("damaged: %s\n", rpt_list_init() ? "read" : "refused");
++		sim_flash_free();
++		return 0;
++	}
++	rpt_list_use_mem(file, (uint32_t)len);
++	if (argc == 2) {
++		list_all();
++		return 0;
++	}
++	rpt_hit_t hits[400];
++	uint16_t n = 0;
++	if (strcmp(argv[2], "near") == 0 && argc >= 6) {
++		int32_t lat = (int32_t)(atof(argv[3]) * 1e7), lon = (int32_t)(atof(argv[4]) * 1e7);
++		n = rpt_list_near(lat, lon, (uint16_t)atoi(argv[5]), argc > 6 ? (uint8_t)atoi(argv[6]) : 0, hits, 400);
++	} else if (strcmp(argv[2], "find") == 0 && argc >= 4) {
++		n = rpt_list_find(argv[3], argc > 4 ? (uint8_t)atoi(argv[4]) : 0, false, 0, 0, hits, 400);
++	} else {
++		fprintf(stderr, "rptListTest: unknown command\n");
++		return 2;
++	}
++	printf("%u hits\n", n);
++	for (uint16_t i = 0; i < n; i++)
++		printf("%u %lu %u\n", hits[i].index, (unsigned long)hits[i].m, hits[i].bearing);
++	return 0;
++}
+diff --git a/tests/host/rptlistToolTest.py b/tests/host/rptlistToolTest.py
+new file mode 100644
+index 00000000..4708f907
+--- /dev/null
++++ b/tests/host/rptlistToolTest.py
+@@ -0,0 +1,186 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: MIT
++# Copyright (c) 2026 The RadioFoundry Authors
++"""tools/repeaters/rptlist.py, the repeater list builder (docs/spec/repeater-list.md), with made-up repeaters"""
++import csv
++import io
++import os
++import random
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/repeaters"))
++import rptlist  # noqa: E402
++
++SIM_CSV = Path(__file__).resolve().parent / "sim/sim_repeaters.csv"
++
++def rows_of(text):
++    return list(csv.DictReader(ln for ln in io.StringIO(text) if not ln.startswith("#")))
++
++
++def write_csv(rows):
++    s = io.StringIO()
++    rptlist.write_rows(rows, s)
++    return s.getvalue()
++
++
++def build(rows, **kw):
++    report = {}
++    with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as f:
++        f.write(write_csv(rows))
++    try:
++        recs = rptlist.merge([rptlist.read_csv(f.name, report)], report)
++    finally:
++        os.unlink(f.name)
++    return rptlist.ListFile(rptlist.encode(recs, built=0, **kw)), report
++
++
++def rand_rows(n, seed=1):
++    rnd = random.Random(seed)
++    out = []
++    for i in range(n):
++        lat = rnd.uniform(-89.5, 89.5)
++        lon = rnd.uniform(-180, 180)
++        if i % 10 == 0:
++            lon = rnd.choice([-179.9, 179.9]) + rnd.uniform(-0.1, 0.1)   # near the date line
++        f = rnd.choice([145.0, 146.0, 440.0]) + rnd.randrange(400) * 0.0025
++        lon = max(-180, min(180, lon))
++        out.append({"call": f"T{i:05d}", "name": f"Town {i % 37}", "lat": f"{lat:.5f}", "lon": f"{lon:.5f}", "exact": "1",
++                    "freq_mhz": rptlist.mhz(f), "input_mhz": rptlist.mhz(f + 0.6), "modes": rnd.choice(["fm", "dstar", "dmr", "fm+ysf", "p25"])})
++    return out
++
++
++class Fields(unittest.TestCase):
++    def test_call_order_is_text_order(self):
++        calls = ["", "A", "AA", "Q1ABC", "Q1ABC  B", "Q1ABD", "N0CALL", "Q1AW", "Q1AW-L", "Q1AW/R", "ZZ9ZZZ"]
++        for c in calls:
++            self.assertEqual(rptlist.call_unpack(rptlist.call_pack(c)), c)
++        self.assertEqual(sorted(calls, key=rptlist.call_pack), sorted(calls, key=lambda c: c.ljust(8)))
++
++    def test_dstar_module_moves_to_eighth(self):
++        self.assertEqual(rptlist.call_clean("q1abc b"), "Q1ABC  B")
++        self.assertEqual(rptlist.call_clean("QJ4ABC  C"), "QJ4ABC C")
++
++    def test_tone_tables(self):
++        self.assertEqual(len(rptlist.CTCSS), 51)
++        self.assertEqual(len(rptlist.DCS), 104)
++        self.assertEqual(rptlist.tone_index("tone", "100.0"), (13, 1 << rptlist.TONE_SHIFT))
++        self.assertEqual(rptlist.tone_index("dcs", "D023I"), (1, (3 << rptlist.TONE_SHIFT) | rptlist.F_DCS_INV))
++        self.assertEqual(rptlist.tone_index("tone", "101.1"), (0, 0))
++
++    def test_position_resolution(self):
++        for lat, lon in ((45.123456, -122.654321), (-89.99, 179.99), (0.00001, -0.00001)):
++            self.assertLess(abs(rptlist.lat_pack(lat) / rptlist.LAT_SCALE - lat), 1.1e-5)
++            self.assertLess(abs(rptlist.lon_pack(lon) / rptlist.LON_SCALE - lon), 2.2e-5)
++
++
++class FileFormat(unittest.TestCase):
++    def test_round_trip(self):
++        rows = [{"call": "N0CALL B", "name": "Hilltop, VT", "lat": "44.5", "lon": "-72.6", "exact": "1",
++                 "freq_mhz": "145.33", "input_mhz": "144.73", "modes": "dstar"},
++                {"call": "Q0FM", "name": "Valley", "lat": "-33.9", "lon": "151.2", "exact": "0", "freq_mhz": "146.94",
++                 "input_mhz": "146.34", "modes": "fm+dmr", "tone_mode": "tsql", "tone": "100", "dmr_cc": "0",
++                 "on_air": "0"},
++                {"call": "K0P25", "name": "Valley", "lat": "40", "lon": "-105", "freq_mhz": "449.0",
++                 "input_mhz": "1290.0", "modes": "p25", "p25_nac": "293"}]
++        lf, report = build(rows, source="test")
++        self.assertEqual(lf.count, 3)
++        self.assertEqual(lf.name_count, 2)           # "Valley" stored once
++        self.assertEqual(lf.source, "test")
++        by = {lf.rec(i)["call"]: lf.rec(i) for i in range(lf.count)}
++        a = by["N0CALL B"]
++        self.assertEqual((a["freq_hz"], a["input_hz"], a["modes"], a["exact"]), (145330000, 144730000, ["dstar"], True))
++        b = by["Q0FM"]
++        self.assertEqual((b["tone_mode"], b["tone"], b["cc"], b["on_air"], b["modes"]), ("tsql", 100.0, 0, False,
++                                                                                       ["fm", "dmr"]))
++        c = by["K0P25"]
++        self.assertEqual((c["input_hz"], c["nac"], c["cc"]), (None, 0x293, None))
++        self.assertEqual(report.get("input not stored (too far)"), 1)
++
++    def test_size(self):
++        lf, _ = build(rand_rows(1000))
++        # 24 octets a repeater, 2 for the call sign index, the band table and the names
++        self.assertLess(lf.size, 1000 * 26 + 400 + 37 * 12 + 64 + 16)
++
++    def test_damage_found(self):
++        lf, _ = build(rand_rows(10))
++        data = bytearray(lf.data)
++        data[200] ^= 1
++        with self.assertRaises(rptlist.ListError):
++            rptlist.ListFile(bytes(data))
++
++    def test_near_matches_brute_force(self):
++        rows = rand_rows(3000)
++        lf, _ = build(rows)
++        all_recs = [lf.rec(i) for i in range(lf.count)]
++        rnd = random.Random(7)
++        points = [(rnd.uniform(-85, 85), rnd.uniform(-180, 180)) for _ in range(40)] + [(10, 179.95), (-20, -179.9),
++                                                                                         (88, 0), (-88, 90)]
++        for lat, lon in points:
++            for km in (50, 400, 1500):
++                got = sorted(r["call"] for _, _, r in lf.near(lat, lon, km))
++                want = sorted(r["call"] for r in all_recs if rptlist.distance(lat, lon, r["lat"], r["lon"])[0] <= km)
++                self.assertEqual(got, want, (lat, lon, km))
++
++    def test_near_mode_filter_and_order(self):
++        lf, _ = build(rand_rows(2000))
++        got = lf.near(40, -100, 2000, rptlist.MODE_BIT["dmr"])
++        self.assertTrue(got)
++        self.assertTrue(all("dmr" in r["modes"] for _, _, r in got))
++        self.assertEqual([d for d, _, _ in got], sorted(d for d, _, _ in got))
++
++    def test_find(self):
++        lf, _ = build(rand_rows(500))
++        self.assertEqual([r["call"] for r in lf.find("T0001")], [f"T0001{i}" for i in range(10)])
++        self.assertEqual([r["call"] for r in lf.find("t00123")], ["T00123"])
++        self.assertEqual(lf.find("X"), [])
++
++    def test_merge_joins_modes(self):
++        rows = [{"call": "Q1X", "lat": "40", "lon": "-100", "freq_mhz": "445.5", "modes": "fm"},
++                {"call": "Q1X", "lat": "40.1", "lon": "-100.1", "exact": "1", "freq_mhz": "445.5", "modes": "ysf"}]
++        lf, report = build(rows)
++        self.assertEqual(lf.count, 1)
++        r = lf.rec(0)
++        self.assertEqual((r["modes"], r["exact"], round(r["lat"], 3)), (["fm", "ysf"], True, 40.1))
++        self.assertEqual(report["duplicate merged"], 1)
++
++    def test_deterministic(self):
++        rows = rand_rows(200)
++        self.assertEqual(build(rows)[0].data, build(list(reversed(rows)))[0].data)
++
++
++class EndToEnd(unittest.TestCase):
++    def test_build_command(self):
++        with tempfile.TemporaryDirectory() as d:
++            out = os.path.join(d, "list.bin")
++            self.assertEqual(rptlist.main(["build", str(SIM_CSV), "--out", out, "--near", "42.36,-71.06", "--km", "15",
++                                           "--modes", "dstar", "--built", "0"]), 0)
++            with open(out, "rb") as f:
++                lf = rptlist.ListFile(f.read())
++            calls = [lf.rec(i)["call"] for i in range(lf.count)]
++            self.assertTrue(calls)
++            self.assertTrue(all(c.startswith("Q") for c in calls))
++
++    def test_simulator_list_is_current(self):
++        """tests/host/sim/sim_repeaters.c is rptlist.py's carray of sim_repeaters.csv (the Build line in it)"""
++        with tempfile.TemporaryDirectory() as d:
++            out = os.path.join(d, "sample.rlst")
++            with open(os.devnull, "w") as null:
++                old, sys.stdout = sys.stdout, null
++                try:
++                    rptlist.main(["build", str(SIM_CSV), "--source", "sample", "--built", "1796083200", "--out", out])
++                finally:
++                    sys.stdout = old
++            buf = io.StringIO()
++            old, sys.stdout = sys.stdout, buf
++            try:
++                rptlist.main(["carray", out, "--name", "sim_repeaters"])
++            finally:
++                sys.stdout = old
++        self.assertEqual(buf.getvalue(), (SIM_CSV.parent / "sim_repeaters.c").read_text(encoding="utf-8"))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tests/host/sim/sim_repeaters.c b/tests/host/sim/sim_repeaters.c
+new file mode 100644
+index 00000000..e6b30313
+--- /dev/null
++++ b/tests/host/sim/sim_repeaters.c
+@@ -0,0 +1,100 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Generated by tools/repeaters/rptlist.py carray from a repeater list of 28 repeaters (source 'sample'): do not edit
++#include <stdint.h>
++const uint8_t sim_repeaters[1480] = {
++	0x52, 0x4c, 0x73, 0x74, 0x01, 0x40, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x0e, 0x6b,
++	0x40, 0x00, 0x00, 0x00, 0xac, 0x01, 0x00, 0x00, 0x4c, 0x04, 0x00, 0x00, 0x84, 0x04, 0x00, 0x00,
++	0xcc, 0x04, 0x00, 0x00, 0x17, 0x00, 0x00, 0x00, 0xc8, 0x05, 0x00, 0x00, 0xdc, 0x89, 0x51, 0xe0,
++	0x73, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00,
++	0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00,
++	0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00,
++	0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00,
++	0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00,
++	0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00,
++	0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x1c, 0x00, 0x00, 0x00, 0xa7, 0x7b, 0x3b, 0xb2,
++	0x37, 0xcd, 0x80, 0x3f, 0x36, 0xa0, 0x0f, 0x04, 0x7d, 0xe3, 0xdc, 0x4a, 0x00, 0x04, 0x00, 0x01,
++	0x00, 0x21, 0x00, 0x00, 0xa7, 0x7b, 0x3b, 0xb2, 0x37, 0xcd, 0xd0, 0xbe, 0x11, 0x20, 0xfe, 0x04,
++	0x7d, 0xe3, 0xdc, 0x4a, 0x0f, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x96, 0xac, 0x3b, 0x69,
++	0xbf, 0xcd, 0xe8, 0xe7, 0x11, 0x20, 0xfe, 0x04, 0x7d, 0xe2, 0x6a, 0x2c, 0x00, 0x01, 0x07, 0x00,
++	0x00, 0x05, 0x01, 0x00, 0x9e, 0x4e, 0x3b, 0x3d, 0x02, 0xce, 0x78, 0xfd, 0x11, 0xe0, 0x01, 0x04,
++	0x7d, 0x91, 0x5b, 0x32, 0x00, 0x21, 0x09, 0x00, 0x00, 0x04, 0x02, 0x00, 0x58, 0x1b, 0x3c, 0xca,
++	0xf0, 0xcc, 0xd0, 0xf0, 0x11, 0x20, 0xfe, 0x04, 0x7e, 0x0d, 0x92, 0x06, 0x00, 0x01, 0x11, 0x00,
++	0x00, 0x05, 0x03, 0x00, 0x58, 0x1b, 0x3c, 0xca, 0xf0, 0xcc, 0x20, 0x04, 0x36, 0xa0, 0x0f, 0x04,
++	0x7e, 0x0d, 0x92, 0x06, 0x10, 0x02, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00, 0x68, 0xd2, 0x3c, 0xb8,
++	0x2d, 0xcd, 0xa0, 0xf3, 0x11, 0xe0, 0x01, 0x04, 0x7d, 0xd7, 0x36, 0x02, 0x00, 0x01, 0x0d, 0x00,
++	0x00, 0x07, 0x04, 0x00, 0x6c, 0x21, 0x3c, 0x14, 0x37, 0xcd, 0x60, 0x0a, 0x36, 0xa0, 0x0f, 0x04,
++	0x7d, 0xa6, 0x34, 0x1c, 0x00, 0x05, 0x09, 0x02, 0x00, 0x25, 0x05, 0x00, 0x59, 0xa2, 0x3c, 0x48,
++	0x49, 0xcd, 0x50, 0x2e, 0x36, 0xa0, 0x0f, 0x04, 0x7d, 0xca, 0x73, 0x68, 0x00, 0x20, 0x00, 0x00,
++	0x00, 0x01, 0x06, 0x00, 0xd0, 0x44, 0x3c, 0xf4, 0x57, 0xcd, 0x58, 0x80, 0x36, 0x00, 0x00, 0x04,
++	0x7e, 0x0b, 0x69, 0x4a, 0x00, 0x40, 0x00, 0x05, 0x00, 0x21, 0x07, 0x00, 0x97, 0x5e, 0x3c, 0xfa,
++	0x59, 0xcd, 0x90, 0xbd, 0x11, 0x20, 0xfe, 0x04, 0x7d, 0xc8, 0xed, 0xc2, 0x00, 0x01, 0x0d, 0x00,
++	0x00, 0x05, 0x08, 0x00, 0x6e, 0x36, 0x3c, 0xc3, 0x5c, 0xcd, 0xb0, 0x1e, 0x36, 0xa0, 0x0f, 0x04,
++	0x7d, 0xd5, 0x21, 0xc8, 0x00, 0x04, 0x00, 0x03, 0x00, 0x21, 0x09, 0x00, 0xc5, 0x13, 0x3c, 0x97,
++	0x64, 0xcd, 0xa0, 0x74, 0x36, 0x00, 0x00, 0x04, 0x7d, 0x98, 0x06, 0x3a, 0x00, 0x40, 0x00, 0x00,
++	0x00, 0x21, 0x0a, 0x00, 0x8a, 0x34, 0x3c, 0xc8, 0x6c, 0xcd, 0xb8, 0xd4, 0x36, 0x60, 0xf0, 0x04,
++	0x7d, 0x8d, 0xd3, 0xe0, 0x00, 0x08, 0x00, 0x30, 0x29, 0x01, 0x0b, 0x00, 0xec, 0x08, 0x3c, 0x00,
++	0x6e, 0xcd, 0xf0, 0xb7, 0x11, 0x20, 0xfe, 0x04, 0x7d, 0x8c, 0xf3, 0x44, 0x00, 0x01, 0x18, 0x00,
++	0x00, 0x09, 0x0c, 0x00, 0xec, 0x08, 0x3c, 0x00, 0x6e, 0xcd, 0x30, 0xc8, 0x11, 0x20, 0xfe, 0x04,
++	0x7d, 0x8c, 0xf3, 0x44, 0x0f, 0x02, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x00, 0xc2, 0x43, 0x3c, 0xe0,
++	0x6e, 0xcd, 0x50, 0xc1, 0x11, 0x20, 0xfe, 0x04, 0x7d, 0x91, 0x58, 0x44, 0x00, 0x21, 0x09, 0x00,
++	0x00, 0x09, 0x0d, 0x00, 0x11, 0x54, 0x3c, 0x83, 0x6f, 0xcd, 0xa8, 0xc6, 0x36, 0x60, 0xf0, 0x04,
++	0x7d, 0xce, 0xf4, 0xba, 0x00, 0x08, 0x00, 0x30, 0x29, 0x00, 0x0e, 0x00, 0xdb, 0x48, 0x3c, 0xbb,
++	0x70, 0xcd, 0xb0, 0x50, 0x36, 0xa0, 0x0f, 0x04, 0x7d, 0xf5, 0x23, 0x24, 0x00, 0x04, 0x00, 0x01,
++	0x00, 0x21, 0x0f, 0x00, 0x1c, 0x3a, 0x3c, 0xd3, 0x73, 0xcd, 0x20, 0xec, 0x11, 0x20, 0xfe, 0x04,
++	0x7d, 0x8d, 0x66, 0x80, 0x00, 0x01, 0x18, 0x00, 0x00, 0x05, 0x10, 0x00, 0x1c, 0x3a, 0x3c, 0xd3,
++	0x73, 0xcd, 0x70, 0xba, 0x11, 0x20, 0xfe, 0x04, 0x7d, 0x8d, 0x66, 0x80, 0x0f, 0x02, 0x00, 0x00,
++	0x00, 0x01, 0x10, 0x00, 0x1c, 0x3a, 0x3c, 0xd3, 0x73, 0xcd, 0x30, 0xf9, 0x35, 0xa0, 0x0f, 0x04,
++	0x7d, 0x8d, 0x66, 0x80, 0x10, 0x02, 0x00, 0x00, 0x00, 0x01, 0x10, 0x00, 0x57, 0xd6, 0x3c, 0xc6,
++	0x74, 0xcd, 0x50, 0xbc, 0x11, 0x20, 0xfe, 0x04, 0x7d, 0xaf, 0xe5, 0x8e, 0x00, 0x01, 0x16, 0x00,
++	0x00, 0x05, 0x11, 0x00, 0xd0, 0x17, 0x3c, 0x6d, 0x82, 0xcd, 0x60, 0xf7, 0x11, 0xe0, 0x01, 0x04,
++	0x7d, 0xe7, 0x25, 0x1c, 0x00, 0x01, 0x0e, 0x00, 0x00, 0x05, 0x12, 0x00, 0xb1, 0x65, 0x3c, 0x0a,
++	0x8c, 0xcd, 0x30, 0x44, 0x36, 0xa0, 0x0f, 0x04, 0x7d, 0xcb, 0xf1, 0x3e, 0x00, 0x10, 0x00, 0x00,
++	0x00, 0x01, 0x13, 0x00, 0x1b, 0x0b, 0x3c, 0x96, 0x8d, 0xcd, 0x90, 0xc2, 0x11, 0x20, 0xfe, 0x04,
++	0x7e, 0x0c, 0x12, 0x3c, 0x00, 0x01, 0x01, 0x00, 0x00, 0x05, 0x14, 0x00, 0xe1, 0x78, 0x3c, 0xa6,
++	0x95, 0xcd, 0x00, 0xee, 0x11, 0x20, 0xfe, 0x04, 0x7d, 0xf2, 0xff, 0x4a, 0x00, 0x01, 0x01, 0x00,
++	0x00, 0x0d, 0x15, 0x00, 0x0a, 0x87, 0x3c, 0xb1, 0x98, 0xcd, 0x00, 0x1a, 0x36, 0xa0, 0x0f, 0x04,
++	0x7d, 0x8b, 0xe2, 0xce, 0x00, 0x04, 0x00, 0x01, 0x00, 0x21, 0x16, 0x00, 0x1b, 0x00, 0x0e, 0x00,
++	0x0f, 0x00, 0x13, 0x00, 0x14, 0x00, 0x15, 0x00, 0x0d, 0x00, 0x10, 0x00, 0x03, 0x00, 0x0c, 0x00,
++	0x07, 0x00, 0x16, 0x00, 0x0a, 0x00, 0x08, 0x00, 0x18, 0x00, 0x11, 0x00, 0x0b, 0x00, 0x06, 0x00,
++	0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x17, 0x00, 0x1a, 0x00, 0x12, 0x00, 0x09, 0x00, 0x19, 0x00,
++	0x04, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x18, 0x00, 0x00, 0x2d, 0x00, 0x00,
++	0x37, 0x00, 0x00, 0x42, 0x00, 0x00, 0x4d, 0x00, 0x00, 0x54, 0x00, 0x00, 0x5c, 0x00, 0x00, 0x66,
++	0x00, 0x00, 0x79, 0x00, 0x00, 0x80, 0x00, 0x00, 0x8a, 0x00, 0x00, 0x9c, 0x00, 0x00, 0xa6, 0x00,
++	0x00, 0xae, 0x00, 0x00, 0xb9, 0x00, 0x00, 0xcc, 0x00, 0x00, 0xd6, 0x00, 0x00, 0xdd, 0x00, 0x00,
++	0xe2, 0x00, 0x00, 0xeb, 0x00, 0x00, 0xf1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x50, 0x72, 0x6f,
++	0x76, 0x69, 0x64, 0x65, 0x6e, 0x63, 0x65, 0x2c, 0x20, 0x52, 0x49, 0x08, 0x50, 0x6c, 0x79, 0x6d,
++	0x6f, 0x75, 0x74, 0x68, 0x14, 0x43, 0x61, 0x70, 0x65, 0x20, 0x43, 0x6f, 0x64, 0x2c, 0x20, 0x42,
++	0x61, 0x72, 0x6e, 0x73, 0x74, 0x61, 0x62, 0x6c, 0x65, 0x09, 0x57, 0x6f, 0x72, 0x63, 0x65, 0x73,
++	0x74, 0x65, 0x72, 0x0a, 0x4e, 0x61, 0x73, 0x68, 0x75, 0x61, 0x2c, 0x20, 0x4e, 0x48, 0x0a, 0x46,
++	0x72, 0x61, 0x6d, 0x69, 0x6e, 0x67, 0x68, 0x61, 0x6d, 0x06, 0x4c, 0x6f, 0x77, 0x65, 0x6c, 0x6c,
++	0x07, 0x57, 0x61, 0x6c, 0x74, 0x68, 0x61, 0x6d, 0x09, 0x4c, 0x65, 0x78, 0x69, 0x6e, 0x67, 0x74,
++	0x6f, 0x6e, 0x12, 0x4e, 0x65, 0x77, 0x74, 0x6f, 0x6e, 0x2c, 0x20, 0x57, 0x61, 0x62, 0x61, 0x6e,
++	0x20, 0x48, 0x69, 0x6c, 0x6c, 0x06, 0x44, 0x65, 0x64, 0x68, 0x61, 0x6d, 0x09, 0x42, 0x72, 0x6f,
++	0x6f, 0x6b, 0x6c, 0x69, 0x6e, 0x65, 0x11, 0x4d, 0x69, 0x6c, 0x74, 0x6f, 0x6e, 0x2c, 0x20, 0x42,
++	0x6c, 0x75, 0x65, 0x20, 0x48, 0x69, 0x6c, 0x6c, 0x09, 0x43, 0x61, 0x6d, 0x62, 0x72, 0x69, 0x64,
++	0x67, 0x65, 0x07, 0x4d, 0x65, 0x64, 0x66, 0x6f, 0x72, 0x64, 0x0a, 0x53, 0x6f, 0x6d, 0x65, 0x72,
++	0x76, 0x69, 0x6c, 0x6c, 0x65, 0x12, 0x42, 0x6f, 0x73, 0x74, 0x6f, 0x6e, 0x2c, 0x20, 0x50, 0x72,
++	0x75, 0x64, 0x65, 0x6e, 0x74, 0x69, 0x61, 0x6c, 0x09, 0x48, 0x61, 0x76, 0x65, 0x72, 0x68, 0x69,
++	0x6c, 0x6c, 0x06, 0x51, 0x75, 0x69, 0x6e, 0x63, 0x79, 0x04, 0x4c, 0x79, 0x6e, 0x6e, 0x08, 0x57,
++	0x65, 0x79, 0x6d, 0x6f, 0x75, 0x74, 0x68, 0x05, 0x53, 0x61, 0x6c, 0x65, 0x6d, 0x07, 0x42, 0x65,
++	0x76, 0x65, 0x72, 0x6c, 0x79, 0x00, 0x00, 0x00,
++};
++const uint32_t sim_repeaters_len = 1480u;
+diff --git a/tests/host/sim/sim_repeaters.csv b/tests/host/sim/sim_repeaters.csv
+new file mode 100644
+index 00000000..16dec314
+--- /dev/null
++++ b/tests/host/sim/sim_repeaters.csv
+@@ -0,0 +1,36 @@
++# SPDX-License-Identifier: MIT
++# Copyright (c) 2026 The RadioFoundry Authors
++# A made-up repeater list for the UI simulator and the docs (docs/spec/repeater-list.md): towns around the
++# simulator's fixed position (Boston), call signs with the Q prefix, which is never issued to a station, so none of
++# them is anyone's. The frequencies are ordinary repeater pairs and not checked against any real repeater.
++# Build: python3 tools/repeaters/rptlist.py build tests/host/sim/sim_repeaters.csv --source sample --built 1796083200 --out sample.rlst
++# then: python3 tools/repeaters/rptlist.py carray sample.rlst --name sim_repeaters > tests/host/sim/sim_repeaters.c
++call,name,lat,lon,exact,freq_mhz,input_mhz,modes,tone_mode,tone,dmr_cc,p25_nac,m17_can,on_air,source
++Q1BOS,"Boston, Prudential",42.3471,-71.0825,1,146.82,146.22,fm,tone,146.2,,,,1,sample
++Q1BOS B,"Boston, Prudential",42.3471,-71.0825,1,145.23,144.63,dstar,,,,,,1,sample
++Q1BOS C,"Boston, Prudential",42.3471,-71.0825,1,442.15,447.15,dstar,,,,,,1,sample
++Q1CAM,Cambridge,42.3736,-71.1097,1,145.45,144.85,fm+ysf,tsql,88.5,,,,1,sample
++Q1SOM,Somerville,42.3876,-71.0995,1,444.95,449.95,dmr,,,1,,,1,sample
++Q1QCY,Quincy,42.2529,-71.0023,1,147.18,147.78,fm,tone,103.5,,,,1,sample
++Q1NEW,"Newton, Waban Hill",42.3370,-71.2092,1,443.35,448.35,dmr,,,3,,,1,sample
++Q1WAL,Waltham,42.3765,-71.2356,1,446.475,446.475,m17,,,,,5,1,sample
++Q1LEX,Lexington,42.4473,-71.2245,1,145.33,144.73,fm,tone,100.0,,,,1,sample
++Q1MED,Medford,42.4184,-71.1062,0,448.725,443.725,p25,,,,293,,1,sample
++Q1BLU,"Milton, Blue Hill",42.2120,-71.1145,1,145.15,144.55,fm,tsql,146.2,,,,1,sample
++Q1BLU B,"Milton, Blue Hill",42.2120,-71.1145,1,145.67,145.07,dstar,,,,,,1,sample
++Q1LYN,Lynn,42.4668,-70.9495,1,444.55,449.55,nxdn,,,,,,1,sample
++Q1SAL,Salem,42.5195,-70.8967,1,146.88,146.28,fm,dcs,023,,,,1,sample
++Q1FRA,Framingham,42.2793,-71.4162,1,442.70,447.70,fm+dmr,tone,88.5,2,,,1,sample
++Q1WOR,Worcester,42.2626,-71.8023,1,146.97,146.37,fm,tone,114.8,,,,1,sample
++Q1WOR C,Worcester,42.2626,-71.8023,1,442.50,447.50,dstar,,,,,,1,sample
++Q1LOW,Lowell,42.6334,-71.3162,1,443.85,448.85,ysf,,,,,,1,sample
++Q1NSH,"Nashua, NH",42.7654,-71.4676,1,147.06,147.66,fm,tone,100.0,,,,0,sample
++Q1PLY,Plymouth,41.9584,-70.6673,1,146.685,146.085,fm,tone,82.5,,,,1,sample
++Q1PVD,"Providence, RI",41.8240,-71.4128,1,444.40,449.40,dmr,,,1,,,1,sample
++Q1PVD B,"Providence, RI",41.8240,-71.4128,1,145.37,144.77,dstar,,,,,,1,sample
++Q1CAP,"Cape Cod, Barnstable",41.7003,-70.3002,0,147.375,147.975,fm+ysf,tone,88.5,,,,1,sample
++Q1BRK,Brookline,42.3318,-71.1212,1,449.175,444.175,p25,,,,293,,1,sample
++Q1DED,Dedham,42.2418,-71.1662,1,446.10,446.10,m17,,,,,0,1,sample
++Q1WEY,Weymouth,42.2180,-70.9410,1,145.49,144.89,fm,tone,67.0,,,,1,sample
++Q1BEV,Beverly,42.5584,-70.8800,1,443.20,448.20,dmr,,,1,,,1,sample
++Q1HAV,"Haverhill",42.7762,-71.0773,1,145.29,144.69,fm,tone,136.5,,,,1,sample
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index 0e8fb90f..0806f96c 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -84,6 +84,11 @@
+ //   expect:<key>=<value>   check (see check()); value "*" = anything; shows=<text> / hides=<text>: a drawn
+ //                          text contains it / none does; markafter=<text> / nomarkafter=<text>: a mark is drawn just right of it / none is;
+ //                          centered=<text>: a text that contains it is centered on the screen, to a character cell
++#include "codeplug/rpt_list.h"
++#if CONFIG_REPEATER_LIST
++extern const uint8_t sim_repeaters[];
++extern const uint32_t sim_repeaters_len;
++#endif
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -2174,18 +2179,68 @@ static void set_temp(uint16_t bit)
+ 
+ static void retune(void);
+ static void to_selected(void);
++static bool sim_try_end(void);
+ void radio_req_channel_step(int8_t dir)
+ {
++	if (sim_try_end())
++		return;		// a step ends a try, and does nothing else
+ 	retune();
+ 	view.vfo = false;
+ 	view.zone_pos = (uint16_t)((view.zone_pos + view.zone_size + dir) % view.zone_size);
+ 	load_channel();
+ }
+-void radio_req_zone_pos(uint16_t pos) { retune(); view.vfo = false; view.zone_pos = pos; load_channel(); }
+-void radio_req_zone(uint16_t index) { retune(); view.zone_index = index; view.zone_pos = 0; load_channel(); }
+ static void sim_vfo(bool on);
++#if CONFIG_REPEATER_LIST
++// A repeater of the repeater list tried (as the radio core: the VFO takes it for now, and a channel step, a zone or
++// channel pick, the VFO key or its own end puts back where the radio was)
++static bool sim_trying, sim_try_was_vfo;
++bool radio_req_try(const radio_try_t *t)
++{
++	if (view.state == RS_TX || view.scan != 0)
++		return false;
++	retune();
++	if (!sim_trying) {
++		sim_try_was_vfo = view.vfo;
++		sim_trying = true;
++	}
++	view.vfo = true;
++	view.trying = true;
++	view.ch = t->ch;
++	view.ch.kind = CODEPLUG_KIND_NONE;
++	view.channel_number = 0;
++	view.temp = 0;
++	view.temporary = false;
++	view.dmr.active = t->ch.mode == RADIO_MODE_DMR;
++	view.dmr.cc = view.dmr.rx_cc = t->ch.color_code;
++	view.dmr.ts = t->ch.timeslot;
++	changed();
++	return true;
++}
++// End a try; true when one was on
++static bool sim_try_end(void)
++{
++	if (!sim_trying)
++		return false;
++	sim_trying = false;
++	view.trying = false;
++	if (sim_try_was_vfo) {
++		sim_vfo(true);
++	} else {
++		view.vfo = false;
++		load_channel();
++	}
++	return true;
++}
++void radio_req_try_end(void) { (void)sim_try_end(); }
++#else
++static bool sim_try_end(void) { return false; }
++#endif
++void radio_req_zone_pos(uint16_t pos) { (void)sim_try_end(); retune(); view.vfo = false; view.zone_pos = pos; load_channel(); }
++void radio_req_zone(uint16_t index) { (void)sim_try_end(); retune(); view.zone_index = index; view.zone_pos = 0; load_channel(); }
+ void radio_req_vfo(bool on)
+ {
++	if (sim_try_end())
++		return;
+ 	retune();
+ 	sim_vfo(on);
+ #if CONFIG_DMR_TRUNK
+@@ -3401,13 +3456,17 @@ static const ui_gps_sat_t sim_sats[] = {
+ };
+ #define SIM_SATS	(sizeof(sim_sats) / sizeof(sim_sats[0]))
+ 
++// The simulated GPS: a fix at Boston unless a script moves it (gps:LAT,LON) or takes it away (gps:none)
++static int32_t sim_lat_e7 = 423601000, sim_lon_e7 = -710589000;
++static bool sim_fix = true;
++
+ bool ui_svc_position(ui_position_t *out)
+ {
+ 	memset(out, 0, sizeof(*out));
+-	out->fix = true;
++	out->fix = sim_fix;
+ 	out->sats = 9;
+-	out->lat_e7 = 423601000;
+-	out->lon_e7 = -710589000;
++	out->lat_e7 = sim_lat_e7;
++	out->lon_e7 = sim_lon_e7;
+ 	out->alt_m = 43;
+ 	out->alt_ok = true;
+ 	out->mode = 3;
+@@ -3601,6 +3660,13 @@ static void advance(uint32_t ms)
+ 
+ void sim_reset(const sim_geom_t *g, sim_map_t map)
+ {
++	sim_lat_e7 = 423601000;
++	sim_lon_e7 = -710589000;
++	sim_fix = true;
++#if CONFIG_REPEATER_LIST
++	sim_trying = false;
++	rpt_list_use_mem(sim_repeaters, sim_repeaters_len);	// the made-up list (docs/data/repeaters/sample.csv)
++#endif
+ #if CONFIG_DMR_NETWORKS
+ 	memset(net_sim_of, 0, sizeof net_sim_of);
+ 	memset(net_sim_pre, NET_NONE, sizeof net_sim_pre);
+@@ -3977,6 +4043,9 @@ static bool check(const char *kv, char *err, size_t len)
+ 	else if (strcmp(key, "zone") == 0) snprintf(got, sizeof got, "%u", view.zone_index);
+ 	else if (strcmp(key, "pos") == 0) snprintf(got, sizeof got, "%u", view.zone_pos + 1u);
+ 	else if (strcmp(key, "vfo") == 0) snprintf(got, sizeof got, "%u", view.vfo);
++#if CONFIG_REPEATER_LIST
++	else if (strcmp(key, "trying") == 0) snprintf(got, sizeof got, "%u", view.trying);
++#endif
+ 	else if (strcmp(key, "freq") == 0) snprintf(got, sizeof got, "%u", (unsigned)view.ch.rx_hz);
+ 	else if (strcmp(key, "txfreq") == 0) snprintf(got, sizeof got, "%u", (unsigned)view.ch.tx_hz);
+ 	else if (strcmp(key, "voice_tx") == 0) snprintf(got, sizeof got, "%u", (unsigned)radio_tx_frequency(&view));
+@@ -4232,6 +4301,26 @@ static bool run_token(char *t, char *err, size_t len)
+ 		advance(200);
+ 		return true;
+ 	}
++	if (strcmp(t, "gps") == 0 && arg != NULL) {	// the GPS at LAT,LON (degrees), or none: no fix
++		double la, lo;
++		if (strcmp(arg, "none") == 0) {
++			sim_fix = false;
++		} else if (sscanf(arg, "%lf,%lf", &la, &lo) == 2 && la >= -90 && la <= 90 && lo >= -180 && lo <= 180) {
++			sim_fix = true;
++			sim_lat_e7 = (int32_t)(la * 1e7);
++			sim_lon_e7 = (int32_t)(lo * 1e7);
++		} else {
++			return false;
++		}
++		changed();
++		return true;
++	}
++#if CONFIG_REPEATER_LIST
++	if (strcmp(t, "rptlist") == 0 && arg != NULL) {	// the repeater list: the sample, or none
++		rpt_list_use_mem(strcmp(arg, "none") == 0 ? NULL : sim_repeaters, sim_repeaters_len);
++		return true;
++	}
++#endif
+ #if CONFIG_M17
+ 	if (strcmp(t, "dlmode") == 0 && arg != NULL && strcmp(arg, "m17") == 0) {
+ 		ui_svc_mode(RADIO_MODE_M17);
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index a4374889..09798465 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -33,10 +33,21 @@
+ #define ADV_BELOW_DIAG_N	0
+ #endif
+ 
++// D-STAR RX left Tools (Quick tile 9 opens it)
++#define TOOLS_DSTAR_BACK ""
++#define TOOLS_DSTAR_N 0
++// Repeaters (CONFIG_REPEATER_LIST) is the last row: the flows below reach the row before it
++#if CONFIG_REPEATER_LIST
++#define TOOLS_RPT_BACK "up "
++#define TOOLS_RPT_N 1
++#else
++#define TOOLS_RPT_BACK ""
++#define TOOLS_RPT_N 0
++#endif
+ #if CONFIG_RSSI_GRAPH
+-#define TOOLS_LAST_EXISTING "ok 6 up up"
++#define TOOLS_LAST_EXISTING "ok 6 " TOOLS_RPT_BACK TOOLS_DSTAR_BACK "up up"
+ #else
+-#define TOOLS_LAST_EXISTING "ok 6 up"
++#define TOOLS_LAST_EXISTING "ok 6 " TOOLS_RPT_BACK TOOLS_DSTAR_BACK "up"
+ #endif
+ 
+ static int fails, flows_run;
+@@ -494,12 +505,38 @@ static const flow_t flows[] = {
+ 	{ "1 USB network: the PC brings the link up, the arrows appear", "usbnet:on", "usbnet:up", "markafter=IP", 0, false },
+ 	{ "1 USB network: the link goes down, the arrows go", "usbnet:up", "usbnet:on", "shows=IP nomarkafter=IP", 0, false },
+ 	{ "1 USB network: SCAN wins the strip's word", "usbnet:on", "ok 6 1 1", "scanning=1 shows=SCAN hides=IP", 4, false },
++#if CONFIG_REPEATER_LIST
++	// Tools > Repeaters (docs/spec/repeater-list.md 4; ui_rpt.c): the simulator's made-up list (Q calls) around its
++	// GPS position (Boston)
++	{ "Repeaters: nearby, nearest first", "", "ok 6 up ok",
++	  "screen=repeaters shows=Q1BOS_FM shows=2.4_km_SW shows=Nearest_first", 4, false },
++	// (with the modes shown set to FM, so the rows are the same in every build: Q1BOS, then Q1CAM, FM and YSF)
++	{ "Repeaters: the modes shown", "ok 6 up ok", "down ok", "screen=repeaters shows=Q1BOS_FM hides=Q1SOM", 2, false },
++	{ "Repeaters: a repeater's screen", "ok 6 up ok down ok", "down down ok",
++	  "screen=repeater shows=Q1CAM shows=Try shows=FM shows=145.450", 3, false },
++	{ "Repeaters: Try tunes the VFO for now", "ok 6 up ok down ok down down ok", "ok",
++	  "screen=home vfo=1 trying=1 freq=145450000", 1, false },
++	{ "Repeaters: Quick names the repeater tried", "ok 6 up ok down ok down down ok ok", "quick",
++	  "screen=quick shows=Trying_Q1CAM", 1, false },
++	{ "Repeaters: an arrow ends a try", "ok 6 up ok down ok down down ok ok", "up",
++	  "trying=0 vfo=0 toast=Back_where_you_were", 1, false },
++	{ "Repeaters: End try from the list", "ok 6 up ok down ok down down ok ok", "ok 6 up ok down down ok",
++	  "trying=0 vfo=0", 7, false },
++	{ "Repeaters: search by name", "ok 6 up ok", "ok 5 5 5 3 3 9 9 ok", "screen=repeaters shows=Q1LEX_FM", 9, false },
++	{ "Repeaters: Back clears the search", "ok 6 up ok ok 5 5 5 3 3 9 9 ok", "back",
++	  "screen=repeaters shows=Q1BOS_FM", 1, false },
++	{ "Repeaters: no fix, search only", "gps:none", "ok 6 up ok", "screen=repeaters shows=No_position_yet", 4, false },
++	{ "Repeaters: somewhere else", "gps:41.824,-71.41", "ok 6 up ok", "screen=repeaters shows=Q1PVD_DMR", 4, false },
++	{ "Repeaters: no list loaded", "rptlist:none", "ok 6 up ok", "screen=repeaters shows=No_repeater_list", 4, false },
++	{ "Repeaters: Add to channels", "ok 6 up ok down ok down down ok", "down ok",
++	  "toast=Saved_as_channel_41", 2, true },
++#endif
+ 	{ "Tools omits Hotspot, USB network and Single-freq repeater", "", "ok 6",
+ 	  "screen=tools hides=Hotspot hides=USB_network hides=Single-freq_repeater", 2, false },
+ #if CONFIG_RSSI_GRAPH
+-	{ "RSSI graph from Tools", "", "ok 6 up ok rssi:-113 expect:screen=rssi-graph expect:shows=-113 up ok rssi:-72",
+-	  "screen=rssi-graph shows=-72 shows=10_s shows=Auto", 6, false },
+-	{ "RSSI graph shows a gap for unavailable measurements", "ok 6 up ok rssi:-113", "rssi:0",
++	{ "RSSI graph from Tools", "", "ok 6 " TOOLS_RPT_BACK "up ok rssi:-113 expect:screen=rssi-graph expect:shows=-113 up ok rssi:-72",
++	  "screen=rssi-graph shows=-72 shows=10_s shows=Auto", 6 + TOOLS_RPT_N, false },
++	{ "RSSI graph shows a gap for unavailable measurements", "ok 6 " TOOLS_RPT_BACK "up ok rssi:-113", "rssi:0",
+ 	  "screen=rssi-graph shows=--_dBm", 0, false },
+ 	{ "RSSI graph exits with Back", "ok 6 up ok", "back", "screen=tools", 1, false },
+ #endif
+@@ -560,7 +597,7 @@ static const flow_t flows[] = {
+ 	{ "DMR encrypted RX without a usable cipher warns", "cipher:ready", "rx:9991234,201,e", "nomarkbefore=Joe shows=Encrypted:", 0, false },
+ 	{ "DMR clear RX ignores the transmit key", "cipher:ready", "rx:9991234,201,g", "nomarkbefore=Joe hides=Encrypted:", 0, false },
+ #if CONFIG_TONE_SCAN
+-	{ "11 tone search opens on FM", "down tone-search", TOOLS_LAST_EXISTING " ok", "screen=tonescan shows=Search_CTCSS", 4 + CONFIG_RSSI_GRAPH, false },
++	{ "11 tone search opens on FM", "down tone-search", TOOLS_LAST_EXISTING " ok", "screen=tonescan shows=Search_CTCSS", 4 + CONFIG_RSSI_GRAPH + TOOLS_DSTAR_N + TOOLS_RPT_N, false },
+ 	{ "11 tone search shows the detected DCS code", "down tone-search " TOOLS_LAST_EXISTING " ok", "down ok",
+ 	  "screen=tonescan shows=D023I", 2, false },
+ #endif
+@@ -1422,12 +1459,12 @@ static const flow_t flows[] = {
+ 	{ "S VFO DMR: Up past AES-128 reaches Enhanced", "vfokey quick 4 back", "quick 5 up up up up ok", "vfoaes=777", 7,
+ 	  false },
+ 	// Tools, Trunk table on an NXDN VFO: a voice channel number and its RX frequency, typed without the point
+-	{ "S NXDN trunk table: add a voice channel", "nxdn vfokey quick 4 4 4 back", "ok 6 up ok ok 7 4 8 ok 4 6 4 6 7 8 1 2 5 ok",
+-	  "screen=trunk-table shows=748 shows=464.678125 toast=Saved", 19, false },
+-	{ "S NXDN trunk table: # deletes a row", "nxdn vfokey quick 4 4 4 back", "ok 6 up ok ok 7 4 8 ok 4 6 4 6 7 8 1 2 5 ok ctx",
+-	  "screen=trunk-table hides=748 toast=Deleted", 20, false },
+-	{ "S NXDN trunk table: a short frequency is refused", "nxdn vfokey quick 4 4 4 back", "ok 6 up ok ok 9 ok 1 2 ok",
+-	  "screen=trunk-table hides=Ch_9 toast=Type_MHz_and_decimals,_no_point", 10, false },
++	{ "S NXDN trunk table: add a voice channel", "nxdn vfokey quick 4 4 4 back", "ok 6 " TOOLS_RPT_BACK TOOLS_DSTAR_BACK "up ok ok 7 4 8 ok 4 6 4 6 7 8 1 2 5 ok",
++	  "screen=trunk-table shows=748 shows=464.678125 toast=Saved", 19 + TOOLS_RPT_N + TOOLS_DSTAR_N, false },
++	{ "S NXDN trunk table: # deletes a row", "nxdn vfokey quick 4 4 4 back", "ok 6 " TOOLS_RPT_BACK TOOLS_DSTAR_BACK "up ok ok 7 4 8 ok 4 6 4 6 7 8 1 2 5 ok ctx",
++	  "screen=trunk-table hides=748 toast=Deleted", 20 + TOOLS_RPT_N + TOOLS_DSTAR_N, false },
++	{ "S NXDN trunk table: a short frequency is refused", "nxdn vfokey quick 4 4 4 back", "ok 6 " TOOLS_RPT_BACK TOOLS_DSTAR_BACK "up ok ok 9 ok 1 2 ok",
++	  "screen=trunk-table hides=Ch_9 toast=Type_MHz_and_decimals,_no_point", 10 + TOOLS_RPT_N + TOOLS_DSTAR_N, false },
+ 	{ "S NXDN trunk table: hidden off NXDN", "", "ok 6", "screen=tools hides=Trunk_table", 2, false },
+ 	{ "S VFO NXDN: digits type an AES ID", "nxdn vfokey quick 4 4 4 back", "quick 3 0 ok", "vfoaes=0", 4, false },
+ #if CONFIG_NXDN_SCRAMBLER
+diff --git a/tools/i18n.py b/tools/i18n.py
+index 21b89b69..8f322133 100755
+--- a/tools/i18n.py
++++ b/tools/i18n.py
+@@ -913,7 +913,7 @@ def main():
+     try:
+         if args[:1] == ["--gen"] and len(args) >= 2:
+             optional = {"--without-monitor-scan": "MSCAN_", "--without-cw": "MORSE_TOOL_",
+-                        "--without-dmr-networks": "NET_"}
++                        "--without-dmr-networks": "NET_", "--without-repeater-list": "RPT_"}
+             if set(args[2:]) - optional.keys():
+                 raise I18nError("unknown generator option: %s" % " ".join(args[2:]))
+             omit = [optional[flag] for flag in args[2:]]
+diff --git a/tools/net_write.py b/tools/net_write.py
+index ea22520f..8f21d59e 100644
+--- a/tools/net_write.py
++++ b/tools/net_write.py
+@@ -12,6 +12,7 @@ protocol (tools/cps_fast.py). The firmware reads them with core/codeplug/net_dir
+   net_write.py --from-dmrgateway FILE [--definitions DEFS] [--channel-template T] [-o OUT] [--reflectors FILE]
+                                          [[repeater]] tables to review, from a copy of a Pi-Star DMRGateway file;
+                                          its XLX network also gives a [[network]] table and the module list
++  net_write.py repeaters FILE [--port PORT]  write a repeater list file (docs/spec/repeater-list.md), "-" erases it
+ 
+ DEFS is a TOML file (docs/spec/dmr-networks.md 6): nxdn_ids = "nxdn.csv" (radioid.net's NXDN list, 4.1), [[network]] tables (name, tag, list, select, gateway, disconnect,
+ status, echo, slot_locked, modes, favorites, ...) and [[repeater]] tables (channel, network, prefix, width,
+@@ -38,6 +39,8 @@ sys.path.insert(0, HERE)
+ 
+ PAGE = 4096
+ DIR_SIZE = 0x80000              # the file's area: the last 512 KB of the image (net_dir.h NET_DIR_SIZE)
++RPT_SIZE = 0x20000              # the repeater list's: the top 128 KB of it (rpt_list.h RPT_LIST_SIZE)
++DIR_FILE_MAX = DIR_SIZE - RPT_SIZE
+ DIR_MAX = 32
+ TAG = 8
+ NAME_MAX = 24
+@@ -253,8 +256,8 @@ def encode_dirs(dirs, built=None):
+         entries = len(index) // INDEX_ENTRY
+         rows += tag + bytes([kind, strings]) + struct.pack("<HHHH", len(recs), index_page, entries,
+                                                            index_page + 1 if entries else 0) + bytes(6)
+-    if len(pages) * PAGE > DIR_SIZE:
+-        raise DefsError(f"the directories take {len(pages) * PAGE} bytes: the file's area is {DIR_SIZE}")
++    if len(pages) * PAGE > DIR_FILE_MAX:
++        raise DefsError(f"the directories take {len(pages) * PAGE} bytes: the file's area is {DIR_FILE_MAX}")
+     built = int(time.time()) if built is None else built
+     head = b"NDir" + bytes([1, len(dirs)]) + struct.pack("<HII", len(pages), zlib.crc32(rows) & 0xFFFFFFFF, built)
+     pages[0] = (head + rows).ljust(PAGE, b"\xff")
+@@ -627,6 +630,52 @@ def write_blocks(link, blocks, base):
+     return len(changed)
+ 
+ 
++def rpt_check(data):
++    """A repeater list file's bytes, checked as the radio checks them (rpt_list.c rpt_list_init)"""
++    if len(data) < 64 or data[:4] != b"RLst" or data[4] != 1 or data[5] != 64:
++        raise DefsError("not a repeater list file (tools/repeaters/rptlist.py build makes one)")
++    size, crc = struct.unpack_from("<II", data, 40)
++    if size != len(data) or zlib.crc32(data[64:]) & 0xFFFFFFFF != crc:
++        raise DefsError("the repeater list file is damaged")
++    if size > RPT_SIZE:
++        raise DefsError(f"the repeater list takes {size} bytes: its area is {RPT_SIZE}")
++    return data
++
++
++def put_repeaters(link, data):
++    """The repeater list into its area, its first page erased first and written last, so a cut write leaves no list
++    rather than a damaged one. data None erases the first page. Returns the blocks written"""
++    import cps_fast
++    base = dir_base(link) + DIR_FILE_MAX
++    blocks = {} if data is None else {base + a: data[a:a + PAGE].ljust(PAGE, b"\xff") for a in range(0, len(data), PAGE)}
++    head = blocks.get(base, b"\xff" * PAGE)
++    sums = link.sums(sorted(set(blocks) | {base}))
++    changed = [a for a in sorted(blocks) if cps_fast.crc32(blocks[a]) != sums[a][0]]
++    if data is None and cps_fast.crc32(head) == sums[base][0]:
++        return 0
++    if data is not None and not changed:
++        return 0
++    try:
++        link.begin(cps_fast.MODE_DIRECT)
++    except cps_fast.FastError as e:
++        if e.reason != 6:
++            raise
++        link.abort()
++        link.begin(cps_fast.MODE_DIRECT)
++    try:
++        link.write_block(base, b"\xff" * PAGE)
++        for a in changed:
++            if a != base:
++                link.write_block(a, bytes(blocks[a]))
++        if data is not None:
++            link.write_block(base, bytes(head))
++    except cps_fast.FastError:
++        link.abort()
++        raise
++    link.commit()
++    return max(1, len(changed))
++
++
+ def save_backup(link, addrs, path):
+     with open(path, "wb") as f:
+         f.write(BACKUP_MAGIC + struct.pack("<I", len(addrs)))
+@@ -656,6 +705,13 @@ def show(link, out=sys.stdout):
+     dirs = decode_dirs(bytes(data)) or {}
+     print("directories: " + (", ".join(f"{t.decode().strip()} {len(r[2])}" for t, r in dirs.items()) or "none"),
+           file=out)
++    rhead = link.read_block(base + DIR_FILE_MAX)
++    if rhead[:4] == b"RLst":
++        src = rhead[48:64].split(b"\0")[0].decode("ascii", "replace")
++        print(f"repeater list: {struct.unpack_from('<I', rhead, 8)[0]} repeaters, "
++              f"{struct.unpack_from('<I', rhead, 40)[0]} bytes{', from ' + src if src else ''}", file=out)
++    else:
++        print("repeater list: none", file=out)
+     entries = kv_parse(link.read_block(KV_ADDR))
+     used = 16 + sum(4 + len(v) for _, v in entries)
+     nets = {}
+@@ -965,6 +1021,8 @@ def main(argv=None):
+     sub.add_parser("show", help="what the radio holds")
+     r = sub.add_parser("restore", help="put a put's backup back")
+     r.add_argument("backup")
++    rp = sub.add_parser("repeaters", help="write a repeater list file to the radio (\"-\": erase the list)")
++    rp.add_argument("file")
+     a = ap.parse_args(argv)
+     if a.from_dmrgateway:
+         try:
+@@ -998,11 +1056,19 @@ def main(argv=None):
+             print(f"{a.out}: {len(data)} bytes, {len(report['dirs'])} directories")
+             print_report(report)
+             return 0
++        rpt = None
++        if a.cmd == "repeaters" and a.file != "-":
++            with open(a.file, "rb") as f:
++                rpt = rpt_check(f.read())
+         import cps_fast
+         link = cps_fast.open_link(a.port, a.exec_cmd)
+         try:
+             if a.cmd == "show":
+                 show(link)
++            elif a.cmd == "repeaters":
++                n = put_repeaters(link, rpt)
++                what = "erased" if rpt is None else f"{struct.unpack_from('<I', rpt, 8)[0]} repeaters, {len(rpt)} bytes"
++                print(f"repeater list {what}: {n} block(s) written")
+             elif a.cmd == "restore":
+                 backup = load_backup(a.backup)
+                 base = dir_base(link)
+diff --git a/tools/repeaters/rptlist.py b/tools/repeaters/rptlist.py
+new file mode 100755
+index 00000000..c056a25f
+--- /dev/null
++++ b/tools/repeaters/rptlist.py
+@@ -0,0 +1,626 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: MIT
++# Copyright (c) 2026 The RadioFoundry Authors
++"""The repeater list file (docs/spec/repeater-list.md): repeaters with their positions, frequencies and modes, packed
++for the radio's "nearby repeaters" and call sign search.
++
++  rptlist.py build CSV [CSV ...] --out FILE [--near LAT,LON --km N] [--modes dstar,dmr] [--bands 144-148,420-450]
++  rptlist.py show FILE                    what the file holds
++  rptlist.py near FILE LAT,LON [--km N] [--modes ...] [--limit N]
++  rptlist.py find FILE PREFIX             repeaters whose call sign starts with PREFIX
++  rptlist.py carray FILE --name NAME      the file as a C array (the UI simulator's sample list)
++
++CSV files are in the common form of docs/spec/repeater-list.md 5 (COLUMNS below): a list made by hand, or by a
++script from whatever source one has the right to use.
++Lines starting with '#' are skipped. When two rows have the same call sign and output frequency, the first is kept and
++the modes of both are joined.
++"""
++import argparse
++import bisect
++import csv
++import math
++import struct
++import sys
++import time
++import unicodedata
++import zlib
++
++MAGIC = b"RLst"
++VERSION = 1
++HEAD = 64
++REC = 24
++BANDS = 180                     # one a degree of latitude; the table has BANDS + 1 entries
++NAME_MAX = 24
++CALL_LEN = 8
++REC_MAX = 0xFFFF
++NAMES_MAX = 0xFFFF
++FREQ_UNIT = 125                 # Hz
++SPLIT_UNIT = 1250               # Hz
++SPLIT_NONE = -0x8000            # the input is not stored (cross band, or more than 40.9 MHz away)
++LAT_SCALE = (1 << 23) / 90.0
++LON_SCALE = (1 << 23) / 180.0
++I24_MAX = (1 << 23) - 1
++
++ALPHABET = " -./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"   # base 40, in ASCII order: the numbers sort as the text does
++
++MODES = ("fm", "dstar", "dmr", "p25", "nxdn", "ysf", "m17", "other")
++MODE_BIT = {m: 1 << i for i, m in enumerate(MODES)}
++MODE_NAMES = {"fm": "FM", "dstar": "D-STAR", "dmr": "DMR", "p25": "P25", "nxdn": "NXDN", "ysf": "YSF", "m17": "M17",
++              "other": "other"}
++
++# flags (octet 21)
++F_EXACT = 0x01
++F_OFF_AIR = 0x02
++TONE_SHIFT = 2                  # bits 2-3: 0 none, 1 CTCSS sent, 2 CTCSS sent and decoded, 3 DCS
++TONE_KINDS = ("", "tone", "tsql", "dcs")
++F_DCS_INV = 0x10
++F_CC = 0x20                     # the low 4 bits of code hold a DMR color code or M17 CAN (0 is one)
++
++CTCSS = (67.0, 69.3, 71.9, 74.4, 77.0, 79.7, 82.5, 85.4, 88.5, 91.5, 94.8, 97.4, 100.0, 103.5, 107.2, 110.9, 114.8,
++         118.8, 123.0, 127.3, 131.8, 136.5, 141.3, 146.2, 150.0, 151.4, 156.7, 159.8, 162.2, 165.5, 167.9, 171.3, 173.8,
++         177.3, 179.9, 183.5, 186.2, 189.9, 192.8, 196.6, 199.5, 203.5, 206.5, 210.7, 218.1, 225.7, 229.1, 233.6, 241.8,
++         250.3, 254.1)
++DCS = (23, 25, 26, 31, 32, 36, 43, 47, 51, 53, 54, 65, 71, 72, 73, 74, 114, 115, 116, 122, 125, 131, 132, 134, 143,
++       145, 152, 155, 156, 162, 165, 172, 174, 205, 212, 223, 225, 226, 243, 244, 245, 246, 251, 252, 255, 261, 263,
++       265, 266, 271, 274, 306, 311, 315, 325, 331, 332, 343, 346, 351, 356, 364, 365, 371, 411, 412, 413, 423, 431,
++       432, 445, 446, 452, 454, 455, 462, 464, 465, 466, 503, 506, 516, 523, 526, 532, 546, 565, 606, 612, 624, 627,
++       631, 632, 654, 662, 664, 703, 712, 723, 731, 732, 734, 743, 754)   # octal digits written as decimal
++
++# The common CSV every importer writes and build reads
++COLUMNS = ("call", "name", "lat", "lon", "exact", "freq_mhz", "input_mhz", "modes", "tone_mode", "tone", "dmr_cc",
++           "p25_nac", "m17_can", "on_air", "source")
++
++
++class ListError(Exception):
++    pass
++
++
++# ── fields ──
++def radio_text(s, limit):
++    """s in the radio's text bytes (ASCII and Latin-1 0xA0-0xFF; another character folded to its plain form), cut to
++    limit. The same rule as the directory file's names (net_write.py)"""
++    out = bytearray()
++    for ch in unicodedata.normalize("NFC", s or ""):
++        c = ord(ch)
++        if 0x20 <= c < 0x7F or 0xA0 <= c <= 0xFF:
++            out.append(c)
++        else:
++            plain = "".join(x for x in unicodedata.normalize("NFKD", ch) if 0x20 <= ord(x) < 0x7F)
++            out += (plain or " ").encode("ascii")
++    return b" ".join(bytes(out).split())[:limit].rstrip()
++
++
++def call_pack(call):
++    """A call sign (at most 8 characters of ALPHABET; others become spaces, lower case is raised) as 6 octets, big
++    endian, so the packed values sort as the call signs do. D-STAR's module letter is the 8th character: "Q1ABC  B"
++    """
++    s = (call or "").upper()[:CALL_LEN].ljust(CALL_LEN)
++    v = 0
++    for ch in s:
++        i = ALPHABET.find(ch)
++        v = v * 40 + (i if i > 0 else 0)
++    return v.to_bytes(6, "big")
++
++
++def call_unpack(b):
++    v = int.from_bytes(b, "big")
++    out = []
++    for _ in range(CALL_LEN):
++        v, i = divmod(v, 40)
++        out.append(ALPHABET[i])
++    return "".join(reversed(out)).rstrip()
++
++
++def call_clean(call):
++    """The call sign as the file keeps it: upper case, ALPHABET only, at most 8. A D-STAR module letter given after a
++    space ("Q1ABC B") is moved to the 8th place"""
++    s = "".join(ch if ch in ALPHABET else " " for ch in (call or "").upper().strip())
++    parts = s.split()
++    if len(parts) == 2 and len(parts[1]) == 1 and len(parts[0]) < CALL_LEN:
++        return parts[0].ljust(CALL_LEN - 1) + parts[1]
++    return s[:CALL_LEN].rstrip()
++
++
++def lat_pack(lat):
++    return max(-I24_MAX, min(I24_MAX, round(lat * LAT_SCALE)))
++
++
++def lon_pack(lon):
++    return max(-I24_MAX, min(I24_MAX, round(lon * LON_SCALE)))
++
++
++def i24(v):
++    return struct.pack("<i", v)[:3]
++
++
++def i24_read(b, p):
++    return int.from_bytes(b[p:p + 3], "little", signed=True)
++
++
++def u24_read(b, p):
++    return int.from_bytes(b[p:p + 3], "little")
++
++
++def band_of(lat_raw):
++    """The latitude band (0 = 90 S to 89 S, 179 = 89 N to 90 N) of a packed latitude"""
++    return min(BANDS - 1, max(0, math.floor(lat_raw / LAT_SCALE) + 90))
++
++
++def tone_index(kind, value):
++    """(tone octet, flags bits) for a tone: kind "tone" | "tsql" | "dcs", value Hz or a DCS code (digits as written,
++    "023", optionally ending in N or I). (0, 0) when none or not a standard one"""
++    if not kind or not value:
++        return 0, 0
++    if kind == "dcs":
++        s = str(value).upper().lstrip("D")
++        inv = s.endswith("I") or s.endswith("R")
++        s = s.rstrip("NIR")
++        if not s.isdigit() or int(s) not in DCS:
++            return 0, 0
++        return DCS.index(int(s)) + 1, (3 << TONE_SHIFT) | (F_DCS_INV if inv else 0)
++    try:
++        hz = float(str(value).lower().replace("hz", ""))
++    except ValueError:
++        return 0, 0
++    for i, t in enumerate(CTCSS):
++        if abs(t - hz) < 0.05:
++            return i + 1, (TONE_KINDS.index(kind) << TONE_SHIFT)
++    return 0, 0
++
++
++# ── records ──
++class Rec:
++    __slots__ = ("call", "name", "lat", "lon", "exact", "freq", "split", "modes", "tone", "flags", "code")
++
++    def key(self):
++        return (self.call or self.name, self.freq)
++
++
++def rec_from_row(row, report):
++    """A Rec from a common CSV row (strings), or None when it can't go in the file (the reason counted in report)"""
++    def bad(why):
++        report[why] = report.get(why, 0) + 1
++        return None
++
++    r = Rec()
++    r.call = call_clean(row.get("call", ""))
++    if not r.call and not (row.get("name") or "").strip():
++        return bad("no call sign or name")
++    try:
++        lat, lon = float(row.get("lat") or "nan"), float(row.get("lon") or "nan")
++    except ValueError:
++        return bad("no position")
++    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
++        return bad("no position")
++    r.lat, r.lon = lat_pack(lat), lon_pack(lon)
++    r.exact = str(row.get("exact", "")).strip().lower() in ("1", "yes", "true", "exact")
++    try:
++        out_hz = round(float(row["freq_mhz"]) * 1e6)
++    except (KeyError, ValueError):
++        return bad("no frequency")
++    r.freq = round(out_hz / FREQ_UNIT)
++    if not 0 < r.freq <= 0xFFFFFF:
++        return bad("frequency out of range")
++    if r.freq * FREQ_UNIT != out_hz:
++        report["frequency rounded"] = report.get("frequency rounded", 0) + 1
++    r.split = 0
++    inp = row.get("input_mhz") or ""
++    if inp.strip():
++        try:
++            d = round(float(inp) * 1e6) - out_hz
++        except ValueError:
++            d = 0
++        s = round(d / SPLIT_UNIT)
++        if not -0x7FFF <= s <= 0x7FFF:
++            r.split = SPLIT_NONE
++            report["input not stored (too far)"] = report.get("input not stored (too far)", 0) + 1
++        else:
++            r.split = s
++            if s * SPLIT_UNIT != d:
++                report["input rounded"] = report.get("input rounded", 0) + 1
++    r.modes = 0
++    for m in (row.get("modes") or "").lower().replace(",", "+").split("+"):
++        m = m.strip()
++        if m:
++            r.modes |= MODE_BIT.get(m, MODE_BIT["other"])
++    if not r.modes:
++        return bad("no mode")
++    r.tone, r.flags = tone_index((row.get("tone_mode") or "").strip().lower(), (row.get("tone") or "").strip())
++    if row.get("tone") and not r.tone:
++        report["tone not standard"] = report.get("tone not standard", 0) + 1
++    if r.exact:
++        r.flags |= F_EXACT
++    if str(row.get("on_air", "")).strip().lower() in ("0", "no", "false", "off"):
++        r.flags |= F_OFF_AIR
++    code, cc_known = 0, False
++    for col, lo, hi, shift in (("dmr_cc", 0, 15, 0), ("m17_can", 0, 15, 0), ("p25_nac", 0, 0xFFF, 4)):
++        v = (row.get(col) or "").strip()
++        if not v:
++            continue
++        try:
++            n = int(v, 16) if col == "p25_nac" else int(v)
++        except ValueError:
++            continue
++        if not lo <= n <= hi or (shift == 0 and cc_known):
++            continue
++        code |= n << shift
++        cc_known = cc_known or shift == 0
++    r.code = code
++    if cc_known:
++        r.flags |= F_CC
++    r.name = radio_text(row.get("name", ""), NAME_MAX)
++    return r
++
++
++def read_csv(path, report):
++    """[Rec] of a common CSV file"""
++    out = []
++    with open(path, encoding="utf-8", newline="") as f:
++        lines = (ln for ln in f if not ln.startswith("#"))
++        for row in csv.DictReader(lines):
++            r = rec_from_row(row, report)
++            if r is not None:
++                out.append(r)
++    return out
++
++
++def merge(lists, report):
++    """One list from several: the first row of a call sign and frequency kept, the modes of the others joined to it
++    and their missing fields taken"""
++    seen, out = {}, []
++    for recs in lists:
++        for r in recs:
++            k = r.key()
++            if k not in seen:
++                seen[k] = r
++                out.append(r)
++                continue
++            report["duplicate merged"] = report.get("duplicate merged", 0) + 1
++            first = seen[k]
++            first.modes |= r.modes
++            if not first.name:
++                first.name = r.name
++            if not first.flags & F_EXACT and r.flags & F_EXACT:
++                first.lat, first.lon = r.lat, r.lon
++                first.flags |= F_EXACT
++            if not first.tone and r.tone:
++                first.tone = r.tone
++                first.flags |= r.flags & ((3 << TONE_SHIFT) | F_DCS_INV)
++            if not first.code and not first.flags & F_CC:
++                first.code = r.code
++                first.flags |= r.flags & F_CC
++            if not first.split:
++                first.split = r.split
++    return out
++
++
++# ── the file ──
++def encode(recs, source="", built=None):
++    """The file's bytes. Records in band order, by longitude within a band; a call sign index; names stored once"""
++    if len(recs) > REC_MAX:
++        raise ListError(f"{len(recs)} repeaters: at most {REC_MAX}")
++    recs = sorted(recs, key=lambda r: (band_of(r.lat), r.lon, r.lat, r.call, r.freq))
++    names, pool, name_off = {}, bytearray(), []
++    for r in recs:
++        if r.name not in names:
++            names[r.name] = len(name_off)
++            name_off.append(len(pool))
++            pool += bytes([len(r.name)]) + r.name
++    if len(name_off) > NAMES_MAX:
++        raise ListError(f"{len(name_off)} names: at most {NAMES_MAX}")
++    band = [0] * (BANDS + 1)
++    for r in recs:
++        band[band_of(r.lat) + 1] += 1
++    for b in range(BANDS):
++        band[b + 1] += band[b]
++    body = bytearray()
++    for r in recs:
++        body += (i24(r.lat) + i24(r.lon) + struct.pack("<I", r.freq)[:3] + struct.pack("<h", r.split) +
++                 call_pack(r.call) + bytes([r.modes, r.tone]) + struct.pack("<H", r.code) + bytes([r.flags]) +
++                 struct.pack("<H", names[r.name]))
++    calls = sorted(range(len(recs)), key=lambda i: (call_pack(recs[i].call), recs[i].freq))
++
++    def align(b):
++        b += bytes(-len(b) % 4)
++
++    data = bytearray()
++    off_band = HEAD
++    data += struct.pack(f"<{BANDS + 1}H", *band)
++    align(data)
++    off_recs = HEAD + len(data)
++    data += body
++    align(data)
++    off_calls = HEAD + len(data)
++    data += struct.pack(f"<{len(calls)}H", *calls)
++    align(data)
++    off_names = HEAD + len(data)
++    data += b"".join(struct.pack("<I", o)[:3] for o in name_off)
++    align(data)
++    off_pool = HEAD + len(data)
++    data += pool
++    align(data)
++    size = HEAD + len(data)
++    built = int(time.time()) if built is None else built
++    src = source.encode("ascii", "replace")[:16].ljust(16, b"\0")
++    head = (MAGIC + bytes([VERSION, HEAD]) + struct.pack("<H", 0) +
++            struct.pack("<IIIIIIIHH", len(recs), built, off_band, off_recs, off_calls, off_names, off_pool,
++                        len(name_off), 0) +
++            struct.pack("<II", size, zlib.crc32(data) & 0xFFFFFFFF) + src)
++    assert len(head) == HEAD, len(head)
++    return bytes(head + data)
++
++
++class ListFile:
++    """The reader the firmware's is checked against: everything it does is a few reads at known offsets"""
++
++    def __init__(self, data):
++        if len(data) < HEAD or data[:4] != MAGIC or data[4] != VERSION or data[5] != HEAD:
++            raise ListError("not a repeater list file (or another version)")
++        (self.count, self.built, self.off_band, self.off_recs, self.off_calls, self.off_names, self.off_pool,
++         self.name_count, _r) = struct.unpack_from("<IIIIIIIHH", data, 8)
++        self.size, crc = struct.unpack_from("<II", data, 40)
++        self.source = data[48:64].rstrip(b"\0").decode("ascii", "replace")
++        if self.size > len(data) or zlib.crc32(data[HEAD:self.size]) & 0xFFFFFFFF != crc:
++            raise ListError("the repeater list file is damaged")
++        self.data = data
++        self.band = struct.unpack_from(f"<{BANDS + 1}H", data, self.off_band)
++
++    def name(self, i):
++        o = self.off_pool + u24_read(self.data, self.off_names + 3 * i)
++        return bytes(self.data[o + 1:o + 1 + self.data[o]])
++
++    def rec(self, i):
++        d, p = self.data, self.off_recs + REC * i
++        split = struct.unpack_from("<h", d, p + 9)[0]
++        flags = d[p + 21]
++        tone_kind = TONE_KINDS[(flags >> TONE_SHIFT) & 3]
++        tone = d[p + 18]
++        tone_val = None
++        if tone and tone_kind == "dcs" and tone <= len(DCS):
++            tone_val = f"{DCS[tone - 1]:03d}" + ("I" if flags & F_DCS_INV else "N")
++        elif tone and tone_kind and tone <= len(CTCSS):
++            tone_val = CTCSS[tone - 1]
++        freq = u24_read(d, p + 6) * FREQ_UNIT
++        return {
++            "index": i,
++            "lat": i24_read(d, p) / LAT_SCALE,
++            "lon": i24_read(d, p + 3) / LON_SCALE,
++            "lat_raw": i24_read(d, p),
++            "lon_raw": i24_read(d, p + 3),
++            "freq_hz": freq,
++            "input_hz": None if split == SPLIT_NONE else freq + split * SPLIT_UNIT,
++            "call": call_unpack(d[p + 11:p + 17]),
++            "modes": [m for m in MODES if d[p + 17] & MODE_BIT[m]],
++            "tone_mode": tone_kind if tone_val is not None else "",
++            "tone": tone_val,
++            "cc": (struct.unpack_from("<H", d, p + 19)[0] & 0xF) if flags & F_CC else None,
++            "nac": struct.unpack_from("<H", d, p + 19)[0] >> 4,
++            "exact": bool(flags & F_EXACT),
++            "on_air": not flags & F_OFF_AIR,
++            "name": self.name(struct.unpack_from("<H", d, p + 22)[0]).decode("latin-1"),
++        }
++
++    def _lon_raw(self, i):
++        return i24_read(self.data, self.off_recs + REC * i + 3)
++
++    def near(self, lat, lon, km, modes=0):
++        """[(km, bearing, rec)] within km of (lat, lon), nearest first. Reads only the bands and longitudes that can
++        hold one: a band is found with the table, the longitude window with a binary search in it"""
++        dlat = km / 111.2
++        coslat = max(math.cos(math.radians(min(89.9, abs(lat) + dlat))), 1e-6)
++        dlon = km / (111.32 * coslat)
++        lo_b = max(0, math.floor(lat - dlat) + 90)
++        hi_b = min(BANDS - 1, math.floor(lat + dlat) + 90)
++        windows = []
++        if dlon >= 180:
++            windows.append((-I24_MAX, I24_MAX))
++        else:
++            a, b = lon - dlon, lon + dlon
++            if a < -180:
++                windows += [(lon_pack(a + 360), I24_MAX), (-I24_MAX, lon_pack(b))]
++            elif b > 180:
++                windows += [(lon_pack(a), I24_MAX), (-I24_MAX, lon_pack(b - 360))]
++            else:
++                windows.append((lon_pack(a), lon_pack(b)))
++        out = []
++        for bnd in range(lo_b, hi_b + 1):
++            first, last = self.band[bnd], self.band[bnd + 1]
++            keys = _Keys(self, first, last)
++            for wa, wb in windows:
++                i = first + bisect.bisect_left(keys, wa)
++                while i < last and self._lon_raw(i) <= wb:
++                    r = self.rec(i)
++                    i += 1
++                    if modes and not any(MODE_BIT[m] & modes for m in r["modes"]):
++                        continue
++                    d, brg = distance(lat, lon, r["lat"], r["lon"])
++                    if d <= km:
++                        out.append((d, brg, r))
++        out.sort(key=lambda t: (t[0], t[2]["call"], t[2]["freq_hz"]))
++        return out
++
++    def find(self, prefix):
++        """[rec] whose call sign starts with prefix, by the call sign index"""
++        p = call_clean(prefix).rstrip()
++        lo_key = call_pack(p)
++        hi_key = call_pack(p + "Z" * (CALL_LEN - len(p))) if len(p) < CALL_LEN else lo_key
++        idx = struct.unpack_from(f"<{self.count}H", self.data, self.off_calls)
++        keys = [self.data[self.off_recs + REC * i + 11:self.off_recs + REC * i + 17] for i in idx]
++        a = bisect.bisect_left(keys, lo_key)
++        b = bisect.bisect_right(keys, hi_key)
++        return [self.rec(idx[k]) for k in range(a, b)]
++
++
++class _Keys:
++    """The longitudes of one band, as a sequence bisect can search without reading them all"""
++
++    def __init__(self, f, first, last):
++        self.f, self.first, self.n = f, first, last - first
++
++    def __len__(self):
++        return self.n
++
++    def __getitem__(self, k):
++        return self.f._lon_raw(self.first + k)
++
++
++def distance(lat1, lon1, lat2, lon2):
++    """(km, initial bearing in degrees) on a sphere"""
++    p1, p2 = math.radians(lat1), math.radians(lat2)
++    dl = math.radians(lon2 - lon1)
++    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
++    d = 2 * 6371.0 * math.asin(min(1.0, math.sqrt(a)))
++    y = math.sin(dl) * math.cos(p2)
++    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
++    return d, (math.degrees(math.atan2(y, x)) + 360) % 360
++
++
++# ── for the importers ──
++def write_rows(rows, out, header_note=""):
++    """Rows (dicts with COLUMNS keys) as the common CSV"""
++    if header_note:
++        for line in header_note.splitlines():
++            out.write(f"# {line}\n")
++    w = csv.DictWriter(out, fieldnames=COLUMNS, extrasaction="ignore", lineterminator="\n")
++    w.writeheader()
++    for r in rows:
++        w.writerow({k: ("" if r.get(k) is None else r.get(k)) for k in COLUMNS})
++
++
++def mhz(v):
++    """A frequency as the CSV writes it: MHz, up to 6 decimals, no trailing zeros"""
++    return f"{float(v):.6f}".rstrip("0").rstrip(".")
++
++
++def open_out(path):
++    return sys.stdout if path in (None, "-") else open(path, "w", encoding="utf-8", newline="")
++
++
++# ── command line ──
++def parse_bands(text):
++    out = []
++    for part in (text or "").split(","):
++        if part.strip():
++            a, _, b = part.partition("-")
++            out.append((float(a), float(b or a)))
++    return out
++
++
++def parse_modes(text):
++    m = 0
++    for part in (text or "").split(","):
++        part = part.strip().lower().replace("-", "")
++        if part:
++            if part not in MODE_BIT:
++                raise ListError(f"mode {part!r}: one of {', '.join(MODES)}")
++            m |= MODE_BIT[part]
++    return m
++
++
++def parse_point(text):
++    a, b = text.split(",")
++    return float(a), float(b)
++
++
++def fmt(r, d=None, brg=None):
++    f = r["freq_hz"] / 1e6
++    inp = r["input_hz"]
++    split = "" if inp is None else ("" if inp == r["freq_hz"] else f"{(inp - r['freq_hz']) / 1e6:+.4f}")
++    where = f"{d:6.1f} km {brg:3.0f}°  " if d is not None else ""
++    tone = ""
++    if r["tone"] is not None:
++        tone = (f"DCS {r['tone']}" if r["tone_mode"] == "dcs" else f"{r['tone_mode'].upper()} {r['tone']:.1f}")
++    return (f"{where}{r['call']:<8} {f:10.4f} {split:>8}  {'+'.join(MODE_NAMES[m] for m in r['modes']):<14} "
++            f"{tone:<11} {r['name']}{'' if r['on_air'] else ' (off the air)'}")
++
++
++def main(argv=None):
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    sub = ap.add_subparsers(dest="cmd", required=True)
++    b = sub.add_parser("build", help="the file from common CSV files")
++    b.add_argument("csv", nargs="+")
++    b.add_argument("--out", required=True)
++    b.add_argument("--near", help="LAT,LON: keep only repeaters within --km of here")
++    b.add_argument("--km", type=float, default=300.0)
++    b.add_argument("--modes", help="keep only these modes, e.g. dstar,dmr,fm")
++    b.add_argument("--bands", help="keep only output frequencies in these MHz ranges, e.g. 144-148,420-450")
++    b.add_argument("--source", default="", help="a short label kept in the file (16 characters)")
++    b.add_argument("--built", type=int, help="the build time (seconds), for a reproducible file")
++    s = sub.add_parser("show")
++    s.add_argument("file")
++    n = sub.add_parser("near")
++    n.add_argument("file")
++    n.add_argument("point", help="LAT,LON")
++    n.add_argument("--km", type=float, default=50.0)
++    n.add_argument("--modes")
++    n.add_argument("--limit", type=int, default=20)
++    f = sub.add_parser("find")
++    f.add_argument("file")
++    f.add_argument("prefix")
++    c = sub.add_parser("carray")
++    c.add_argument("file")
++    c.add_argument("--name", required=True)
++    a = ap.parse_args(argv)
++    try:
++        if a.cmd == "build":
++            report = {}
++            recs = merge([read_csv(p, report) for p in a.csv], report)
++            keep_modes = parse_modes(a.modes)
++            bands = parse_bands(a.bands)
++            here = parse_point(a.near) if a.near else None
++            kept = []
++            for r in recs:
++                if keep_modes:
++                    r.modes &= keep_modes
++                    if not r.modes:
++                        continue
++                if bands and not any(lo <= r.freq * FREQ_UNIT / 1e6 <= hi for lo, hi in bands):
++                    continue
++                if here and distance(here[0], here[1], r.lat / LAT_SCALE, r.lon / LON_SCALE)[0] > a.km:
++                    continue
++                kept.append(r)
++            data = encode(kept, a.source, a.built)
++            with open(a.out, "wb") as fo:
++                fo.write(data)
++            print(f"{a.out}: {len(kept)} repeaters, {len(data)} bytes ({len(recs) - len(kept)} left out by the "
++                  f"filters)")
++            for k, v in sorted(report.items()):
++                print(f"  {v} {k}")
++        else:
++            with open(a.file, "rb") as fi:
++                lf = ListFile(fi.read())
++            if a.cmd == "carray":
++                data = lf.data[:lf.size]
++                print("// SPDX-License-Identifier: MIT")
++                print("// Copyright (c) 2026 The RadioFoundry Authors")
++                print(f"// Generated by tools/repeaters/rptlist.py carray from a repeater list of {lf.count} repeaters "
++                      f"(source {lf.source!r}): do not edit")
++                print("#include <stdint.h>")
++                print(f"const uint8_t {a.name}[{len(data)}] = {{")
++                for k in range(0, len(data), 16):
++                    print("\t" + " ".join(f"0x{x:02x}," for x in data[k:k + 16]))
++                print("};")
++                print(f"const uint32_t {a.name}_len = {len(data)}u;")
++            elif a.cmd == "show":
++                print(f"{a.file}: {lf.count} repeaters, {lf.name_count} names, {lf.size} bytes, source "
++                      f"{lf.source or '-'}, built {time.strftime('%Y-%m-%d %H:%M', time.gmtime(lf.built))} UTC")
++                counts = {}
++                for i in range(lf.count):
++                    for m in lf.rec(i)["modes"]:
++                        counts[m] = counts.get(m, 0) + 1
++                print("  " + ", ".join(f"{MODE_NAMES[m]} {counts[m]}" for m in MODES if m in counts))
++            elif a.cmd == "near":
++                lat, lon = parse_point(a.point)
++                for d, brg, r in lf.near(lat, lon, a.km, parse_modes(a.modes))[:a.limit]:
++                    print(fmt(r, d, brg))
++            else:
++                for r in lf.find(a.prefix):
++                    print(fmt(r))
++    except (ListError, OSError) as e:
++        print(f"rptlist: {e}", file=sys.stderr)
++        return 1
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())

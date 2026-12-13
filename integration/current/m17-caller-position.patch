@@ -1,0 +1,1000 @@
+diff --git a/config/features.mk b/config/features.mk
+index 218c327e..08704be3 100644
+--- a/config/features.mk
++++ b/config/features.mk
+@@ -351,6 +351,10 @@ CONFIG_YSF_GPS ?= n
+ # LGPL-2.1, fixed-point encode and decode). The codec and stack use the lent vocoder window where present.
+ # Needs an air-framed mode (P25, NXDN or YSF), whose air interface it runs on
+ CONFIG_M17 ?= n
++# An M17 caller's position on Home (docs/spec/position.md 10): from the GNSS data in its stream's META field
++# (core/m17/m17_gnss.c), shown as distance and bearing with its speed, course and altitude. Receive only. Needs M17
++# and DMR_GPS
++CONFIG_M17_GPS ?= n
+ # Experimental D-STAR DV (4800 baud GMSK; requires the software MBE voice core).
+ CONFIG_DSTAR ?= n
+ # Selectable transmit microphone tone shaping before the D-STAR encoder; Normal bypasses it.
+@@ -395,7 +399,7 @@ CONFIG_GPS_UTM ?= $(CONFIG_GPS_SKY)
+ 
+ FEATURES := USB_SERIAL_REQUEST FM SUBTONE TONE_SCAN DMR DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_TMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_TRUNK_TX DMR_TRUNK_SUPL DMR_TRUNK_GW VOICE_CAPTURE DMR_REPLAY DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_WEBCTL NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP TFTP_IDDB IDDB_COMPACT DMR_CONTROL_STATION SNMP SFR SFR_DUALPATH_RX SFR_CWID TASK_STACKS \
+ 	USB HOSTLINK USB_NETWORK NET_PPP HOTSPOT HOTSPOT_SPLIT DEBUGLINK CPS_OPENFW CPS_FAST VFO VFO_FM VFO_DMR DIAG BACKLIGHT_TEST FONT_XL FONT_AA FONT_BIG LANG_ES LANG_IT LANG_FR LANG_ZH LANG_DEFAULT_ES LANG_DEFAULT_IT LANG_DEFAULT_FR LANG_DEFAULT_ZH UI_COLOR UI_SETTINGS STARTUP_PIN SCAN DUAL_WATCH BEEP DIGITAL_RX_TRIM FM_TX_TONES DTMF \
+-	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF YSF_GPS M17 DSTAR DSTAR_GPS AIR_RAW UI_KAWAII MDC1200
++	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF YSF_GPS M17 M17_GPS DSTAR DSTAR_GPS AIR_RAW UI_KAWAII MDC1200
+ 
+ FEATURES += P25_ADP
+ # The panel's width in pixels: the display class the board's board.toml names (hardware.gallery = "160x128", the width
+@@ -466,6 +470,7 @@ ifneq ($(call feature_on,SUBTONE),)
+   endif
+ endif
+ $(foreach f,IDDB_COMPACT VOICE_CAPTURE DMR_REPLAY DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP SFR HOTSPOT APRS_DMR,$(if $(and $(call feature_on,$(f)),$(if $(call feature_on,DMR),,x)),$(error CONFIG_$(f)=y needs CONFIG_DMR=y)))
++$(if $(and $(call feature_on,M17_GPS),$(if $(and $(call feature_on,M17),$(call feature_on,DMR_GPS)),,x)),$(error CONFIG_M17_GPS=y needs CONFIG_M17=y and CONFIG_DMR_GPS=y))
+ $(if $(and $(call feature_on,YSF_GPS),$(if $(and $(call feature_on,YSF),$(call feature_on,DMR_GPS)),,x)),$(error CONFIG_YSF_GPS=y needs CONFIG_YSF=y and CONFIG_DMR_GPS=y))
+ $(if $(and $(call feature_on,DSTAR_GPS),$(if $(and $(call feature_on,DSTAR),$(call feature_on,DMR_GPS)),,x)),$(error CONFIG_DSTAR_GPS=y needs CONFIG_DSTAR=y and CONFIG_DMR_GPS=y))
+ $(if $(and $(call feature_on,P25_ALIAS),$(if $(call feature_on,P25),,x)),$(error CONFIG_P25_ALIAS=y needs CONFIG_P25=y))
+diff --git a/core/config.h b/core/config.h
+index b41e54fa..36b527ce 100644
+--- a/core/config.h
++++ b/core/config.h
+@@ -405,6 +405,13 @@
+ #ifndef CONFIG_M17
+ #define CONFIG_M17			0
+ #endif
++// An M17 caller's position on Home (docs/spec/position.md 10), with its speed, course and altitude. Receive only
++#ifndef CONFIG_M17_GPS
++#define CONFIG_M17_GPS			0
++#endif
++#if CONFIG_M17_GPS && !(CONFIG_M17 && CONFIG_DMR_GPS)
++#error "CONFIG_M17_GPS needs CONFIG_M17 and CONFIG_DMR_GPS"
++#endif
+ #ifndef CONFIG_DSTAR
+ #define CONFIG_DSTAR			0
+ #endif
+diff --git a/core/debuglink/debuglink_view.c b/core/debuglink/debuglink_view.c
+index cfd3fad6..713859d7 100644
+--- a/core/debuglink/debuglink_view.c
++++ b/core/debuglink/debuglink_view.c
+@@ -628,6 +628,15 @@ static void view_m17(const radio_view_t *v, dl_text_t *t)
+ 		(n->flags & RADIO_M17_LATE) != 0, (n->flags & RADIO_M17_SLOW) != 0);
+ 	dl_text(t, "m17.can=%u\nm17.tx_can=%u\nm17.tx=%u\nm17.fit=%u\nm17.src=%s\nm17.dst=%s\nm17.talk=%s\n",
+ 		n->can, n->tx_can, n->tx, n->fit, n->src, n->dst, n->talk);
++#if CONFIG_M17_GPS
++	// Where that call's GNSS data said the caller is (docs/spec/position.md 10): pos=0 when it did not. Latitude and
++	// longitude in 1e-7 degree; the distance and bearing with our own position (range=1); speed (km/h) and course
++	// 65535, altitude -2147483648 where not said
++	dl_text(t, "m17.pos=%u\nm17.pos_lat=%ld\nm17.pos_lon=%ld\nm17.pos_range=%u\nm17.pos_dist_m=%lu\n",
++		n->pos.valid, (long)n->pos.lat, (long)n->pos.lon, n->pos.range, (unsigned long)n->pos.dist_m);
++	dl_text(t, "m17.pos_bearing=%u\nm17.pos_speed=%u\nm17.pos_course=%u\nm17.pos_alt_m=%ld\n", n->pos.bearing,
++		n->pos.speed_kmh, n->pos.course, (long)n->pos.alt_m);
++#endif
+ 	dl_text(t, "m17.enc_t10=%u\nm17.dec_t10=%u\nm17.rx_slow=%u\nm17.tx_slow=%u\n", n->enc_t10, n->dec_t10,
+ 		m17VoiceSlow(), m17VoiceTxSlow());
+ 	m17VoiceGetStats(&s);
+diff --git a/core/m17/m17_engine.c b/core/m17/m17_engine.c
+index b111d00f..96df36f4 100644
+--- a/core/m17/m17_engine.c
++++ b/core/m17/m17_engine.c
+@@ -132,6 +132,10 @@ static void call_lsf(m17_engine_t *e, const uint8_t lsf[M17_LSF_BYTES], bool lat
+ 		return;
+ 	memcpy(e->lsf, lsf, M17_LSF_BYTES);
+ 	e->call.have_lsf = true;
++#if CONFIG_M17_GPS
++	memcpy(e->call.meta, l.meta, sizeof e->call.meta);
++	e->call.meta_type = (uint8_t)((l.type >> 5) & 3u);
++#endif
+ 	e->call.late = late;
+ 	e->call.type = l.type;
+ 	m17_addr_decode(l.src, e->call.src);
+@@ -206,10 +210,20 @@ static void rx_frame(const air_frame_t *f, void *ctx)
+ 				m17_lsf_t l;
+ 				char caller[M17_CALLSIGN_LEN + 1];
+ 				if (m17_lsf_unpack(e->acc, &l) &&
+-				    ((l.type ^ e->call.type) & (uint16_t)~0x60u) == 0 &&
+-				    original_caller(&l, caller) && strcmp(caller, e->call.src)) {
+-					strcpy(e->call.src, caller);
+-					view_call(e);
++				    ((l.type ^ e->call.type) & (uint16_t)~0x60u) == 0) {
++#if CONFIG_M17_GPS
++					// This cycle's META (GNSS data, text ...) for the radio glue
++					uint8_t mt = (uint8_t)((l.type >> 5) & 3u);
++					if (mt != e->call.meta_type || memcmp(l.meta, e->call.meta, sizeof l.meta)) {
++						memcpy(e->call.meta, l.meta, sizeof e->call.meta);
++						e->call.meta_type = mt;
++						view_call(e);
++					}
++#endif
++					if (original_caller(&l, caller) && strcmp(caller, e->call.src)) {
++						strcpy(e->call.src, caller);
++						view_call(e);
++					}
+ 				}
+ 			}
+ 		}
+diff --git a/core/m17/m17_engine.h b/core/m17/m17_engine.h
+index cb52b294..b90c57c3 100644
+--- a/core/m17/m17_engine.h
++++ b/core/m17/m17_engine.h
+@@ -11,6 +11,7 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ 
++#include "config.h"
+ #include "air/air_session.h"
+ #include "m17_frame.h"
+ 
+@@ -33,6 +34,12 @@ typedef struct {
+ 	char src[M17_CALLSIGN_LEN + 1];
+ 	char dst[M17_CALLSIGN_LEN + 1];	// M17_DEST_ALL for the broadcast address
+ 	uint32_t frames;		// stream frames of this call
++#if CONFIG_M17_GPS
++	// The META field of the call's LSF, renewed from every superframe's LICH cycle whose CRC holds (gateways
++	// rotate it), and the TYPE's subtype bits (5-6) that say what it holds (docs/spec/position.md 10)
++	uint8_t meta[14];
++	uint8_t meta_type;
++#endif
+ } m17_call_t;
+ 
+ typedef struct {
+diff --git a/core/m17/m17_gnss.c b/core/m17/m17_gnss.c
+new file mode 100644
+index 00000000..b2f81749
+--- /dev/null
++++ b/core/m17/m17_gnss.c
+@@ -0,0 +1,45 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// An M17 stream's GNSS data, read on receive (m17_gnss.h)
++#include "config.h"
++#if CONFIG_M17_GPS	// the whole file
++#include "m17_gnss.h"
++#include "m17_frame.h"
++
++#define FULL	8388607		// +-FULL is +-90 degrees of latitude, +-180 of longitude
++
++// A signed 24-bit fraction of range_e7 (1e-7 degree), rounded
++static int32_t fraction(const uint8_t *p, int32_t range_e7)
++{
++	int32_t v = (int32_t)(((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2]);
++
++	if (v & 0x800000)
++		v -= 0x1000000;
++	int64_t e7 = (int64_t)v * range_e7;
++	return (int32_t)((e7 + (e7 < 0 ? -FULL / 2 : FULL / 2)) / FULL);
++}
++
++bool m17_gnss_decode(uint16_t type, const uint8_t meta[14], m17_gnss_t *g)
++{
++	g->lat = g->lon = 0;
++	g->alt_m = M17_GNSS_NO_ALT;
++	g->speed_kmh = g->course = M17_GNSS_NONE;
++	if (M17_TYPE_ENC(type) != 0 || ((type >> 5) & 3u) != 1u || (meta[1] & 0x80u) == 0)
++		return false;
++	int32_t lat = fraction(meta + 3, 900000000), lon = fraction(meta + 6, 1800000000);
++	if (lat < -900000000 || lat > 900000000 || lon < -1800000000 || lon > 1800000000)
++		return false;
++	g->lat = lat;
++	g->lon = lon;
++	if (meta[1] & 0x40u)
++		g->alt_m = (int32_t)(((uint32_t)meta[9] << 8) | meta[10]) / 2 - 500;
++	if (meta[1] & 0x20u) {
++		uint16_t bearing = (uint16_t)(((meta[1] & 1u) << 8) | meta[2]);
++
++		g->speed_kmh = (uint16_t)((((unsigned)meta[11] << 4) | (meta[12] >> 4)) / 2u);
++		if (bearing < 360u)
++			g->course = bearing;
++	}
++	return true;
++}
++#endif
+diff --git a/core/m17/m17_gnss.h b/core/m17/m17_gnss.h
+new file mode 100644
+index 00000000..1d867e8c
+--- /dev/null
++++ b/core/m17/m17_gnss.h
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// The GNSS data an M17 stream's META field can carry (docs/spec/position.md 10, from the M17 Protocol Specification
++// 2.1.1), read on receive. An unencrypted stream's TYPE says in its encryption subtype (bits 5-6) what META holds:
++// 1 is GNSS data. The 14 bytes:
++//
++//   0       the data's source (high nibble) and the station's kind (low nibble)
++//   1       validity: 0x80 position, 0x40 altitude, 0x20 speed and bearing, 0x10 radius (its exponent in bits 3-1);
++//           bit 0 the bearing's bit 8
++//   2       the bearing's bits 7-0: degrees from north, 0 to 359
++//   3-5     latitude, a signed 24-bit fraction of 90 degrees, big-endian
++//   6-8     longitude, a signed 24-bit fraction of 180 degrees
++//   9-10    altitude in half meters above -500 m
++//   11-12   speed in half km/h, 12 bits: byte 11 and the high nibble of byte 12
++//   13      reserved
++//
++// Integer arithmetic only; no allocation, no libc.
++#ifndef M17_GNSS_H
++#define M17_GNSS_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define M17_GNSS_NONE		0xFFFFu		// speed_kmh, course: not said
++#define M17_GNSS_NO_ALT		INT32_MIN	// alt_m: not said
++
++typedef struct {
++	int32_t lat, lon;	// 1e-7 degree, north and east positive
++	int32_t alt_m;		// M17_GNSS_NO_ALT
++	uint16_t speed_kmh;	// M17_GNSS_NONE
++	uint16_t course;	// 0 to 359, M17_GNSS_NONE
++} m17_gnss_t;
++
++// type: the LSF's TYPE; meta: its META field. True when it is GNSS data in the clear with a valid position (g then
++// holds it, with what else it says); false for anything else, g's position then 0 and the rest not said
++bool m17_gnss_decode(uint16_t type, const uint8_t meta[14], m17_gnss_t *g);
++
++#endif
+diff --git a/core/radio/radio_heard.h b/core/radio/radio_heard.h
+index 89eece3c..8fd24423 100644
+--- a/core/radio/radio_heard.h
++++ b/core/radio/radio_heard.h
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
+-// Where the caller heard now or last says it is, for the modes whose voice carries a position (D-STAR, YSF;
+-// docs/spec/position.md 8 and 9). The mode's glue reports it, the radio core fills this in its view, Home shows it
++// Where the caller heard now or last says it is, for the modes whose voice carries a position (D-STAR, YSF, M17;
++// docs/spec/position.md 8 to 10). The mode's glue reports it, the radio core fills this in its view, Home shows it
+ #ifndef RADIO_HEARD_H
+ #define RADIO_HEARD_H
+ 
+diff --git a/core/radio/radio_m17.c b/core/radio/radio_m17.c
+index b90b409e..0ff6e335 100644
+--- a/core/radio/radio_m17.c
++++ b/core/radio/radio_m17.c
+@@ -11,6 +11,9 @@
+ #include "m17/m17_engine.h"
+ #include "m17/m17_codeplug.h"
+ #include "m17/m17_voice.h"
++#if CONFIG_M17_GPS
++#include "m17/m17_gnss.h"
++#endif
+ #include "codeplug/codeplug_modes.h"
+ 
+ // M17's memory while it runs: the engine, then Codec 2's arena, then the codec's stack. Where the vocoder lends its
+@@ -179,6 +182,23 @@ void radio_m17_apply(const channel_t *ch, uint16_t number)
+ }
+ 
+ // Microseconds as tenths of a millisecond, saturated
++#if CONFIG_M17_GPS
++// The caller's GNSS data (docs/spec/position.md 10) as radio_m17_poll last read it from the engine's view: the radio
++// task's alone. The last call heard keeps its own
++static bool heard_ok;
++static m17_gnss_t heard;
++
++bool radio_m17_heard(int32_t *lat, int32_t *lon, uint16_t *speed_kmh, uint16_t *course, int32_t *alt_m)
++{
++	*lat = heard_ok ? heard.lat : 0;
++	*lon = heard_ok ? heard.lon : 0;
++	*speed_kmh = heard_ok ? heard.speed_kmh : RADIO_HEARD_NONE;
++	*course = heard_ok ? heard.course : RADIO_HEARD_NONE;
++	*alt_m = heard_ok ? heard.alt_m : RADIO_HEARD_NO_ALT;
++	return heard_ok;
++}
++#endif
++
+ static uint16_t t10(uint32_t us)
+ {
+ 	return (uint16_t)(us / 100u > 0xFFFFu ? 0xFFFFu : us / 100u);
+@@ -211,6 +231,10 @@ bool radio_m17_poll(radio_m17_view_t *v)
+ 		n.tx_can = eng->cfg.tx_can;
+ 		strcpy(n.src, ev.rx.src);
+ 		strcpy(n.dst, ev.rx.dst);
++#if CONFIG_M17_GPS
++		heard_ok = ev.rx.have_lsf && m17_gnss_decode((uint16_t)(ev.rx.meta_type << 5), ev.rx.meta, &heard);
++		n.pos = v->pos;		// (the caller's position: the radio core's, radio_m17_heard)
++#endif
+ 		m17_addr_decode(eng->cfg.dst, n.talk);
+ 	}
+ 	n.fit = (uint16_t)radio_m17_fit();
+diff --git a/core/radio/radio_m17.h b/core/radio/radio_m17.h
+index 4a0ca0a1..b24e304c 100644
+--- a/core/radio/radio_m17.h
++++ b/core/radio/radio_m17.h
+@@ -16,6 +16,7 @@
+ #include "config.h"
+ #include "codeplug/codeplug.h"
+ #include "m17/m17_frame.h"
++#include "radio/radio_heard.h"
+ 
+ // The settings (RAM only, reset at start-up): the VFO's
+ typedef struct {
+@@ -42,6 +43,11 @@ typedef struct {
+ 	char src[M17_CALLSIGN_LEN + 1];		// the call heard's source
+ 	char dst[M17_CALLSIGN_LEN + 1];		// its destination
+ 	char talk[M17_CALLSIGN_LEN + 1];	// what PTT calls
++#if CONFIG_M17_GPS
++	// Where the caller heard now or last is, when its GNSS data said (radio_m17_heard; docs/spec/position.md 10).
++	// The radio core fills it
++	radio_heard_pos_t pos;
++#endif
+ } radio_m17_view_t;
+ 
+ #if CONFIG_M17
+@@ -71,6 +77,12 @@ void radio_m17_apply(const channel_t *ch, uint16_t number);
+ void radio_m17_monitor(bool on);
+ // Every tick: the view. True when it changed
+ bool radio_m17_poll(radio_m17_view_t *v);
++#if CONFIG_M17_GPS
++// Radio task, after radio_m17_poll: where the call heard now or last is, from its GNSS data (docs/spec/position.md
++// 10), in 1e-7 degree, with its speed (km/h), course (0 to 359) and altitude (meters), RADIO_HEARD_NONE,
++// RADIO_HEARD_NONE and RADIO_HEARD_NO_ALT where not said. False: it has not said where it is
++bool radio_m17_heard(int32_t *lat, int32_t *lon, uint16_t *speed_kmh, uint16_t *course, int32_t *alt_m);
++#endif
+ #endif
+ 
+ #endif
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 0cb673b1..e70be594 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -7772,8 +7772,8 @@ static bool air_running(void)
+ 	return on;
+ }
+ 
+-#if CONFIG_DSTAR_GPS || CONFIG_YSF_GPS
+-// The caller's position as its mode's glue reported it (docs/spec/position.md 8, 9) into the view, with how far and
++#if CONFIG_DSTAR_GPS || CONFIG_YSF_GPS || CONFIG_M17_GPS
++// The caller's position as its mode's glue reported it (docs/spec/position.md 8, 9, 10) into the view, with how far and
+ // which way once per place and own position. True when it changed
+ static bool heard_poll(radio_heard_pos_t *p, bool valid, int32_t lat, int32_t lon, uint16_t speed_kmh, uint16_t course,
+ 		       int32_t alt_m)
+@@ -7816,6 +7816,18 @@ static bool dstar_heard_poll(radio_dstar_view_t *d)
+ }
+ #endif
+ 
++#if CONFIG_M17_GPS
++// The M17 caller's position (docs/spec/position.md 10) into the view. True when it changed
++static bool m17_heard_poll(radio_m17_view_t *m)
++{
++	int32_t lat, lon, alt_m;
++	uint16_t speed_kmh, course;
++	bool valid = radio_m17_heard(&lat, &lon, &speed_kmh, &course, &alt_m);
++
++	return heard_poll(&m->pos, valid, lat, lon, speed_kmh, course, alt_m);
++}
++#endif
++
+ #if CONFIG_YSF_GPS
+ // The YSF caller's position (docs/spec/position.md 9) into the view. True when it changed
+ static bool ysf_heard_poll(radio_ysf_view_t *y)
+@@ -7842,7 +7854,11 @@ static bool air_poll(radio_sm_t *sm)
+ #endif
+ #if CONFIG_M17
+ 	if (m17_now(sm)) {
+-		return radio_m17_poll(&sm->view.m17);
++		bool updated = radio_m17_poll(&sm->view.m17);
++#if CONFIG_M17_GPS
++		updated = m17_heard_poll(&sm->view.m17) || updated;
++#endif
++		return updated;
+ 	}
+ #endif
+ #if CONFIG_YSF
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+index ea1ba23d..f278aab4 100644
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -2140,7 +2140,7 @@ static void draw_p25_trunk(const radio_view_t *v, const ui_state_t *s, int y)
+ }
+ #endif
+ 
+-#if CONFIG_DSTAR_GPS || CONFIG_YSF_GPS
++#if CONFIG_DSTAR_GPS || CONFIG_YSF_GPS || CONFIG_M17_GPS
+ // How a station moves and how high it is: "45 km/h 270\x83 1250 m". speed_kmh and course RADIO_HEARD_NONE and alt_m
+ // RADIO_HEARD_NO_ALT where not known: those are left out, and so is the course of a station that stands still
+ static void sb_motion(sbuf_t *b, uint16_t speed_kmh, uint16_t course, int32_t alt_m)
+@@ -2162,7 +2162,7 @@ static void sb_motion(sbuf_t *b, uint16_t speed_kmh, uint16_t course, int32_t al
+ 	}
+ }
+ 
+-// A caller's text when it said where it is (radio_heard_pos_t; docs/spec/position.md 8, 9): the caller, then how far away
++// A caller's text when it said where it is (radio_heard_pos_t; docs/spec/position.md 8 to 10): the caller, then how far away
+ // and which way ("N0CALL 12.3 km NE"; the place itself without a position of our own). When it also said how it moves
+ // or how high it is, that takes turns with it, HEARD_FORM_MS each ("N0CALL 45 km/h 270\x83 1250 m"). A line too
+ // narrow for that leaves the caller out of it, then shows the speed with the course and the altitude in a turn each.
+@@ -3650,19 +3650,30 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
+ #endif
+ #if CONFIG_M17
+ 		if (m17_caller_visible(v)) {
+-			sb_m17_caller(&b, v);
+-			if (gfx_text_width(sm, buf) > w && L->activity_h >= 2 * sm->h) {
+-				gfx_text_fit(sm, v->m17.src, w, fit, sizeof fit);
+-				gfx_text(sm, 0, y, fit, ui_col.rx);
+-				gfx_text_fit(sm, v->m17.dst, w, fit, sizeof fit);
+-				gfx_text(sm, 0, y + sm->h, fit, ui_col.rx);
+-				break;
++#if CONFIG_M17_GPS
++			// With where the caller said it is, as the D-STAR row has it (position.md 10): the destination makes
++			// way for it
++			if (v->m17.pos.valid && heard_text(v->m17.src, &v->m17.pos, s->now_ms, sm, w, fit, sizeof fit)) {
++				gfx_text(sm, 0, two ? y2 : y, fit, ui_col.rx);
++				if (!two)
++					break;
++			} else
++#endif
++			{
++				sb_m17_caller(&b, v);
++				if (gfx_text_width(sm, buf) > w && L->activity_h >= 2 * sm->h) {
++					gfx_text_fit(sm, v->m17.src, w, fit, sizeof fit);
++					gfx_text(sm, 0, y, fit, ui_col.rx);
++					gfx_text_fit(sm, v->m17.dst, w, fit, sizeof fit);
++					gfx_text(sm, 0, y + sm->h, fit, ui_col.rx);
++					break;
++				}
++				gfx_text_fit(sm, buf, w, fit, sizeof fit);
++				gfx_text(sm, 0, two ? y2 : y, fit, ui_col.rx);
++				if (!two)
++					break;
++				sb_init(&b, buf, sizeof buf);
+ 			}
+-			gfx_text_fit(sm, buf, w, fit, sizeof fit);
+-			gfx_text(sm, 0, two ? y2 : y, fit, ui_col.rx);
+-			if (!two)
+-				break;
+-			sb_init(&b, buf, sizeof buf);
+ 		}
+ #endif
+ #if CONFIG_YSF
+diff --git a/docs/build-config.md b/docs/build-config.md
+index 9d8586c1..b6dd8d85 100644
+--- a/docs/build-config.md
++++ b/docs/build-config.md
+@@ -189,6 +189,7 @@ below are for an STM32F4 radio.
+ | `CONFIG_P25_GPS` | n | The caller's position in a P25 voice call (`docs/spec/p25.md` 4.1): read from a manufacturer-specific link control word (MFID `0x90`) some radios send in every second LDU1, and shown on Home with distance and bearing. Receive only. Needs `CONFIG_P25` and `CONFIG_DMR_GPS` |
+ | `CONFIG_DSTAR_GPS` | n | A D-STAR caller's position on Home (`docs/spec/position.md` 8): from the D-PRS lines and NMEA sentences in its slow data, shown as distance and bearing with its speed, course and altitude. Receive only. Needs `CONFIG_DSTAR` and `CONFIG_DMR_GPS` |
+ | `CONFIG_YSF_GPS` | n | A YSF caller's position on Home (`docs/spec/position.md` 9): from the station record in its V/D data units, shown as distance and bearing with its speed and course. Receive only. Needs `CONFIG_YSF` and `CONFIG_DMR_GPS` |
++| `CONFIG_M17_GPS` | n | An M17 caller's position on Home (`docs/spec/position.md` 10): from the GNSS data in its stream's META field, shown as distance and bearing with its speed, course and altitude. Receive only. Needs `CONFIG_M17` and `CONFIG_DMR_GPS` |
+ | `CONFIG_P25_ALIAS` | n | The caller's name in a P25 voice call (`docs/spec/p25.md` 4.2): read from the manufacturer-specific message some radios repeat in the low speed data, checked by its two Reed-Solomon octets, and shown on Home before the caller's ID. Also sends our radio name the same way on a stored conventional channel whose Talker alias row is on (off by default). Needs `CONFIG_P25` |
+ | `CONFIG_ZONE_EDIT` | = `CHANNEL_EDIT` | the zone editor in a zone's list: add, move, copy here and remove channels; rename, copy and delete zones (`docs/spec/ui.md` 2.2). Needs `CONFIG_CHANNEL_EDIT`; without it a zone's list only goes to its channels |
+ | `CONFIG_CONTACT_EDIT` | = `CHANNEL_EDIT` and `DMR` | the contact editor: a new contact from Find's Create contact or Save as contact in actions (`docs/spec/ui.md` 2.4). Needs `CONFIG_CHANNEL_EDIT` and `CONFIG_DMR`; without it contacts come only from a CPS |
+diff --git a/docs/spec/m17.md b/docs/spec/m17.md
+index 48787ef4..9edefe16 100644
+--- a/docs/spec/m17.md
++++ b/docs/spec/m17.md
+@@ -105,6 +105,8 @@ The head hook (`m17_engine.c`) sees each whole frame (the interleaver spreads th
+ A call starts with an LSF frame, or with a stream frame (late entry): then the LSF is rebuilt from the six LICH
+ chunks and checked by its CRC. It is played when it is stream mode, data type voice, not encrypted, and its CAN is the
+ channel's (any CAN with digital monitor). A frame with FN bit 15, an EoT, or three frames without a sync end it.
++With `CONFIG_M17_GPS` the call keeps its META field: the LSF's, then each LICH cycle's that checks (the caller's
++position, [position.md](position.md) 10).
+ 
+ ## 5. Codeplug
+ 
+diff --git a/docs/spec/position.md b/docs/spec/position.md
+index 50ee6b3e..9de28455 100644
+--- a/docs/spec/position.md
++++ b/docs/spec/position.md
+@@ -20,6 +20,7 @@ the UI in `core/ui/ui_position.c` and Settings > Location, the debug link in `co
+ | A P25 caller's position, receive only ([p25.md](p25.md) 4.1) | `CONFIG_P25_GPS` | `position_now` (through the radio core's `own_position`) for the distance and bearing, as a DMR caller's GPS Info |
+ | A D-STAR caller's position on Home, receive only (8) | `CONFIG_DSTAR_GPS` | the same, for the distance and bearing |
+ | A YSF caller's position on Home, receive only (9) | `CONFIG_YSF_GPS` | the same, for the distance and bearing |
++| An M17 caller's position on Home, receive only (10) | `CONFIG_M17_GPS` | the same, for the distance and bearing |
+ | Tools > Position ([ui.md](ui.md) 2.3) | `CONFIG_GPS` | `position_gps`, `position_gps_sat` |
+ 
+ | Switch | Set by | Builds |
+@@ -202,7 +203,30 @@ its speed and course. It reads the station record that **Settings > Location > S
+ Not tried against another maker's radio: one may send its position in a record that is not this one, and that is
+ not read.
+ 
+-## 10. Tests
++## 10. M17: a caller's position on Home
++
++`CONFIG_M17_GPS` (off by default; needs `CONFIG_M17` and `CONFIG_DMR_GPS`) puts an M17 caller's position on Home
++with its speed, course and altitude, from the GNSS data in its stream's META field. The engine (`m17_engine.c`) keeps
++the call's checked META field and what its TYPE says it holds (`m17_call_t.meta`, `meta_type`); `m17_gnss_decode`
++(`core/m17/m17_gnss.c`) reads it on the radio task when `radio_m17_poll` copies the engine's view; the radio core
++(`heard_poll`) and Home (`heard_text`) are the D-STAR ones (8). Receive only.
++
++Source: M17 Protocol Specification 2.1.1, the META field of the link setup frame.
++
++| Item | |
++|---|---|
++| Where | The LSF's META: from the LSF frame, then from each superframe's six LICH chunks when their CRC holds and the TYPE is the call's but for the META subtype (a gateway can rotate META: GNSS data, text, extended call signs). The last cycle's is the call's |
++| Taken | A stream in the clear (TYPE encryption 0) whose subtype is 1 (GNSS data) and whose position bit is set. `m17_gnss.h` gives the layout: latitude and longitude as signed 24-bit fractions of 90 and 180 degrees; altitude in half meters above -500 m with its bit; speed (half km/h) and bearing with theirs. A bearing past 359: the course not known. Anything else in META: no position |
++| A call | starts with no position. A later cycle that holds no GNSS data takes it away. The last call heard keeps its own until the next call |
++| Handover | none of its own: the engine's view, which the radio task copies under its odd/even counter, carries the META field |
++| Range | as D-STAR's (8) |
++| Shown | Home, on the line of the caller during its call, in the destination's place: "Q1ABC 12.3 km NE", in turn with the speed, course and altitude every 3 s, as D-STAR's row (8) |
++| Debug link | the `m17` view's `m17.pos` (0 or 1), `m17.pos_lat`, `m17.pos_lon`, `m17.pos_range`, `m17.pos_dist_m`, `m17.pos_bearing`, `m17.pos_speed`, `m17.pos_course` (65535: not said), `m17.pos_alt_m` (-2147483648: not said) |
++
++Not tried against other M17 equipment: the fields are read as the specification lays them out, and the tests build
++them the same way.
++
++## 11. Tests
+ 
+ | Test | Checks |
+ |---|---|
+@@ -213,4 +237,7 @@ not read.
+ | `tests/host/radioCoreTest.c` `test_dstar_position` | a D-STAR call's D-PRS line to the view with the distance and bearing; none for a call without one, another station's line, a bad CRC; the place without a position of our own |
+ | `tests/host/ysfPositionTest.c` | a YSF station record read back: `ysf_station_record`'s across the hemispheres and longitude codes, the speed and course bytes, the status record, records whose sum, ETX, digits or codes do not hold (9) |
+ | `tests/host/radioCoreTest.c` `test_ysf_position` (`radioCoreTestAirInterop`) | DN and V/D mode 1 calls from a far engine with a station record, to the view with the distance and bearing, the speed and course and the debug link's keys; none for a call without a record, a status record, a bad sum; the place without a position of our own |
++| `tests/host/m17GnssTest.c` | an M17 META field's GNSS data read back: the position alone, with altitude, speed and bearing (bit 8), below sea level, the poles and the date line; no position bit, a bearing past 359, and TYPEs that hold no GNSS data in the clear (10) |
++| `tests/host/m17Test.c` `meta_cycles` | the META field the engine keeps: the LSF frame's at the start of a call, the last LICH cycle's at its end (10) |
++| `tests/host/radioCoreTest.c` `test_m17_position` (`radioCoreTestM17`) | calls from a far engine with GNSS data, to the view with the distance and bearing, the speed, course and altitude; GNSS data that comes in a later LICH cycle; none for a call without META or with another subtype; the place without a position of our own |
+ | `tests/hil/test_gps.py` (opt-in) | the position keys and settings on the radio, with and without APRS |
+diff --git a/docs/user/07-channels-zones-vfo.md b/docs/user/07-channels-zones-vfo.md
+index 410e10d8..11f2b895 100644
+--- a/docs/user/07-channels-zones-vfo.md
++++ b/docs/user/07-channels-zones-vfo.md
+@@ -534,6 +534,19 @@ Even with all four frames, the message must pass its checksum and match the
+ request. **DG-ID** means the receive filter rejected traffic. **DN**, **VW**
+ and **V/D-1** identify voice modes. A new request clears the previous node.
+ 
++### Position in M17 calls
++
++Some M17 radios send their position in the call's metadata. In firmware built with `CONFIG_M17_GPS`, Home then shows
++how far away the caller is and which way during its call, in the destination's place ("Q1ABC 12.3 km NE"), or its
++coordinates when the radio has no position of its own and the line is wide enough.
++
++- When the call also says how fast the station moves, which way and how high it is, the line changes every 3
++  seconds between where it is and how it moves ("Q1ABC 45 km/h 270° 1250 m"). On a narrow screen the speed and the
++  altitude take turns of their own.
++- A call without a position shows the caller and destination as before.
++- **Receive only.** This radio does not send its position in M17 calls.
++- Host tested only: not yet tried with another M17 radio.
++
+ ### Leaving the VFO
+ 
+ Press **OK**, **4**, then **OK** on the VFO row again ("Back to channels"). Or pick a zone or channel. A **VFO/MR** key
+diff --git a/tests/hil/features.toml b/tests/hil/features.toml
+index 01c21918..35e4b773 100644
+--- a/tests/hil/features.toml
++++ b/tests/hil/features.toml
+@@ -99,6 +99,12 @@ switch = "P25_GPS"
+ spec = "docs/spec/p25.md"
+ source = ["core/p25/p25_unit.c", "core/p25/p25_call.c", "core/radio/radio_p25.c"]
+ 
++# An M17 caller's position on Home, from the GNSS data in its META field: needs a radio on the air that sends it
++[feature.m17_gps]
++switch = "M17_GPS"
++spec = "docs/spec/position.md"
++source = ["core/m17/m17_gnss.c", "core/m17/m17_engine.c", "core/radio/radio_m17.c"]
++
+ # A YSF caller's position on Home, from its station record: needs a radio on the air that sends one
+ [feature.ysf_gps]
+ switch = "YSF_GPS"
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index 6db67532..1c34eee5 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -170,7 +170,7 @@ ysfEngineTest: ysfEngineTest.c $(CORE)/ysf/ysf_engine.c $(YSF) $(wildcard $(CORE
+ # M17 frames, their FEC, and the engine on two made-up providers and through the soft modem (core/m17); M17 voice
+ # on the vendored Codec 2 (core/codec2: its own flags, and -ffunction-sections with --gc-sections as the firmware's,
+ # since its other modes' code is referenced but not built; core/codec2/README.md)
+-M17     := $(CORE)/m17/m17_frame.c $(CORE)/m17/m17_engine.c
++M17     := $(CORE)/m17/m17_frame.c $(CORE)/m17/m17_engine.c $(CORE)/m17/m17_gnss.c
+ CODEC2  := $(wildcard $(CORE)/codec2/*.c)
+ C2DSP   := $(CORE)/mbe/mbe_dsp.c $(CORE)/mbe/mbe_tab.c
+ # The firmware's default with M17: the high-fidelity decoder (CONFIG_M17_HIFI_DEC). C2UPFLAGS: the fixed-point spectral
+@@ -181,9 +181,11 @@ C2UPFLAGS := -O2 -w $(SANFLAGS) -ffunction-sections -fdata-sections -D__EMBEDDED
+ C2FLAGS := $(C2UPFLAGS) -DCODEC2_HIFI_3200_DEC=1
+ C2REFFLAGS := $(filter-out -DCODEC2_FIXED_3200=1,$(C2UPFLAGS))
+ C2FLOAT := '^(acosf?|atan2f?|cosf?|sinf?|expf?|exp10f?|floorf?|log10f?|logf?|powf?|sqrtf?|roundf?|__.*(sf|df).*)$$'
+-TESTS   += m17Test m17VoiceTest m17VoiceTestUp codec2HifiDecTest
++TESTS   += m17Test m17VoiceTest m17VoiceTestUp codec2HifiDecTest m17GnssTest
++m17GnssTest: m17GnssTest.c $(CORE)/m17/m17_gnss.c $(CORE)/m17/m17_gnss.h $(CORE)/m17/m17_frame.h
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_AIR=1 -DCONFIG_M17=1 -DCONFIG_M17_GPS=1 -o $@ m17GnssTest.c $(CORE)/m17/m17_gnss.c
+ m17Test: m17Test.c $(M17) $(wildcard $(CORE)/m17/*.h) $(CORE)/air/air_session.c $(CORE)/air/air_framer.c $(CORE)/air/air_softmodem.c $(FEC)
+-	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_AIR=1 -DCONFIG_M17=1 -o $@ m17Test.c $(M17) $(CORE)/air/air_session.c $(CORE)/air/air_framer.c $(CORE)/air/air_softmodem.c $(FEC) -lm
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_AIR=1 -DCONFIG_M17=1 -DCONFIG_M17_GPS=1 -o $@ m17Test.c $(M17) $(CORE)/air/air_session.c $(CORE)/air/air_framer.c $(CORE)/air/air_softmodem.c $(FEC) -lm
+ m17VoiceTest: m17VoiceTest.c $(CORE)/m17/m17_voice.c $(wildcard $(CORE)/m17/*.h) $(CODEC2) $(wildcard $(CORE)/codec2/*.h) $(C2DSP)
+ 	mkdir -p out/codec2 && cd out/codec2 && $(CC) -I$(abspath $(CORE)) -I$(abspath $(CORE))/codec2 $(C2FLAGS) -c $(abspath $(CODEC2))
+ 	@for o in codec2_fixed_3200 codec2_hifi_3200_dec; do \
+@@ -331,6 +333,7 @@ run: $(TESTS)
+ 	./ysfEngineTest | tail -1
+ 	./ysfPositionTest
+ 	./m17Test | tail -1
++	./m17GnssTest
+ 	./m17VoiceTest | tail -1
+ 	./m17VoiceTestUp | tail -1
+ 	./codec2HifiDecTest | tail -1
+@@ -518,7 +521,8 @@ TESTS   += radioCoreTestM17 radioCoreTestM17Up
+ RCM17   := $(sort $(RCYSF) $(CORE)/radio/radio_m17.c $(M17) $(CORE)/m17/m17_codeplug.c $(CORE)/m17/m17_voice.c $(C2DSP))
+ radioCoreTestM17: $(RCM17) m17VoiceTest $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/m17/*.h) $(CORE)/ui/ui_svc.h
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 \
+-		-DCONFIG_YSF=1 -DCONFIG_M17=1 -DCONFIG_M17_HIFI_DEC=1 -DCONFIG_AIR_RAW=1 -o $@ $(RCM17) out/codec2/*.o -Wl,--gc-sections -lm
++		-DCONFIG_YSF=1 -DCONFIG_M17=1 -DCONFIG_M17_GPS=1 -DCONFIG_M17_HIFI_DEC=1 -DCONFIG_AIR_RAW=1 -o $@ $(RCM17) \
++		out/codec2/*.o -Wl,--gc-sections -lm
+ radioCoreTestM17Up: $(RCM17) m17VoiceTestUp $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/m17/*.h) $(CORE)/ui/ui_svc.h
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 \
+ 		-DCONFIG_YSF=1 -DCONFIG_M17=1 -DCONFIG_M17_HIFI_DEC=0 -DCONFIG_AIR_RAW=1 -o $@ $(RCM17) out/codec2up/*.o -Wl,--gc-sections -lm
+@@ -956,7 +960,7 @@ uiFlowTest: uiFlowTest.c $(UIDEPS)
+ 
+ TESTS += uiFlowTestDstar
+ uiFlowTestDstar: uiFlowTest.c $(UIDEPS) $(CORE)/dstar/dstar_codeplug.c $(CORE)/dstar/dstar_codeplug.h $(CORE)/aprs/aprs_fmt.c
+-	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_P25_GPS=1 -DCONFIG_P25_ALIAS=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_YSF_GPS=1 -DCONFIG_DSTAR=1 -DCONFIG_DSTAR_GPS=1 -o $@ uiFlowTest.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c -lz -lm
++	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_P25_GPS=1 -DCONFIG_P25_ALIAS=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_YSF_GPS=1 -DCONFIG_M17=1 -DCONFIG_M17_GPS=1 -DCONFIG_DSTAR=1 -DCONFIG_DSTAR_GPS=1 -o $@ uiFlowTest.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c -lz -lm
+ 
+ uiSimDstar: uiSim.c $(UIDEPS) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c $(CJK)
+ 	$(CC) $(UIFLAGS) $(UI_LANG_FLAG) -DCONFIG_P25=1 -DCONFIG_NXDN=1 -DCONFIG_DSTAR=1 -o $@ uiSim.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c $(CJK) -lz -lm
+diff --git a/tests/host/m17GnssTest.c b/tests/host/m17GnssTest.c
+new file mode 100644
+index 00000000..ecee9df2
+--- /dev/null
++++ b/tests/host/m17GnssTest.c
+@@ -0,0 +1,98 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// An M17 caller's position from the GNSS data in its stream's META field (core/m17/m17_gnss.c, docs/spec/position.md
++// 10): fields built here by the layout m17_gnss.h gives, read back; what each validity bit lets through; TYPEs that
++// hold no GNSS data in the clear
++#include "m17/m17_gnss.h"
++#include "m17/m17_frame.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static int checks, failures;
++#define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
++
++#define GNSS_TYPE	((uint16_t)(M17_TYPE_VOICE(0) | (1u << 5)))	// a voice stream in the clear, META: GNSS
++#define FULL		8388607
++
++static void put24(uint8_t *p, int64_t e7, int64_t range_e7)
++{
++	int64_t v = e7 * FULL;
++	int32_t f = (int32_t)((v + (v < 0 ? -range_e7 / 2 : range_e7 / 2)) / range_e7);
++
++	p[0] = (uint8_t)((uint32_t)f >> 16);
++	p[1] = (uint8_t)((uint32_t)f >> 8);
++	p[2] = (uint8_t)f;
++}
++
++// A META field with a position, and the rest where asked (alt_m INT32_MIN, speed or bearing -1: not set)
++static void meta_make(uint8_t m[14], int32_t lat, int32_t lon, int32_t alt_m, int speed_kmh, int bearing)
++{
++	memset(m, 0, 14);
++	m[0] = 0xF2;		// another source, a handheld
++	m[1] = 0x80;
++	put24(m + 3, lat, 900000000);
++	put24(m + 6, lon, 1800000000);
++	if (alt_m != INT32_MIN) {
++		unsigned a = (unsigned)((alt_m + 500) * 2);
++
++		m[1] |= 0x40;
++		m[9] = (uint8_t)(a >> 8);
++		m[10] = (uint8_t)a;
++	}
++	if (speed_kmh >= 0 && bearing >= 0) {
++		unsigned s = (unsigned)speed_kmh * 2u;
++
++		m[1] |= (uint8_t)(0x20 | ((unsigned)bearing >> 8));
++		m[2] = (uint8_t)bearing;
++		m[11] = (uint8_t)(s >> 4);
++		m[12] = (uint8_t)(s << 4);
++	}
++}
++
++static int near(int32_t a, int32_t b)
++{
++	return labs((long)a - (long)b) <= 220;	// a 24-bit step of longitude is 214e-7 degree
++}
++
++int main(void)
++{
++	uint8_t m[14];
++	m17_gnss_t g;
++
++	// The position alone
++	meta_make(m, 481173000, -1151666670, INT32_MIN, -1, -1);
++	CHECK(m17_gnss_decode(GNSS_TYPE, m, &g));
++	CHECK(near(g.lat, 481173000) && near(g.lon, -1151666670));
++	CHECK(g.alt_m == M17_GNSS_NO_ALT && g.speed_kmh == M17_GNSS_NONE && g.course == M17_GNSS_NONE);
++	// With the altitude, speed and bearing (bearing 270 needs its bit 8)
++	meta_make(m, -337490000, 1512100000, 1250, 45, 270);
++	CHECK(m17_gnss_decode(GNSS_TYPE, m, &g));
++	CHECK(near(g.lat, -337490000) && near(g.lon, 1512100000));
++	CHECK(g.alt_m == 1250 && g.speed_kmh == 45 && g.course == 270);
++	// Below sea level; standing still facing north
++	meta_make(m, 315590000, 354730000, -420, 0, 0);
++	CHECK(m17_gnss_decode(GNSS_TYPE, m, &g) && g.alt_m == -420 && g.speed_kmh == 0 && g.course == 0);
++	// A bearing past 359: the speed stays, the course is not known
++	meta_make(m, 0, 0, INT32_MIN, 30, 400);
++	CHECK(m17_gnss_decode(GNSS_TYPE, m, &g) && g.speed_kmh == 30 && g.course == M17_GNSS_NONE);
++	// The edges: the poles and the date line
++	meta_make(m, 900000000, -1800000000, INT32_MIN, -1, -1);
++	CHECK(m17_gnss_decode(GNSS_TYPE, m, &g) && g.lat == 900000000 && g.lon == -1800000000);
++	meta_make(m, -900000000, 1800000000, INT32_MIN, -1, -1);
++	CHECK(m17_gnss_decode(GNSS_TYPE, m, &g) && g.lat == -900000000 && g.lon == 1800000000);
++
++	// No position bit: no position, though the rest is set
++	meta_make(m, 481173000, 115166667, 500, 10, 90);
++	m[1] &= (uint8_t)~0x80u;
++	CHECK(!m17_gnss_decode(GNSS_TYPE, m, &g) && g.lat == 0 && g.speed_kmh == M17_GNSS_NONE);
++	meta_make(m, 481173000, 115166667, 500, 10, 90);
++	// Not GNSS data: text (subtype 0), extended call signs (2), or an encrypted stream
++	CHECK(!m17_gnss_decode(M17_TYPE_VOICE(0), m, &g));
++	CHECK(!m17_gnss_decode((uint16_t)(M17_TYPE_VOICE(0) | (2u << 5)), m, &g));
++	CHECK(!m17_gnss_decode((uint16_t)(GNSS_TYPE | (2u << 3)), m, &g));
++	CHECK(m17_gnss_decode(GNSS_TYPE, m, &g));
++	printf("m17GnssTest: %d checks, %d failed\n", checks, failures);
++	return failures != 0;
++}
+diff --git a/tests/host/m17Test.c b/tests/host/m17Test.c
+index 7e7eee1c..79863372 100644
+--- a/tests/host/m17Test.c
++++ b/tests/host/m17Test.c
+@@ -685,6 +685,58 @@ static void soft_modem(void)
+ 	}
+ }
+ 
++#if CONFIG_M17_GPS
++// The META field the engine keeps for the radio glue (docs/spec/position.md 10): the LSF's at the start of the call,
++// then each superframe's LICH cycle's, whatever it holds
++static void meta_cycles(void)
++{
++	static radio_t rx;
++	static const uint8_t gnss[14] = { 0xF2, 0x80, 0, 0x44, 0x98, 0x01, 0x08, 0x4D, 0x5E };
++	uint8_t lsf[M17_LSF_BYTES], syms[M17_FRAME_BYTES], d[M17_STREAM_BYTES];
++	m17_lsf_t l = { .dst = M17_ADDR_BROADCAST, .src = m17_addr_encode("XE1POC"),
++			.type = (uint16_t)(M17_TYPE_VOICE(0) | (1u << 5)) };
++	air_softmodem_t m;
++	air_framer_t fr;
++
++	// The LSF frame says GNSS data; from frame 0 on the LICH says text (subtype 0) instead
++	memcpy(l.meta, gnss, sizeof gnss);
++	m17_lsf_pack(&l, lsf);
++	air_n = 0;
++	for (unsigned i = 0; i < M17_FRAME_SYMS; i++)
++		air[air_n++] = (i & 1) ? 3 : 1;
++	m17_lsf_frame(lsf, syms);
++	for (uint16_t i = 0; i < M17_FRAME_SYMS; i++)
++		air[air_n++] = air_sym_get(syms, i);
++	l.type = M17_TYPE_VOICE(0);
++	memcpy(l.meta, "hello meta!!!!", 14);
++	m17_lsf_pack(&l, lsf);
++	for (unsigned f = 0; f < 12; f++) {
++		pattern(f, d);
++		m17_stream_frame(lsf, (uint8_t)(f % 6), (uint16_t)(f | (f == 11 ? 0x8000u : 0)), d, syms);
++		for (uint16_t i = 0; i < M17_FRAME_SYMS; i++)
++			air[air_n++] = air_sym_get(syms, i);
++	}
++	m17_eot_frame(syms);
++	for (uint16_t i = 0; i < M17_FRAME_SYMS; i++)
++		air[air_n++] = air_sym_get(syms, i);
++	modulate(0.5, 2400);
++	sample_tap(3000, 2000, 300, 0);
++	memset(&rx, 0, sizeof(rx));
++	rx.e.cfg.rx_can = M17_CAN_ANY;
++	rx.e.hooks = hooks;
++	rx.e.ctx = &rx;
++	air_framer_init(&fr, &m17_air_mode, &rx.e, rx.e.frame, rx.e.soft, M17_FRAME_SYMS);
++	CHECK(air_softmodem_rx_open(&m, &m17_air_mode.profile, 8000, 2000, out_chunk, &fr));
++	for (uint32_t from = 0; from < tap_n; from += 256)
++		air_softmodem_rx(&m, tap + from, (uint16_t)(tap_n - from < 256 ? tap_n - from : 256),
++				 0x10000000u + from * 125u);
++	CHECK(rx.starts == 1 && !rx.call.late && rx.ends == 1);
++	// At the start, the LSF's; at the end, the last LICH cycle's (the TYPE's other bits the same)
++	CHECK(rx.call.meta_type == 1 && memcmp(rx.call.meta, gnss, sizeof gnss) == 0);
++	CHECK(rx.e.call.meta_type == 0 && memcmp(rx.e.call.meta, "hello meta!!!!", 14) == 0);
++}
++#endif
++
+ int main(void)
+ {
+ 	crc_vectors();
+@@ -696,6 +748,9 @@ int main(void)
+ 	noise_errs();
+ 	engine();
+ 	soft_modem();
++#if CONFIG_M17_GPS
++	meta_cycles();
++#endif
+ 	printf("m17Test: %s\n", fails ? "FAILED" : "all passed");
+ 	return fails != 0;
+ }
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 7b62e9d9..9c1f1a35 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -13749,6 +13749,120 @@ static void test_m17(void)
+ 	aud.feed = aud.feed_signal = false;
+ 	cp_radio_name = "";
+ }
++
++#if CONFIG_M17_GPS && CONFIG_POSITION && CONFIG_DMR_GPS
++#include "m17/m17_gnss.h"
++
++// ---- The caller's position in an M17 stream's GNSS data (position.md 10) ----
++// The far engine's LSF, once prepared, with META subtype sub and its 14 bytes (NULL: zeros)
++static void m17_far_meta(unsigned sub, const uint8_t *meta)
++{
++	m17_lsf_t l;
++
++	CHECK(m17_lsf_unpack(m17_far_eng.tx_lsf, &l));
++	l.type = (uint16_t)((l.type & ~0x60u) | (sub << 5));
++	memset(l.meta, 0, sizeof l.meta);
++	if (meta)
++		memcpy(l.meta, meta, sizeof l.meta);
++	m17_lsf_pack(&l, m17_far_eng.tx_lsf);
++}
++
++// GNSS data at 48 13.80 N 11 40.50 E (17 km north-east of our fixed position), 1250 m, 45 km/h toward 270 degrees
++static void m17_gnss_meta(uint8_t m[14], bool motion)
++{
++	static const uint8_t pos[14] = { 0xF2, 0x80, 0, 0x44, 0x98, 0x01, 0x08, 0x4D, 0x5E };
++
++	memcpy(m, pos, sizeof pos);
++	if (motion) {
++		m[1] = 0xE1;		// position, altitude, speed and bearing; bearing bit 8
++		m[2] = 270 - 256;
++		m[9] = (1750 * 2) >> 8;	// 1250 m: half meters above -500 m
++		m[10] = (uint8_t)(1750 * 2);
++		m[11] = 90 >> 4;	// 45 km/h in half km/h
++		m[12] = (uint8_t)(90 << 4);
++	}
++}
++
++// One far call whose LSF carries sub and meta: from its first superframe on, or (later) after a few, as a gateway
++// rotating META does. (The far engine has sent its LSF frame by the time META is set here, so the receiver takes it
++// from the LICH cycles; m17Test meta_cycles covers the LSF frame's.) The view while it is heard
++static void m17_pos_call(unsigned sub, const uint8_t *meta, bool later, radio_heard_pos_t *heard)
++{
++	CHECK(m17_engine_tx_prepare(&m17_far_eng));
++	m17_far_meta(later ? 0 : sub, later ? NULL : meta);
++	CHECK(m17_engine_tx_go(&m17_far_eng));
++	run(600);
++	if (later) {
++		CHECK(!sm.view.m17.pos.valid);
++		m17_far_meta(sub, meta);
++		run(700);	// (a whole LICH cycle: six frames)
++	}
++	CHECK((sm.view.m17.flags & RADIO_M17_RX) != 0 && strcmp(sm.view.m17.src, "N0CALL") == 0);
++	*heard = sm.view.m17.pos;
++	m17_engine_tx_stop(&m17_far_eng);
++	run(400);
++	CHECK(m17_engine_tx_state(&m17_far_eng) == AIR_TX_DONE);
++	m17_engine_tx_clear(&m17_far_eng);
++}
++
++static void test_m17_position(void)
++{
++	m17_conv_t conv = { .can = 5 };
++	uint8_t meta[14];
++	radio_heard_pos_t h;
++	position_cfg_t pc;
++
++	setup_codeplug();
++	cp_radio_name = "xe1abc";
++	add(3, "M17 refl", 446100000, RADIO_MODE_DMR, false, 2);
++	strcpy(conv.dest, "ALL");
++	CHECK(m17_conv_save(3, &chans[3], &conv));
++	start();
++	req(RREQ_ZONE_POS, 2);
++	run(100);
++	CHECK(sm.view.ch.mode == RADIO_MODE_M17 && radio_m17_running() && !sm.view.m17.pos.valid);
++	position_get_cfg(&pc);
++	pc.pref = POSITION_FIXED;
++	pc.fix_lat = 481173000;		// 48 07.038 N 11 31.000 E
++	pc.fix_lon = 115166667;
++	pc.ambiguity = 0;
++	position_set_cfg(&pc, now);
++	m17_engine_cfg_t far = { .rx_can = M17_CAN_ANY, .tx_can = 5, .src = m17_addr_encode("N0CALL"),
++				 .dst = m17_dest_encode("ALL") };
++	CHECK(m17_engine_begin(&m17_far_eng, &fake_air1, &far, &m17_far_hooks, NULL));
++	sm.set.talk_permit = false;
++	aud.feed = aud.feed_signal = true;
++
++	// The position alone
++	m17_gnss_meta(meta, false);
++	m17_pos_call(1, meta, false, &h);
++	CHECK(h.valid && h.range && labs((long)h.lat - 482300000) < 300 && labs((long)h.lon - 116750000) < 300);
++	CHECK(h.dist_m > 16500 && h.dist_m < 17500 && h.bearing > 40 && h.bearing < 48);
++	CHECK(h.speed_kmh == RADIO_HEARD_NONE && h.course == RADIO_HEARD_NONE && h.alt_m == RADIO_HEARD_NO_ALT);
++	CHECK(sm.view.m17.pos.valid);		// (the last call heard keeps it)
++	// With altitude, speed and bearing
++	m17_gnss_meta(meta, true);
++	m17_pos_call(1, meta, false, &h);
++	CHECK(h.valid && h.alt_m == 1250 && h.speed_kmh == 45 && h.course == 270);
++	// A call without META: no position
++	m17_pos_call(0, NULL, false, &h);
++	CHECK(!h.valid && !sm.view.m17.pos.valid);
++	// The same bytes as extended call sign data, not GNSS: no position
++	m17_pos_call(2, meta, false, &h);
++	CHECK(!h.valid);
++	// GNSS data that comes in a later superframe's LICH cycle
++	m17_pos_call(1, meta, true, &h);
++	CHECK(h.valid && h.range && h.speed_kmh == 45);
++	// Without a position of our own there is a place and no range
++	pc.fix_lat = pc.fix_lon = 0;
++	position_set_cfg(&pc, now);
++	m17_pos_call(1, meta, false, &h);
++	CHECK(h.valid && !h.range && labs((long)h.lat - 482300000) < 300);
++	m17_engine_end(&m17_far_eng);
++	aud.feed = aud.feed_signal = false;
++	cp_radio_name = "";
++}
++#endif
+ #endif
+ 
+ #if CONFIG_DSTAR
+@@ -15979,6 +16093,9 @@ int main(int argc, char **argv)
+ #if CONFIG_M17
+ 	test_m17();
+ #endif
++#if CONFIG_M17_GPS && CONFIG_POSITION && CONFIG_DMR_GPS
++	test_m17_position();
++#endif
+ #if CONFIG_DSTAR
+ 	test_dstar_memory();
+ #endif
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index 61aadddf..449572f8 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -42,6 +42,8 @@
+ //   ysfrx:<call> / ysfrxend   start / end a YSF reception with a decoded source call sign
+ //   ysfheard:<call>,<m>|p,<bearing>[,<km/h>,<course>]   a YSF call whose station record said where the caller is
+ //                       (CONFIG_YSF_GPS builds): as dstarheard, without the altitude
++//   m17heard:<call>,<m>|p,<bearing>[,<km/h>,<course>,<alt>]   an M17 call to ALL whose GNSS data said where the
++//                       caller is (CONFIG_M17_GPS builds): as dstarheard
+ //   wxpartial         simulate one of four WIRES-X message frames
+ //   ysfdt:<dt>         configure the TX data type of the simulated YSF view
+ //   chkind:<n>,p25|nxdn|ysf|dstar|m17 sets the kind of stored channel n (as enabled in the build)
+@@ -3697,6 +3699,34 @@ static bool run_token(char *t, char *err, size_t len)
+ 		advance(300);
+ 		return true;
+ 	}
++#if CONFIG_M17_GPS
++	if (strcmp(t, "m17heard") == 0 && arg != NULL) {
++		char call[M17_CALLSIGN_LEN + 1] = "", f[5][12] = { "", "", "x", "x", "x" };
++		int n = sscanf(arg, "%9[^,],%11[^,],%11[^,],%11[^,],%11[^,],%11[^,]", call, f[0], f[1], f[2], f[3], f[4]);
++
++		if (n != 3 && n != 6) {
++			snprintf(err, len, "bad %s", t);
++			return false;
++		}
++		strcpy(view.m17.src, call);
++		strcpy(view.m17.dst, "ALL");
++		view.m17.flags = RADIO_M17_ON | RADIO_M17_RX | RADIO_M17_PLAYED;
++		view.m17.pos.valid = true;
++		view.m17.pos.range = f[0][0] != 'p';
++		view.m17.pos.lat = 481173000;
++		view.m17.pos.lon = -1151666670;
++		view.m17.pos.dist_m = (uint32_t)strtoul(f[0], NULL, 10);
++		view.m17.pos.bearing = (uint16_t)strtoul(f[1], NULL, 10);
++		view.m17.pos.speed_kmh = f[2][0] == 'x' ? RADIO_HEARD_NONE : (uint16_t)strtoul(f[2], NULL, 10);
++		view.m17.pos.course = f[3][0] == 'x' ? RADIO_HEARD_NONE : (uint16_t)strtoul(f[3], NULL, 10);
++		view.m17.pos.alt_m = f[4][0] == 'x' ? RADIO_HEARD_NO_ALT : (int32_t)strtol(f[4], NULL, 10);
++		view.state = RS_RX;
++		view.rssi_dbm = -84;
++		changed();
++		advance(300);
++		return true;
++	}
++#endif
+ 	if (strcmp(t, "m17rxend") == 0) {
+ 		view.m17.flags &= (uint8_t)~(RADIO_M17_RX | RADIO_M17_PLAYED);
+ 		view.state = RS_IDLE;
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index c0e8dcf2..d28d299e 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -204,6 +204,21 @@ static const flow_t flows[] = {
+ 	{ "YSF home: the range goes with the call", "dlmode:ysf ysfheard:Q1ABC,12300,45", "ysfrxend",
+ 	  "screen=home hides=12.3_km", 0, false },
+ #endif
++#if CONFIG_M17_GPS
++	// An M17 call on Home: the caller, and with its GNSS data (position.md 10) how far away and which way it is in
++	// the destination's place, in turn with its speed, course and altitude
++	{ "M17 home: the caller", "dlmode:m17", "m17rx:Q1ABC,ALL,0", "screen=home shows=Q1ABC hides=km", 0, false },
++	{ "M17 home: the caller's range", "dlmode:m17", "m17heard:Q1ABC,12300,45", "shows=Q1ABC_12.3_km_NE", 0, false },
++	{ "M17 home: the caller's speed takes its turn", "dlmode:m17 m17heard:Q1ABC,12300,45,45,270,1250", "wait:3000",
++	  "shows=45_km/h hides=km_NE", 0, false },
++	{ "M17 home: then the range again", "dlmode:m17 m17heard:Q1ABC,12300,45,45,270,1250", "wait:6000",
++	  "shows=Q1ABC_12.3_km_NE hides=km/h", 0, false },
++	{ "M17 home: the altitude alone", "dlmode:m17 m17heard:Q1ABC,12300,45,x,x,1250", "wait:3000",
++	  "shows=1250_m hides=km", 0, false },
++	{ "M17 home: a position, ours unknown", "dlmode:m17", "m17heard:Q1ABC,p,0", "shows=Q1ABC hides=km", 0, false },
++	{ "M17 home: the range goes with the call", "dlmode:m17 m17heard:Q1ABC,12300,45", "m17rxend",
++	  "screen=home hides=12.3_km", 0, false },
++#endif
+ #if CONFIG_P25_ALIAS
+ 	// A caller whose low speed data gave its name (CONFIG_P25_ALIAS, p25.md 4.2): the name before the ID where the
+ 	// line has room for all of it. Where it has not, the line's forms take turns of 3 s: the name first, then the

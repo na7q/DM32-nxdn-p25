@@ -1,0 +1,982 @@
+diff --git a/config/features.mk b/config/features.mk
+index 8ae90db7..a0368763 100644
+--- a/config/features.mk
++++ b/config/features.mk
+@@ -352,6 +352,10 @@ CONFIG_DSTAR ?= n
+ # Selectable transmit microphone tone shaping before the D-STAR encoder; Normal bypasses it.
+ CONFIG_DSTAR_TX_EQ ?= $(CONFIG_DSTAR)
+ CONFIG_DSTAR_TX_GMSK ?= $(CONFIG_DSTAR)
++# A D-STAR caller's position on Home (docs/spec/position.md 8): from the D-PRS lines and NMEA sentences
++# core/dstar/dv_data.c reads, shown as distance and bearing with its speed, course and altitude. Receive only. Needs
++# DSTAR and DMR_GPS
++CONFIG_DSTAR_GPS ?= n
+ # Derived, never set by hand (a command line or a board's config.mk that sets one stops the build): AIR the air
+ # interface, on with an air-framed mode (P25, NXDN, YSF); IMBE is the P25 voice decoder and MBE also provides M17 DSP.
+ $(foreach f,AIR IMBE MBE,$(if $(filter-out undefined,$(origin CONFIG_$(f))),$(error CONFIG_$(f) is derived from CONFIG_P25, \
+@@ -387,7 +391,7 @@ CONFIG_GPS_UTM ?= $(CONFIG_GPS_SKY)
+ 
+ FEATURES := USB_SERIAL_REQUEST FM SUBTONE TONE_SCAN DMR DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_TMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_TRUNK_TX DMR_TRUNK_SUPL DMR_TRUNK_GW VOICE_CAPTURE DMR_REPLAY DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_WEBCTL NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP TFTP_IDDB IDDB_COMPACT DMR_CONTROL_STATION SNMP SFR SFR_DUALPATH_RX SFR_CWID TASK_STACKS \
+ 	USB HOSTLINK USB_NETWORK NET_PPP HOTSPOT HOTSPOT_SPLIT DEBUGLINK CPS_OPENFW CPS_FAST VFO VFO_FM VFO_DMR DIAG BACKLIGHT_TEST FONT_XL FONT_AA FONT_BIG LANG_ES LANG_IT LANG_FR LANG_ZH LANG_DEFAULT_ES LANG_DEFAULT_IT LANG_DEFAULT_FR LANG_DEFAULT_ZH UI_COLOR UI_SETTINGS STARTUP_PIN SCAN DUAL_WATCH BEEP DIGITAL_RX_TRIM FM_TX_TONES DTMF \
+-	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF M17 DSTAR AIR_RAW UI_KAWAII MDC1200
++	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF M17 DSTAR DSTAR_GPS AIR_RAW UI_KAWAII MDC1200
+ 
+ FEATURES += P25_ADP
+ # The panel's width in pixels: the display class the board's board.toml names (hardware.gallery = "160x128", the width
+@@ -458,6 +462,7 @@ ifneq ($(call feature_on,SUBTONE),)
+   endif
+ endif
+ $(foreach f,IDDB_COMPACT VOICE_CAPTURE DMR_REPLAY DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP SFR HOTSPOT APRS_DMR,$(if $(and $(call feature_on,$(f)),$(if $(call feature_on,DMR),,x)),$(error CONFIG_$(f)=y needs CONFIG_DMR=y)))
++$(if $(and $(call feature_on,DSTAR_GPS),$(if $(and $(call feature_on,DSTAR),$(call feature_on,DMR_GPS)),,x)),$(error CONFIG_DSTAR_GPS=y needs CONFIG_DSTAR=y and CONFIG_DMR_GPS=y))
+ $(if $(and $(call feature_on,P25_ALIAS),$(if $(call feature_on,P25),,x)),$(error CONFIG_P25_ALIAS=y needs CONFIG_P25=y))
+ $(if $(and $(call feature_on,P25_GPS),$(if $(and $(call feature_on,P25),$(call feature_on,DMR_GPS)),,x)),$(error CONFIG_P25_GPS=y needs CONFIG_P25=y and CONFIG_DMR_GPS=y))
+ $(if $(and $(call feature_on,LANG_DEFAULT_ES),$(if $(call feature_on,LANG_ES),,x)),$(error CONFIG_LANG_DEFAULT_ES=y needs CONFIG_LANG_ES=y))
+diff --git a/core/config.h b/core/config.h
+index c443980d..12a47c68 100644
+--- a/core/config.h
++++ b/core/config.h
+@@ -260,6 +260,10 @@
+ #ifndef CONFIG_P25_GPS
+ #define CONFIG_P25_GPS			0
+ #endif
++// A D-STAR caller's position on Home (docs/spec/position.md 8), with its speed, course and altitude. Receive only
++#ifndef CONFIG_DSTAR_GPS
++#define CONFIG_DSTAR_GPS		0
++#endif
+ // The caller's name in a P25 call's low speed data (docs/spec/p25.md 4.2), and ours sent the same way where the
+ // channel asks
+ #ifndef CONFIG_P25_ALIAS
+@@ -397,6 +401,9 @@
+ #ifndef CONFIG_DSTAR
+ #define CONFIG_DSTAR			0
+ #endif
++#if CONFIG_DSTAR_GPS && !(CONFIG_DSTAR && CONFIG_DMR_GPS)
++#error "CONFIG_DSTAR_GPS needs CONFIG_DSTAR and CONFIG_DMR_GPS"
++#endif
+ #ifndef CONFIG_DSTAR_TX_EQ
+ #define CONFIG_DSTAR_TX_EQ		CONFIG_DSTAR
+ #endif
+diff --git a/core/dstar/dv_data.c b/core/dstar/dv_data.c
+index 39b3aff4..c4d11bca 100644
+--- a/core/dstar/dv_data.c
++++ b/core/dstar/dv_data.c
+@@ -65,8 +65,24 @@ static int hex(char c)
+ 	return -1;
+ }
+ 
++#if CONFIG_DSTAR_GPS
+ dstar_position_result_t dstar_position_parse(const uint8_t *line, size_t length, const char *source,
+ 	int32_t *lat_e7, int32_t *lon_e7)
++{
++	return dstar_position_parse_extra(line, length, source, lat_e7, lon_e7, NULL);
++}
++
++static uint16_t kmh_from_kn10(uint32_t kn10)
++{
++	return (uint16_t)((kn10 * 1852u + 5000u) / 10000u);
++}
++
++dstar_position_result_t dstar_position_parse_extra(const uint8_t *line, size_t length, const char *source,
++	int32_t *lat_e7, int32_t *lon_e7, dstar_position_extra_t *extra)
++#else
++dstar_position_result_t dstar_position_parse(const uint8_t *line, size_t length, const char *source,
++	int32_t *lat_e7, int32_t *lon_e7)
++#endif
+ {
+ 	if (!line || !length || !source_base(source))
+ 		return DSTAR_POSITION_NONE;
+@@ -105,6 +121,16 @@ dstar_position_result_t dstar_position_parse(const uint8_t *line, size_t length,
+ 			return DSTAR_POSITION_NONE;
+ 		*lat_e7 = parsed.pos.lat;
+ 		*lon_e7 = parsed.pos.lon;
++#if CONFIG_DSTAR_GPS
++		if (extra) {
++			extra->course = parsed.pos.course != APRS_COURSE_NONE ? (uint16_t)(parsed.pos.course % 360u) :
++				DSTAR_MOTION_NONE;
++			extra->speed_kmh = parsed.pos.speed_kn != APRS_SPEED_NONE ?
++				kmh_from_kn10((uint32_t)parsed.pos.speed_kn * 10u) : DSTAR_MOTION_NONE;
++			extra->alt_m = parsed.pos.alt_m == APRS_ALT_NONE ? DSTAR_ALT_NONE : parsed.pos.alt_m;
++			extra->nmea = false;
++		}
++#endif
+ 		return DSTAR_POSITION_FIX;
+ 	}
+ 	nmea_fix_t fix;
+@@ -124,5 +150,13 @@ dstar_position_result_t dstar_position_parse(const uint8_t *line, size_t length,
+ 	}
+ 	*lat_e7 = fix.lat;
+ 	*lon_e7 = fix.lon;
++#if CONFIG_DSTAR_GPS
++	if (extra) {
++		extra->speed_kmh = fix.speed_kn10 != 0xFFFFu ? kmh_from_kn10(fix.speed_kn10) : DSTAR_MOTION_NONE;
++		extra->course = fix.course10 != 0xFFFFu ? (uint16_t)(((fix.course10 + 5u) / 10u) % 360u) : DSTAR_MOTION_NONE;
++		extra->alt_m = fix.alt_dm == INT32_MIN ? DSTAR_ALT_NONE : fix.alt_dm / 10;
++		extra->nmea = true;
++	}
++#endif
+ 	return DSTAR_POSITION_FIX;
+ }
+diff --git a/core/dstar/dv_data.h b/core/dstar/dv_data.h
+index 4d3c314a..248d923f 100644
+--- a/core/dstar/dv_data.h
++++ b/core/dstar/dv_data.h
+@@ -7,6 +7,8 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include "config.h"
++
+ typedef enum { DSTAR_POSITION_NONE, DSTAR_POSITION_FIX, DSTAR_POSITION_NO_FIX } dstar_position_result_t;
+ 
+ // A received MY callsign, trimmed and NUL-terminated in a nine-byte field.
+@@ -17,4 +19,21 @@ bool dstar_source_valid(const char *source);
+ dstar_position_result_t dstar_position_parse(const uint8_t *line, size_t length, const char *source,
+ 	int32_t *lat_e7, int32_t *lon_e7);
+ 
++#if CONFIG_DSTAR_GPS
++// What else a line says about the station, for the call line: speed in km/h and course in degrees (0 to 359),
++// DSTAR_MOTION_NONE where not said; altitude in meters, DSTAR_ALT_NONE where not said. A GPS-A line says all three
++// at once (course and speed behind the symbol, "/A=" in the comment); $xxRMC says the speed and course and $xxGGA
++// the altitude. nmea: the line was an NMEA sentence, which says a part only
++#define DSTAR_MOTION_NONE	0xFFFFu
++#define DSTAR_ALT_NONE		INT32_MIN
++typedef struct {
++	uint16_t speed_kmh, course;
++	int32_t alt_m;
++	bool nmea;
++} dstar_position_extra_t;
++// dstar_position_parse, and when it returns DSTAR_POSITION_FIX, extra filled (extra may be NULL)
++dstar_position_result_t dstar_position_parse_extra(const uint8_t *line, size_t length, const char *source,
++	int32_t *lat_e7, int32_t *lon_e7, dstar_position_extra_t *extra);
++#endif
++
+ #endif
+diff --git a/core/dstar/radio_dstar.c b/core/dstar/radio_dstar.c
+index 593bcb85..4da9a9b5 100644
+--- a/core/dstar/radio_dstar.c
++++ b/core/dstar/radio_dstar.c
+@@ -2,6 +2,7 @@
+ // Copyright (c) 2026 lyra XE1POC
+ #include "config.h"
+ #if CONFIG_DSTAR
++#include <stddef.h>
+ #include <string.h>
+ #include "board.h"
+ #include "hal_time.h"
+@@ -52,6 +53,15 @@ typedef struct {
+ 	bool speaker, tx_slow, keyed;
+ 	bool streaming, sending, rx_recovering, rx_buffering;
+ 	uint8_t source[8];
++#if CONFIG_DSTAR_GPS
++	// Where the caller is, from its slow data (dv_data.h). Modem task: what the call has said so far; pos_seq is odd
++	// while that is written. Radio task: its copy (radio_dstar_heard)
++	int32_t pos_lat, pos_lon, heard_lat, heard_lon;
++	int32_t pos_alt, heard_alt;		// meters, INT32_MIN: not said
++	uint16_t pos_speed, pos_course, heard_speed, heard_course;	// km/h and degrees, 0xFFFF: not said
++	uint8_t pos_seq;
++	bool pos_ok, heard_ok;
++#endif
+ 	uint32_t message_version;
+ 	char message[DSTAR_MESSAGE_CHARS + 1];
+ 	dstar_header_t header;
+@@ -148,6 +158,62 @@ static bool get(voice_queue_t *q, uint8_t gen, uint8_t *frame)
+ 	return false;
+ }
+ 
++#if CONFIG_DSTAR_GPS
++// Modem task: where the call being received is and how it moves (dv_data.h), or (extra NULL) that it has not said. A
++// GPS-A line says all it knows at once. NMEA sentences each say a part (RMC the speed and course, GGA the altitude):
++// what one leaves out stays as the call's last sentence had it
++static void position(dstar_radio_t *r, int32_t lat, int32_t lon, const dstar_position_extra_t *p)
++{
++	uint8_t seq = LOAD(r->pos_seq);
++	bool part = p != NULL && p->nmea && LOAD(r->pos_ok);
++
++	STORE(r->pos_seq, (uint8_t)(seq + 1u));
++	STORE(r->pos_ok, p != NULL);
++	STORE(r->pos_lat, p ? lat : 0);
++	STORE(r->pos_lon, p ? lon : 0);
++	if (!part || p->speed_kmh != DSTAR_MOTION_NONE) {
++		STORE(r->pos_speed, p ? p->speed_kmh : DSTAR_MOTION_NONE);
++		STORE(r->pos_course, p ? p->course : DSTAR_MOTION_NONE);
++	}
++	if (!part || p->alt_m != DSTAR_ALT_NONE)
++		STORE(r->pos_alt, p ? p->alt_m : DSTAR_ALT_NONE);
++	STORE(r->pos_seq, (uint8_t)(seq + 2u));
++}
++
++bool radio_dstar_heard(int32_t *lat, int32_t *lon, uint16_t *speed_kmh, uint16_t *course, int32_t *alt_m)
++{
++	dstar_radio_t *r = radio;
++
++	*speed_kmh = *course = DSTAR_MOTION_NONE;
++	*alt_m = DSTAR_ALT_NONE;
++	if (!r)
++		return false;
++	uint8_t seq = LOAD(r->pos_seq);
++	if (!(seq & 1u)) {
++		bool ok = LOAD(r->pos_ok);
++		int32_t la = LOAD(r->pos_lat), lo = LOAD(r->pos_lon), al = LOAD(r->pos_alt);
++		uint16_t sp = LOAD(r->pos_speed), co = LOAD(r->pos_course);
++
++		if (LOAD(r->pos_seq) == seq) {	// (else it was being written: the next poll has it)
++			r->heard_ok = ok;
++			r->heard_lat = la;
++			r->heard_lon = lo;
++			r->heard_alt = al;
++			r->heard_speed = sp;
++			r->heard_course = co;
++		}
++	}
++	if (r->heard_ok) {
++		*lat = r->heard_lat;
++		*lon = r->heard_lon;
++		*speed_kmh = r->heard_speed;
++		*course = r->heard_course;
++		*alt_m = r->heard_alt;
++	}
++	return r->heard_ok;
++}
++#endif
++
+ static bool rx_preroll_ready(const voice_queue_t *q, uint8_t gen)
+ {
+ 	uint8_t t = LOAD(q->tail), h = LOAD(q->head);
+@@ -184,7 +250,12 @@ static void receive_data(const uint8_t *line, unsigned length, void *ctx)
+ 	if (!received_source(ctx, &record))
+ 		return;
+ 	int32_t lat = 0, lon = 0;
++#if CONFIG_DSTAR_GPS
++	dstar_position_extra_t extra;
++	dstar_position_result_t result = dstar_position_parse_extra(line, length, record.source, &lat, &lon, &extra);
++#else
+ 	dstar_position_result_t result = dstar_position_parse(line, length, record.source, &lat, &lon);
++#endif
+ 	if (result == DSTAR_POSITION_NONE)
+ 		return;
+ 	record.has_position = result == DSTAR_POSITION_FIX;
+@@ -192,6 +263,12 @@ static void receive_data(const uint8_t *line, unsigned length, void *ctx)
+ 	record.lon_e7 = lon;
+ 	record.position_ms = hal_millis();
+ 	received_store(&record);
++#if CONFIG_DSTAR_GPS
++	if (result == DSTAR_POSITION_FIX)
++		position(ctx, lat, lon, &extra);
++	else
++		position(ctx, 0, 0, NULL);	// a checked loss of fix: where it is is no longer known
++#endif
+ }
+ 
+ static void receive_source(dstar_radio_t *r, const dstar_header_t *header)
+@@ -218,6 +295,9 @@ static void start(const dstar_header_t *header, void *ctx)
+ 	dstar_radio_t *r = ctx;
+ 	receive_source(r, header);
+ 	receive_message(NULL, r);
++#if CONFIG_DSTAR_GPS
++	position(r, 0, 0, NULL);	// a call says where it is itself, or nothing is known
++#endif
+ 	STORE(r->call, (uint8_t)(LOAD(r->call) + 1u));
+ }
+ 
+@@ -501,6 +581,10 @@ bool radio_dstar_poll(radio_dstar_view_t *view)
+ 			end--;
+ 		memcpy(v.destination, ur + first, end - first);
+ 	}
++#if CONFIG_DSTAR_GPS
++	// (the caller's position: the radio core's, radio_dstar_heard)
++	v.pos = view->pos;
++#endif
+ 	bool changed = memcmp(view, &v, sizeof(v)) != 0;
+ 	*view = v;
+ 	return changed;
+diff --git a/core/dstar/radio_dstar.h b/core/dstar/radio_dstar.h
+index d334efb1..244fe8a4 100644
+--- a/core/dstar/radio_dstar.h
++++ b/core/dstar/radio_dstar.h
+@@ -7,10 +7,16 @@
+ #include "codeplug/codeplug.h"
+ #include "radio/radio_air.h"
+ #include "dv_frame.h"
++#include "radio/radio_heard.h"
+ 
+ typedef struct {
+ 	char source[9], destination[9], message[DSTAR_MESSAGE_CHARS + 1];
+ 	bool rx, played;
++#if CONFIG_DSTAR_GPS
++	// Where the caller heard now or last is, when its slow data said (radio_dstar_heard; docs/spec/position.md 8).
++	// The radio core fills it
++	radio_heard_pos_t pos;
++#endif
+ } radio_dstar_view_t;
+ 
+ typedef struct {
+@@ -33,6 +39,12 @@ void radio_dstar_begin(void);
+ bool radio_dstar_set_tx_route(const channel_t *channel, uint16_t number);
+ void radio_dstar_end(void);
+ bool radio_dstar_poll(radio_dstar_view_t *view);
++#if CONFIG_DSTAR_GPS
++// Radio task, after radio_dstar_poll: where the call heard now or last is, from its slow data (docs/spec/position.md
++// 8), in 1e-7 degree, with its speed (km/h), course (0 to 359) and altitude (meters), 0xFFFF, 0xFFFF and INT32_MIN
++// where not said. False: it has not said where it is (or said it lost its fix); the outputs then say not known
++bool radio_dstar_heard(int32_t *lat, int32_t *lon, uint16_t *speed_kmh, uint16_t *course, int32_t *alt_m);
++#endif
+ extern const radio_air_ops_t radio_dstar_air;
+ 
+ #endif
+diff --git a/core/radio/radio_heard.h b/core/radio/radio_heard.h
+new file mode 100644
+index 00000000..0f0abf6e
+--- /dev/null
++++ b/core/radio/radio_heard.h
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Where the caller heard now or last says it is, for the modes whose voice carries a position (D-STAR;
++// docs/spec/position.md 8). The mode's glue reports it, the radio core fills this in its view, Home shows it
++#ifndef RADIO_HEARD_H
++#define RADIO_HEARD_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define RADIO_HEARD_NONE	0xFFFFu		// speed_kmh, course: not said
++#define RADIO_HEARD_NO_ALT	INT32_MIN	// alt_m: not said
++
++typedef struct {
++	bool valid;		// the caller said where it is (and has not said it lost its fix since)
++	bool range;		// dist_m and bearing hold: our own position was known
++	int32_t lat, lon;	// 1e-7 degree, north and east positive
++	int32_t alt_m;		// meters, RADIO_HEARD_NO_ALT
++	uint32_t dist_m;	// how far from us
++	uint16_t bearing;	// which way from us, degrees from north
++	uint16_t speed_kmh;	// RADIO_HEARD_NONE
++	uint16_t course;	// 0 to 359, RADIO_HEARD_NONE
++} radio_heard_pos_t;
++
++#endif
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index e46018ee..b7868274 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -7772,12 +7772,61 @@ static bool air_running(void)
+ 	return on;
+ }
+ 
++#if CONFIG_DSTAR_GPS
++// The caller's position as its mode's glue reported it (docs/spec/position.md 8) into the view, with how far and
++// which way once per place and own position. True when it changed
++static bool heard_poll(radio_heard_pos_t *p, bool valid, int32_t lat, int32_t lon, uint16_t speed_kmh, uint16_t course,
++		       int32_t alt_m)
++{
++	bool updated = false;
++
++	if (valid != p->valid || lat != p->lat || lon != p->lon) {
++		p->valid = valid;
++		p->range = false;
++		p->lat = lat;
++		p->lon = lon;
++		updated = true;
++	}
++	if (speed_kmh != p->speed_kmh || course != p->course || alt_m != p->alt_m) {
++		p->speed_kmh = speed_kmh;
++		p->course = course;
++		p->alt_m = alt_m;
++		updated = true;
++	}
++	uint32_t err_m;
++	bool send;
++	if (valid && !p->range && own_position(&lat, &lon, &err_m, &send, hal_millis())) {
++		p->range = true;
++		dmr_gps_range(lat, lon, p->lat, p->lon, &p->dist_m, &p->bearing);
++		updated = true;
++	}
++	return updated;
++}
++#endif
++
++#if CONFIG_DSTAR_GPS
++// The D-STAR caller's position (docs/spec/position.md 8) into the view. True when it changed
++static bool dstar_heard_poll(radio_dstar_view_t *d)
++{
++	int32_t lat = 0, lon = 0, alt_m;
++	uint16_t speed_kmh, course;
++	bool valid = radio_dstar_heard(&lat, &lon, &speed_kmh, &course, &alt_m);
++
++	return heard_poll(&d->pos, valid, lat, lon, speed_kmh, course, alt_m);
++}
++#endif
++
+ // The engine's view into the radio view. True when it changed
+ static bool air_poll(radio_sm_t *sm)
+ {
+ #if CONFIG_DSTAR
+-	if (dstar_now(sm))
+-		return radio_dstar_poll(&sm->view.dstar);
++	if (dstar_now(sm)) {
++		bool updated = radio_dstar_poll(&sm->view.dstar);
++#if CONFIG_DSTAR_GPS
++		updated = dstar_heard_poll(&sm->view.dstar) || updated;
++#endif
++		return updated;
++	}
+ #endif
+ #if CONFIG_M17
+ 	if (m17_now(sm)) {
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+index 270b5749..af7b43ff 100644
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -2140,6 +2140,85 @@ static void draw_p25_trunk(const radio_view_t *v, const ui_state_t *s, int y)
+ }
+ #endif
+ 
++#if CONFIG_DSTAR_GPS
++// How a station moves and how high it is: "45 km/h 270\x83 1250 m". speed_kmh and course RADIO_HEARD_NONE and alt_m
++// RADIO_HEARD_NO_ALT where not known: those are left out, and so is the course of a station that stands still
++static void sb_motion(sbuf_t *b, uint16_t speed_kmh, uint16_t course, int32_t alt_m)
++{
++	if (speed_kmh != RADIO_HEARD_NONE) {
++		sb_u32(b, speed_kmh, 1);
++		sb_str(b, " km/h");
++		if (speed_kmh != 0 && course != RADIO_HEARD_NONE) {
++			sb_chr(b, ' ');
++			sb_u32(b, course, 1);
++			sb_str(b, GLYPH_DEGREE);
++		}
++		if (alt_m != RADIO_HEARD_NO_ALT)
++			sb_chr(b, ' ');
++	}
++	if (alt_m != RADIO_HEARD_NO_ALT) {
++		sb_i32(b, alt_m);
++		sb_str(b, " m");
++	}
++}
++
++// A caller's text when it said where it is (radio_heard_pos_t; docs/spec/position.md 8): the caller, then how far away
++// and which way ("N0CALL 12.3 km NE"; the place itself without a position of our own). When it also said how it moves
++// or how high it is, that takes turns with it, HEARD_FORM_MS each ("N0CALL 45 km/h 270\x83 1250 m"). A line too
++// narrow for that leaves the caller out of it, then shows the speed with the course and the altitude in a turn each.
++// Returns the text for room pixels in buf, or false: the caller alone
++#define HEARD_FORM_MS	3000u
++// The motion with the caller before it, or without where that is too wide. True: buf fits room
++static bool heard_motion_fit(const char *caller, const radio_heard_pos_t *p, uint16_t speed_kmh, int32_t alt_m,
++			     const font_t *f, int room, char *buf, size_t len)
++{
++	sbuf_t b;
++
++	for (int named = 1; named >= 0; named--) {
++		sb_init(&b, buf, len);
++		if (named) {
++			sb_str(&b, caller);
++			sb_chr(&b, ' ');
++		}
++		sb_motion(&b, speed_kmh, p->course, alt_m);
++		if (gfx_text_width(f, buf) <= room)
++			return true;
++	}
++	return false;
++}
++
++static bool heard_text(const char *caller, const radio_heard_pos_t *p, uint32_t now_ms, const font_t *f, int room,
++		       char *buf, size_t len)
++{
++	bool speed = p->speed_kmh != RADIO_HEARD_NONE, alt = p->alt_m != RADIO_HEARD_NO_ALT;
++	uint32_t turn = now_ms / HEARD_FORM_MS;
++	sbuf_t b;
++
++	if (!speed && !alt) {
++		// (no motion said: the place alone)
++	} else if (heard_motion_fit(caller, p, p->speed_kmh, p->alt_m, f, room, buf, len)) {
++		if (turn % 2u != 0)
++			return true;
++	} else if (speed && alt && turn % 3u != 0) {
++		// Too wide for both: the speed and course a turn, the altitude a turn
++		if (heard_motion_fit(caller, p, turn % 3u == 1u ? p->speed_kmh : RADIO_HEARD_NONE,
++				     turn % 3u == 1u ? RADIO_HEARD_NO_ALT : p->alt_m, f, room, buf, len))
++			return true;
++	}
++	sb_init(&b, buf, len);
++	sb_str(&b, caller);
++	sb_chr(&b, ' ');
++	if (p->range) {
++		sb_range(&b, p->dist_m, p->bearing);
++	} else {
++		sb_degrees(&b, p->lat);
++		sb_chr(&b, ' ');
++		sb_degrees(&b, p->lon);
++	}
++	return gfx_text_width(f, buf) <= room;
++}
++#endif
++
+ static void draw_chips(const radio_view_t *v, const ui_state_t *s)
+ {
+ 	const ui_layout_t *L = &ui_layout;
+@@ -2237,6 +2316,13 @@ static void draw_chips(const radio_view_t *v, const ui_state_t *s)
+ #if CONFIG_DSTAR
+ 	if (v->ch.mode == RADIO_MODE_DSTAR) {
+ 		x = gfx_text(f, x, y, ui_power_name(v->power, v->ch.tx_hz), pw_temp ? ui_col.warn : ui_col.fg) + f->w;
++#if CONFIG_DSTAR_GPS
++		if (v->dstar.source[0] && v->dstar.pos.valid &&
++		    heard_text(v->dstar.source, &v->dstar.pos, s->now_ms, f, w - x, buf, sizeof buf)) {
++			gfx_text(f, x, y, buf, ui_col.fg);
++			return;
++		}
++#endif
+ 		if (v->dstar.source[0] && x + gfx_text_width(f, v->dstar.source) <= w)
+ 			gfx_text(f, x, y, v->dstar.source, ui_col.fg);
+ 		return;
+diff --git a/docs/build-config.md b/docs/build-config.md
+index 3abd7626..f3c7da93 100644
+--- a/docs/build-config.md
++++ b/docs/build-config.md
+@@ -187,6 +187,7 @@ below are for an STM32F4 radio.
+ | `CONFIG_CHANNEL_EDIT` | = `CHANNEL_LIST` | editing a channel on the radio, New channel from current settings, keypad text entry (`docs/spec/ui.md` 2.1). Needs `CONFIG_CHANNEL_LIST`; without it the channel's settings are read only |
+ | `CONFIG_VOLUME_BAR` | y | the volume bar over the screen for 3 s when a knob the MCU reads turns (`docs/spec/radio-features.md` 4.2). About 0.3 KB flash. Off, turning the knob shows nothing |
+ | `CONFIG_P25_GPS` | n | The caller's position in a P25 voice call (`docs/spec/p25.md` 4.1): read from a manufacturer-specific link control word (MFID `0x90`) some radios send in every second LDU1, and shown on Home with distance and bearing. Receive only. Needs `CONFIG_P25` and `CONFIG_DMR_GPS` |
++| `CONFIG_DSTAR_GPS` | n | A D-STAR caller's position on Home (`docs/spec/position.md` 8): from the D-PRS lines and NMEA sentences in its slow data, shown as distance and bearing with its speed, course and altitude. Receive only. Needs `CONFIG_DSTAR` and `CONFIG_DMR_GPS` |
+ | `CONFIG_P25_ALIAS` | n | The caller's name in a P25 voice call (`docs/spec/p25.md` 4.2): read from the manufacturer-specific message some radios repeat in the low speed data, checked by its two Reed-Solomon octets, and shown on Home before the caller's ID. Also sends our radio name the same way on a stored conventional channel whose Talker alias row is on (off by default). Needs `CONFIG_P25` |
+ | `CONFIG_ZONE_EDIT` | = `CHANNEL_EDIT` | the zone editor in a zone's list: add, move, copy here and remove channels; rename, copy and delete zones (`docs/spec/ui.md` 2.2). Needs `CONFIG_CHANNEL_EDIT`; without it a zone's list only goes to its channels |
+ | `CONFIG_CONTACT_EDIT` | = `CHANNEL_EDIT` and `DMR` | the contact editor: a new contact from Find's Create contact or Save as contact in actions (`docs/spec/ui.md` 2.4). Needs `CONFIG_CHANNEL_EDIT` and `CONFIG_DMR`; without it contacts come only from a CPS |
+diff --git a/docs/spec/position.md b/docs/spec/position.md
+index f6b694de..c0ae7ce6 100644
+--- a/docs/spec/position.md
++++ b/docs/spec/position.md
+@@ -18,6 +18,7 @@ the UI in `core/ui/ui_position.c` and Settings > Location, the debug link in `co
+ | LRRP answers and triggered reports ([dmr-data.md](dmr-data.md) 6) | `CONFIG_DMR_LRRP` | `position_report` through the data service's `ownPosition` hook |
+ | APRS beacons ([aprs.md](aprs.md) 7) | `CONFIG_APRS` | `position_fix` (exact; the AX.25 packet formats its own ambiguity, the DMR report gets `position_blur`) |
+ | A P25 caller's position, receive only ([p25.md](p25.md) 4.1) | `CONFIG_P25_GPS` | `position_now` (through the radio core's `own_position`) for the distance and bearing, as a DMR caller's GPS Info |
++| A D-STAR caller's position on Home, receive only (8) | `CONFIG_DSTAR_GPS` | the same, for the distance and bearing |
+ | Tools > Position ([ui.md](ui.md) 2.3) | `CONFIG_GPS` | `position_gps`, `position_gps_sat` |
+ 
+ | Switch | Set by | Builds |
+@@ -151,11 +152,39 @@ APRS or not:
+ The APRS command's SET fields for the fixed latitude and longitude, the source, "Send in DMR calls" and the
+ ambiguity, and its NMEA operation (host half), are answered by the position service, so they work without APRS.
+ 
+-## 8. Tests
++## 8. D-STAR: a caller's position on Home
++
++`CONFIG_DSTAR_GPS` (off by default; needs `CONFIG_DSTAR` and `CONFIG_DMR_GPS`) puts a D-STAR caller's position on
++Home with its speed, course and altitude. The reading is the D-STAR code's own: `core/dstar/dv_stream.c` assembles
++the slow data's lines and `dv_data.c` checks and reads them. What this switch adds: `dstar_position_parse_extra`
++(`dv_data.c`: the speed, course and altitude a line says), `radio_dstar_heard` (`radio_dstar.c`: the position of the
++call heard now or last), the view's `pos` (`radio_heard_pos_t`, `core/radio/radio_heard.h`), the radio core's
++`heard_poll` (`radio_sm.c`: the distance and bearing) and the Home row (`heard_text`, `ui_screens.c`). Receive only.
++
++Source: JARL, "Digitalization Technology Standard for Amateur Radio, D-STAR", version 6.0a (January 2019), chapter 6.
++
++| Item | |
++|---|---|
++| Lines | D-PRS (6.8): `$$CRC`, four hex digits, `,`, the station, `>`, a destination, `,DSTAR*:`, an APRS position report, carriage return. NMEA (6.7): `$xxRMC` and `$xxGGA` sentences with their XOR check |
++| Taken | As the D-STAR receive screen takes them: a D-PRS line when its CRC holds, its report is a position of the station's own (`!`, `=`, `/`, `@`) and the station is the caller (the header's call sign, alone or with an SSID or a module letter); NMEA sentences with a fix when the check holds, taken as the caller's. A checked report of no fix clears the call's position. A gateway can put other stations' lines into a stream; those are passed over |
++| Course and speed, D-PRS | `ccc/sss` behind the symbol, as the APRS parser reads it: course 001 to 360 (360 is north, 000 not known), speed in knots, each on its own. Shown as 0 to 359 and km/h |
++| Altitude, D-PRS | `/A=` in the comment (feet), as the APRS parser reads it. Shown in meters |
++| Course, speed, altitude, NMEA | RMC's speed (knots) and course, GGA's altitude (meters). An empty field: not said. Each sentence keeps what the call's other sentence said; a D-PRS line replaces all three |
++| A call | starts with no position. The last call heard keeps its own until the next call |
++| Handover | the modem task writes the call's values under an odd/even counter (`pos_seq`); `radio_dstar_heard` on the radio task copies them when the counter is even and unchanged across the read |
++| Range | `dmr_gps_range` from our own position (`position_now`), once per place and own position (`pos.range`). Without a position of our own: the place, no range |
++| Shown | Home, on the row of the transmit power and the caller: "N0CALL 12.3 km NE", or the coordinates when the radio has no position of its own. Too wide for the row: the caller alone. When the caller also said how it moves or how high it is, that takes turns with it every 3 s ("N0CALL 45 km/h 270° 1250 m"); a row too narrow for that leaves the caller out of it, then shows the speed with the course and the altitude in a turn each. The course of a station that stands still is left out |
++
++Memory: the caller's values are part of the D-STAR state, which is in the vocoder's lent window where a platform has
++one.
++
++## 9. Tests
+ 
+ | Test | Checks |
+ |---|---|
+ | `tests/host/radioCoreTest.c` `test_position` (a build without APRS) | GPS fix to LRRP and the Position screen; "Send in DMR calls" saved with its own marker and back after a restart; GPS Info sent with it on, not with it off; the fixed position on a radio without a GPS answers LRRP and goes out in calls after a restart; source GPS excludes the fixed position; a record APRS stored before; defaults |
+ | `tests/host/aprsRadioTest.c` | APRS saves its settings without changing the position's; the host NMEA path |
+ | `tests/host/uiFlowTest.c` | the Settings > Location rows, the Fixed position page and its editor |
++| `tests/host/dstarPositionTest.c` | a D-STAR caller's speed, course and altitude from D-PRS and NMEA lines (8) |
++| `tests/host/radioCoreTest.c` `test_dstar_position` | a D-STAR call's D-PRS line to the view with the distance and bearing; none for a call without one, another station's line, a bad CRC; the place without a position of our own |
+ | `tests/hil/test_gps.py` (opt-in) | the position keys and settings on the radio, with and without APRS |
+diff --git a/docs/user/10-messages-and-signaling.md b/docs/user/10-messages-and-signaling.md
+index 63e79de3..8bdd3d1f 100644
+--- a/docs/user/10-messages-and-signaling.md
++++ b/docs/user/10-messages-and-signaling.md
+@@ -173,5 +173,20 @@ This page keeps one station's record in memory, across call endings and mode cha
+ valid text or position data replaces it; fields are never carried over from the previous station. Restarting the
+ radio clears the record. The full-message page stays on the text opened until you return to the list.
+ 
++### The caller's position on Home
++
++In firmware built with `CONFIG_DSTAR_GPS`, Home also shows where the station you hear is, during its call and after
++it until the next call: how far away and which way after its call sign ("N0CALL 12.3 km NE"), or its coordinates
++when the radio has no position of its own and the row is wide enough. It reads the same reports as **Tools > D-STAR
++RX**, and only those of the station calling: a report that names another station is ignored.
++
++- When the station also sends how fast it moves, which way and how high it is, the row changes every 3 seconds
++  between where it is and how it moves ("N0CALL 45 km/h 270° 1250 m"). On a narrow screen the second form leaves the
++  call sign out, and then shows the speed and the altitude in turns of their own.
++- Speed is in km/h, altitude in meters, the course in degrees from north. What the station does not send is left
++  out, and so is the course of a station that stands still.
++- A call without a position report shows the call sign alone.
++- Host tested only: not tried against another radio yet.
++
+ To set your outgoing text, use **Settings > Location > D-STAR TX message**. **D-PRS on PTT** sends a position report
+ during a D-STAR transmission when the selected local source has a valid position.
+diff --git a/tests/hil/features.toml b/tests/hil/features.toml
+index 7895ead2..b7c44b6e 100644
+--- a/tests/hil/features.toml
++++ b/tests/hil/features.toml
+@@ -99,6 +99,12 @@ switch = "P25_GPS"
+ spec = "docs/spec/p25.md"
+ source = ["core/p25/p25_unit.c", "core/p25/p25_call.c", "core/radio/radio_p25.c"]
+ 
++# A D-STAR caller's position on Home, from its slow data: needs a radio on the air that sends D-PRS or NMEA
++[feature.dstar_gps]
++switch = "DSTAR_GPS"
++spec = "docs/spec/position.md"
++source = ["core/dstar/dv_data.c", "core/dstar/radio_dstar.c", "core/radio/radio_sm.c"]
++
+ # The caller's name in a P25 call's low speed data, and ours sent where the channel asks: needs a radio on the air
+ [feature.p25_alias]
+ switch = "P25_ALIAS"
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index 77fdc70b..f2a33905 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -446,7 +446,11 @@ radioCoreTestP25NoGps: $(RCP25) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)
+ # D-STAR in channel memory, on the same fake air provider.
+ ifneq ($(wildcard $(CORE)/dstar/radio_dstar.c),)
+ TESTS += radioCoreTestDstar
+-TESTS += dstarLateHeaderTest dstarTxEqTest
++TESTS += dstarLateHeaderTest dstarTxEqTest dstarPositionTest
++dstarPositionTest: dstarPositionTest.c $(CORE)/dstar/dv_data.c $(CORE)/dstar/dv_data.h $(CORE)/dstar/dv_frame.c \
++		$(CORE)/aprs/aprs_fmt.c $(CORE)/position/nmea.c
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_DSTAR=1 -DCONFIG_DSTAR_GPS=1 -o $@ dstarPositionTest.c \
++		$(CORE)/dstar/dv_data.c $(CORE)/dstar/dv_frame.c $(CORE)/aprs/aprs_fmt.c $(CORE)/position/nmea.c
+ dstarLateHeaderTest: dstarLateHeaderTest.c $(CORE)/dstar/dv_stream.c $(CORE)/dstar/dv_frame.c
+ 	$(CC) $(CFLAGS) -Wshadow -o $@ $^
+ 
+@@ -456,6 +460,12 @@ dstarTxEqTest: dstarTxEqTest.c $(CORE)/dstar/tx_eq.h $(CORE)/radio/mic_gain_pcm.
+ 
+ RCDSTAR := $(sort $(RCP25) $(wildcard $(CORE)/dstar/*.c) $(CORE)/aprs/aprs_fmt.c $(CORE)/ui/ui_svc_dstar.c)
+ radioCoreTestDstar: $(RCDSTAR) $(wildcard $(CORE)/dstar/*.h) $(wildcard $(CORE)/radio/*.h)
++	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 \
++		-DCONFIG_P25=1 -DCONFIG_AIR_RAW=1 -DCONFIG_DSTAR=1 -DCONFIG_DSTAR_GPS=1 -DHAL_VOCODER_LEND_BYTES=0x4000 \
++		-o $@ $(RCDSTAR) -lm
++# ... and without the caller's position (CONFIG_DSTAR_GPS off, as the default build)
++TESTS += radioCoreTestDstarNoGps
++radioCoreTestDstarNoGps: $(RCDSTAR) $(wildcard $(CORE)/dstar/*.h) $(wildcard $(CORE)/radio/*.h)
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 \
+ 		-DCONFIG_P25=1 -DCONFIG_AIR_RAW=1 -DCONFIG_DSTAR=1 -DHAL_VOCODER_LEND_BYTES=0x4000 -o $@ $(RCDSTAR) -lm
+ endif
+@@ -942,7 +952,7 @@ uiFlowTest: uiFlowTest.c $(UIDEPS)
+ 
+ TESTS += uiFlowTestDstar
+ uiFlowTestDstar: uiFlowTest.c $(UIDEPS) $(CORE)/dstar/dstar_codeplug.c $(CORE)/dstar/dstar_codeplug.h $(CORE)/aprs/aprs_fmt.c
+-	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_P25_GPS=1 -DCONFIG_P25_ALIAS=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_DSTAR=1 -o $@ uiFlowTest.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c -lz -lm
++	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_P25_GPS=1 -DCONFIG_P25_ALIAS=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_DSTAR=1 -DCONFIG_DSTAR_GPS=1 -o $@ uiFlowTest.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c -lz -lm
+ 
+ uiSimDstar: uiSim.c $(UIDEPS) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c $(CJK)
+ 	$(CC) $(UIFLAGS) $(UI_LANG_FLAG) -DCONFIG_P25=1 -DCONFIG_NXDN=1 -DCONFIG_DSTAR=1 -o $@ uiSim.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c $(CJK) -lz -lm
+@@ -2145,12 +2155,15 @@ run-digital-extras: p25EngineTestDes ambeVoiceReplayTest gfxSplashTest radioCore
+ 
+ ifneq ($(wildcard $(CORE)/dstar/radio_dstar.c),)
+ run: run-dstar
+-run-dstar: radioCoreTestDstar codeplugEditTestDstar uiFlowTestDstar dstarLateHeaderTest dstarTxEqTest
++run-dstar: radioCoreTestDstar radioCoreTestDstarNoGps codeplugEditTestDstar uiFlowTestDstar dstarLateHeaderTest dstarTxEqTest \
++	   dstarPositionTest
+ 	./dstarLateHeaderTest
+ 	./radioCoreTestDstar
+ 	./codeplugEditTestDstar
+ 	./uiFlowTestDstar
+ 	./dstarTxEqTest
++	./dstarPositionTest
++	./radioCoreTestDstarNoGps
+ .PHONY: run-dstar
+ endif
+ 
+diff --git a/tests/host/dstarPositionTest.c b/tests/host/dstarPositionTest.c
+new file mode 100644
+index 00000000..47d99397
+--- /dev/null
++++ b/tests/host/dstarPositionTest.c
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// A D-STAR caller's position with its speed, course and altitude (core/dstar/dv_data.c dstar_position_parse_extra,
++// docs/spec/position.md 8): from a D-PRS line and from NMEA sentences, RMC and GGA each saying a part
++#include "dstar/dv_data.h"
++#include "dstar/dv_frame.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static int checks, failures;
++#define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
++
++// A D-PRS line from call with the report pos and its CRC, as a NUL-terminated string in line
++static unsigned dprs_line(char *line, size_t max, const char *call, const char *pos)
++{
++	int n = snprintf(line, max, "$$CRC0000,%s>API510,DSTAR*:%s\r", call, pos);
++	char crc[5];
++
++	snprintf(crc, sizeof crc, "%04X", dstar_fcs((const uint8_t *)line + 10, (unsigned)n - 10u));
++	memcpy(line + 5, crc, 4);
++	return (unsigned)n;
++}
++
++// An NMEA sentence with its checksum
++static unsigned nmea_line(char *line, size_t max, const char *body)
++{
++	uint8_t sum = 0;
++
++	for (const char *p = body; *p != '\0'; p++)
++		sum ^= (uint8_t)*p;
++	return (unsigned)snprintf(line, max, "$%s*%02X\r\n", body, sum);
++}
++
++static dstar_position_result_t parse(const char *line, unsigned len, const char *source, int32_t *lat, int32_t *lon,
++				     dstar_position_extra_t *x)
++{
++	return dstar_position_parse_extra((const uint8_t *)line, len, source, lat, lon, x);
++}
++
++int main(void)
++{
++	char line[160];
++	int32_t lat = 0, lon = 0;
++	dstar_position_extra_t x;
++	unsigned n;
++
++	// D-PRS with all three: east at 19 knots (35 km/h), 1703 feet (519 m)
++	n = dprs_line(line, sizeof line, "N0CALL", "!4813.80N/01140.50E[090/019/A=001703");
++	CHECK(parse(line, n, "N0CALL", &lat, &lon, &x) == DSTAR_POSITION_FIX);
++	CHECK(labs((long)lat - 482300000) < 1700 && labs((long)lon - 116750000) < 1700);
++	CHECK(x.speed_kmh == 35 && x.course == 90 && x.alt_m == 519 && !x.nmea);
++	// ... north is 360 on the air, 0 here
++	n = dprs_line(line, sizeof line, "N0CALL", "!4813.80N/01140.50E[360/010");
++	CHECK(parse(line, n, "N0CALL", &lat, &lon, &x) == DSTAR_POSITION_FIX && x.course == 0 && x.speed_kmh == 19 &&
++	      x.alt_m == DSTAR_ALT_NONE);
++	// ... none of them
++	n = dprs_line(line, sizeof line, "N0CALL", "!4813.80N/01140.50E[");
++	CHECK(parse(line, n, "N0CALL", &lat, &lon, &x) == DSTAR_POSITION_FIX && x.speed_kmh == DSTAR_MOTION_NONE &&
++	      x.course == DSTAR_MOTION_NONE && x.alt_m == DSTAR_ALT_NONE);
++	// ... the altitude alone
++	n = dprs_line(line, sizeof line, "N0CALL", "!4813.80N/01140.50E[/A=000328");
++	CHECK(parse(line, n, "N0CALL", &lat, &lon, &x) == DSTAR_POSITION_FIX && x.speed_kmh == DSTAR_MOTION_NONE &&
++	      x.alt_m == 100);
++	// Another station's line: not the caller's, nothing filled
++	n = dprs_line(line, sizeof line, "Q1ABC", "!4142.88N/07243.63W[090/019");
++	x.speed_kmh = 7;
++	CHECK(parse(line, n, "N0CALL", &lat, &lon, &x) == DSTAR_POSITION_NONE && x.speed_kmh == 7);
++
++	// RMC: the speed (22.4 knots: 41 km/h) and course, no altitude; south and west
++	n = nmea_line(line, sizeof line, "GPRMC,123519,A,3351.400,S,15112.550,W,022.4,084.4,230394,003.1,W");
++	CHECK(parse(line, n, "N0CALL", &lat, &lon, &x) == DSTAR_POSITION_FIX);
++	CHECK(labs((long)lat + 338566667) < 2 && labs((long)lon + 1512091667) < 2);
++	CHECK(x.speed_kmh == 41 && x.course == 84 && x.alt_m == DSTAR_ALT_NONE && x.nmea);
++	// GGA: the altitude, no speed or course
++	n = nmea_line(line, sizeof line, "GPGGA,123519,3351.400,S,15112.550,W,1,08,0.9,545.4,M,46.9,M,,");
++	CHECK(parse(line, n, "N0CALL", &lat, &lon, &x) == DSTAR_POSITION_FIX);
++	CHECK(x.speed_kmh == DSTAR_MOTION_NONE && x.course == DSTAR_MOTION_NONE && x.alt_m == 545 && x.nmea);
++	// A course of 359.6 rounds to north
++	n = nmea_line(line, sizeof line, "GPRMC,123519,A,3351.400,S,15112.550,W,005.0,359.6,230394,003.1,W");
++	CHECK(parse(line, n, "N0CALL", &lat, &lon, &x) == DSTAR_POSITION_FIX && x.course == 0 && x.speed_kmh == 9);
++	// A checked loss of fix
++	n = nmea_line(line, sizeof line, "GPRMC,123519,V,3351.400,S,15112.550,W,005.0,359.6,230394,003.1,W");
++	CHECK(parse(line, n, "N0CALL", &lat, &lon, &x) == DSTAR_POSITION_NO_FIX);
++	// The plain parser gives the same place
++	n = dprs_line(line, sizeof line, "N0CALL", "!4813.80N/01140.50E[090/019/A=001703");
++	lat = lon = 0;
++	CHECK(dstar_position_parse((const uint8_t *)line, n, "N0CALL", &lat, &lon) == DSTAR_POSITION_FIX &&
++	      labs((long)lat - 482300000) < 1700);
++
++	printf("dstarPositionTest: %d checks, %d failed\n", checks, failures);
++	return failures ? 1 : 0;
++}
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 27893f72..a95d31f5 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -15591,6 +15591,98 @@ static void test_p25_alias_tx(void)
+ #endif
+ #endif
+ 
++
++#if CONFIG_DSTAR_GPS && CONFIG_POSITION && CONFIG_DMR_GPS && CONFIG_P25 && CONFIG_IMBE
++// A D-STAR caller's position in its slow data (position.md 8): from a D-PRS line of its own call sign it is in the
++// view with the distance and bearing from us and its speed and course; a call that says nothing, another station's
++// line and a line whose CRC does not hold leave none; without a position of our own there is a place and no range.
++// (One D-PRS line of the far engine holds 30 characters of report: the altitude and the NMEA sentences are in
++// dstarPositionTest)
++static void dstar_pos_call(dstar_engine_t *far, const dstar_header_t *h, const char *call, const char *pos, bool corrupt)
++{
++	uint8_t line[DSTAR_DPRS_BYTES], my[8];
++	unsigned len = 0;
++
++	memset(my, ' ', sizeof my);
++	memcpy(my, call, strlen(call));
++	if (pos != NULL) {
++		len = dstar_dprs_packet(line, my, pos);
++		CHECK(len != 0);
++		if (corrupt)
++			line[len - 3] ^= 1;
++	}
++	if (air_session_tx_state(&far->session) != AIR_TX_DONE) {	// (the first call: nothing sent before)
++		CHECK(dstar_engine_prime(far, h) && air_session_tx_go(&far->session));
++		run(1400);
++		dstar_engine_stop(far);
++		run(500);
++	}
++	dstar_metadata_call(far, h, "HELLO THERE", line, len);
++}
++
++static void test_dstar_position(void)
++{
++	static const dstar_engine_hooks_t hooks = { .rx = { dstar_far_start, dstar_far_voice, dstar_far_end } };
++	static dstar_engine_t far;
++	const codeplug_tag_t tag = { .kind = CODEPLUG_KIND_DSTAR, .system = CODEPLUG_SYSTEM_NONE, .flags = CODEPLUG_TAG_TX };
++	dstar_header_t from = { .flags = { 0 } };
++
++	memcpy(from.rpt2, "DIRECT  ", 8);
++	memcpy(from.rpt1, "DIRECT  ", 8);
++	memcpy(from.ur, "CQCQCQ  ", 8);
++	memcpy(from.my, "N0CALL  ", 8);
++	memcpy(from.suffix, "    ", 4);
++	setup_codeplug();
++	cp_radio_name = "xe1abc";
++	add(3, "DV simplex", 446100000, RADIO_MODE_DMR, false, 2);
++	chans[3].kind = CODEPLUG_KIND_DSTAR;
++	CHECK(codeplug_tag_write(3, chans[3].name, &tag, NULL, 0));
++	start();
++	req(RREQ_ZONE_POS, 2);
++	run(100);
++	CHECK(sm.view.ch.mode == RADIO_MODE_DSTAR && radio_dstar_running() && !sm.view.dstar.pos.valid);
++	CHECK(dstar_engine_open(&far, &fake_air1, &hooks, NULL));
++	sm.set.talk_permit = false;
++	aud.feed = aud.feed_signal = true;
++	own_position_is(false);
++
++	// The far station says where it is, 48 13.800 N 11 40.500 E, heading east at 19 knots: 17 km north-east of
++	// our fixed position. 19 knots is 35 km/h; the line has no altitude
++	dstar_pos_call(&far, &from, "N0CALL", "!4813.80N/01140.50E[090/019", false);
++	CHECK(!strcmp(sm.view.dstar.source, "N0CALL") && sm.view.dstar.pos.valid && sm.view.dstar.pos.range);
++	CHECK(labs((long)sm.view.dstar.pos.lat - 482300000) < 1700 && labs((long)sm.view.dstar.pos.lon - 116750000) < 1700);
++	CHECK(sm.view.dstar.pos.dist_m > 16500 && sm.view.dstar.pos.dist_m < 17500 && sm.view.dstar.pos.bearing > 40 &&
++	      sm.view.dstar.pos.bearing < 48);		// (the last call heard stays)
++	CHECK(sm.view.dstar.pos.speed_kmh == 35 && sm.view.dstar.pos.course == 90 && sm.view.dstar.pos.alt_m == INT32_MIN);
++	// A line that says neither: the position as it was, no speed or course
++	dstar_pos_call(&far, &from, "N0CALL", "!4813.80N/01140.50E[", false);
++	CHECK(sm.view.dstar.pos.valid && sm.view.dstar.pos.range && sm.view.dstar.pos.speed_kmh == 0xFFFFu &&
++	      sm.view.dstar.pos.course == 0xFFFFu);
++	// A call that says nothing: the position goes with the call before
++	dstar_pos_call(&far, &from, "N0CALL", NULL, false);
++	CHECK(!sm.view.dstar.pos.valid);
++	// Another station's line in the caller's stream (a gateway can send those): not the caller's position
++	dstar_pos_call(&far, &from, "Q1ABC", "!4142.88N/07243.63W[", false);
++	CHECK(!sm.view.dstar.pos.valid);
++	// A line whose CRC does not hold
++	dstar_pos_call(&far, &from, "N0CALL", "!4813.80N/01140.50E[", true);
++	CHECK(!sm.view.dstar.pos.valid);
++	// Without a position of our own there is a place and no range
++	position_cfg_t pc;
++	position_get_cfg(&pc);
++	pc.fix_lat = pc.fix_lon = 0;
++	position_set_cfg(&pc, now);
++	dstar_pos_call(&far, &from, "N0CALL", "!4813.80N/01140.50E[", false);
++	CHECK(sm.view.dstar.pos.valid && !sm.view.dstar.pos.range && labs((long)sm.view.dstar.pos.lat - 482300000) < 1700);
++	dstar_engine_close(&far);
++	req(RREQ_ZONE_POS, 0);
++	run(100);
++	CHECK(!radio_dstar_running());
++	cp_radio_name = "";
++	aud.feed = aud.feed_signal = false;
++}
++#endif
++
+ int main(int argc, char **argv)
+ {
+ #if CONFIG_CW
+@@ -15788,6 +15880,9 @@ int main(int argc, char **argv)
+ #if CONFIG_DSTAR
+ 	test_dstar_memory();
+ #endif
++#if CONFIG_DSTAR_GPS && CONFIG_POSITION && CONFIG_DMR_GPS && CONFIG_P25 && CONFIG_IMBE
++	test_dstar_position();
++#endif
+ #if CONFIG_POSITION && CONFIG_DMR_GPS && CONFIG_P25 && CONFIG_IMBE
+ 	test_p25_position();
+ 	test_p25_alias();
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index 373c63ff..cf2444d6 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -34,6 +34,9 @@
+ //   p25name:<text>      the name that call's low speed data gave (CONFIG_P25_ALIAS builds), up to 8 characters; a new
+ //                       p25rx has none
+ //   aliasshow:on|off    turns Settings > Talk & listen > Show talker alias on or off
++//   dstarheard:<call>,<m>|p,<bearing>[,<km/h>,<course>,<alt>]   a D-STAR call whose slow data said where the caller
++//                       is (CONFIG_DSTAR_GPS builds): m meters away (p: the place, no position of our own); then its
++//                       speed, course and altitude, x for one not said
+ //   airdst:<name>       the contact name the radio found for the P25 or NXDN call's talk group or unit (_ = space;
+ //                       no name: none stored)
+ //   ysfrx:<call> / ysfrxend   start / end a YSF reception with a decoded source call sign
+@@ -4571,6 +4574,32 @@ static bool run_token(char *t, char *err, size_t len)
+ 		advance(100);
+ 		return true;
+ 	}
++#if CONFIG_DSTAR_GPS
++	if (strcmp(t, "dstarheard") == 0 && arg != NULL) {
++		char call[9] = "", f[5][12] = { "", "", "x", "x", "x" };
++		int n = sscanf(arg, "%8[^,],%11[^,],%11[^,],%11[^,],%11[^,],%11[^,]", call, f[0], f[1], f[2], f[3], f[4]);
++
++		if (n != 3 && n != 6) {
++			snprintf(err, len, "bad %s", t);
++			return false;
++		}
++		str_copy(view.dstar.source, sizeof view.dstar.source, call);
++		view.dstar.rx = view.dstar.played = true;
++		view.dstar.pos.valid = true;
++		view.dstar.pos.range = f[0][0] != 'p';
++		view.dstar.pos.lat = 481173000;
++		view.dstar.pos.lon = -1151666670;
++		view.dstar.pos.dist_m = (uint32_t)strtoul(f[0], NULL, 10);
++		view.dstar.pos.bearing = (uint16_t)strtoul(f[1], NULL, 10);
++		view.dstar.pos.speed_kmh = f[2][0] == 'x' ? 0xFFFFu : (uint16_t)strtoul(f[2], NULL, 10);
++		view.dstar.pos.course = f[3][0] == 'x' ? 0xFFFFu : (uint16_t)strtoul(f[3], NULL, 10);
++		view.dstar.pos.alt_m = f[4][0] == 'x' ? INT32_MIN : (int32_t)strtol(f[4], NULL, 10);
++		view.state = RS_RX;
++		changed();
++		advance(100);
++		return true;
++	}
++#endif
+ 	if (strcmp(t, "dstarnofix") == 0) {
+ 		dstar_received.own_source = UI_DSTAR_POS_NONE;
+ 		changed();
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index c214d5f7..997bc76a 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -165,6 +165,27 @@ static const flow_t flows[] = {
+ 	{ "P25 home: not played, no range", "dlmode:p25", "p25rx:3101234,7,o,850,270", "shows=Other_TG:_not_played hides=850", 0, false },
+ 	{ "P25 home: the range goes with the call", "dlmode:p25 p25rx:1234,7,g,850,270", "p25rxend", "screen=home hides=850_m", 0, false },
+ #endif
++#if CONFIG_DSTAR_GPS
++	// A D-STAR call on Home: the caller, and with its position (D-PRS or NMEA in its slow data, position.md 8) how
++	// far away and which way it is; the place itself while we have no position of our own
++	{ "D-STAR home: the caller", "dstar dlmode:dstar", "dstarmessage:HELLO", "screen=home shows=N0CALL hides=km", 0, false },
++	{ "D-STAR home: the caller's range", "dstar dlmode:dstar", "dstarheard:N0CALL,12300,45", "shows=N0CALL_12.3_km_NE", 0, false },
++	// ... and how it moves and how high it is, in turn with the range; nothing said: the row stays
++	{ "D-STAR home: the caller's speed takes its turn", "dstar dlmode:dstar dstarheard:N0CALL,12300,45,45,270,1250",
++	  "wait:3000", "shows=45_km/h_270 hides=km_NE", 0, false },
++	{ "D-STAR home: then the range again", "dstar dlmode:dstar dstarheard:N0CALL,12300,45,45,270,1250",
++	  "wait:6000", "shows=N0CALL_12.3_km_NE hides=km/h", 0, false },
++	{ "D-STAR home: nothing said, the range stays", "dstar dlmode:dstar dstarheard:N0CALL,12300,45", "wait:3000",
++	  "shows=N0CALL_12.3_km_NE hides=km/h", 0, false },
++	{ "D-STAR home: the altitude alone", "dstar dlmode:dstar dstarheard:N0CALL,12300,45,x,x,1250", "wait:3000",
++	  "shows=1250_m hides=km", 0, false },
++	{ "D-STAR home: standing still has no course", "dstar dlmode:dstar dstarheard:N0CALL,850,270,0,123,x", "wait:3000",
++	  "shows=0_km/h hides=123", 0, false },
++	// (the place is wider than the smallest screens' row: the caller alone there)
++	{ "D-STAR home: a position, ours unknown", "dstar dlmode:dstar", "dstarheard:N0CALL,p,0", "shows=N0CALL hides=km", 0, false },
++	{ "D-STAR home: the range goes with the call", "dstar dlmode:dstar dstarheard:N0CALL,12300,45", "dstarrxend",
++	  "screen=home hides=12.3_km", 0, false },
++#endif
+ #if CONFIG_P25_ALIAS
+ 	// A caller whose low speed data gave its name (CONFIG_P25_ALIAS, p25.md 4.2): the name before the ID where the
+ 	// line has room for all of it. Where it has not, the line's forms take turns of 3 s: the name first, then the
