@@ -1,0 +1,458 @@
+diff --git a/core/codeplug/codeplug.c b/core/codeplug/codeplug.c
+index 2244d06..23ba492 100644
+--- a/core/codeplug/codeplug.c
++++ b/core/codeplug/codeplug.c
+@@ -964,6 +964,37 @@ uint32_t codeplug_channel_errors(void)
+ 	return ch_errors;
+ }
+ 
++// Web CPS records (open-firmware-cps 7.3.7). Ignore blank contacts and
++// reject corrupt data instead of transmitting a prefix of a damaged code.
++#if CONFIG_DTMF_MEMORY
++bool codeplug_dtmf(uint8_t slot, char *name, char *digits)
++{
++	uint8_t r[32];
++	if (!slot || slot > CODEPLUG_DTMF_MAX)
++		return false;
++	storage_lock();
++	bool ok = source == CODEPLUG_OPENFW &&
++		flash_read(ee_base + 0x2F88u + (slot - 1u) * sizeof r, r, sizeof r);
++	storage_unlock();
++	if (!ok || !r[0] || r[0] == 0xff || r[16] >= 16)
++		return false;
++	unsigned n = 0;
++	while (n < 16 && r[16 + n] < 16)
++		n++;
++	for (unsigned i = n; i < 16; i++)
++		if (r[16 + i] != 0xff)
++			return false;
++	if (name)
++		copy_name(name, r, 16);
++	if (digits) {
++		for (unsigned i = 0; i < n; i++)
++			digits[i] = "0123456789ABCD*#"[r[16 + i]];
++		digits[n] = 0;
++	}
++	return true;
++}
++#endif
++
+ bool codeplug_channel(uint16_t number, channel_t *out)
+ {
+ 	bool ok;
+diff --git a/core/codeplug/codeplug.h b/core/codeplug/codeplug.h
+index 1282e29..2d33758 100644
+--- a/core/codeplug/codeplug.h
++++ b/core/codeplug/codeplug.h
+@@ -15,6 +15,8 @@
+ #include "config.h"
+ 
+ #define CODEPLUG_NAME_LEN	16
++#define CODEPLUG_DTMF_MAX 63
++bool codeplug_dtmf(uint8_t slot, char *name, char *digits); // 1-based slot, optional outputs of 17 bytes
+ #define CODEPLUG_ZONE_MAX	80	// channels per zone
+ #define CODEPLUG_DMR_ID_MAX	16776415u	// a radio's own ID; the IDs above it are the system's (gateways, all call)
+ 
+diff --git a/core/config.h b/core/config.h
+index 47e0dd1..877ba23 100644
+--- a/core/config.h
++++ b/core/config.h
+@@ -283,6 +283,9 @@
+ #ifndef CONFIG_DTMF
+ #define CONFIG_DTMF			CONFIG_FM
+ #endif
++#ifndef CONFIG_DTMF_MEMORY
++#define CONFIG_DTMF_MEMORY 0
++#endif
+ #ifndef CONFIG_VOX
+ #define CONFIG_VOX			CONFIG_FM
+ #endif
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index 0f77040..235f89b 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -868,6 +868,10 @@ void radio_req_tone_burst_key(bool down);
+ // A DTMF key down / up (CONFIG_DTMF; radio-features.md 3.7): digit '0'-'9', '*', '#', 'A'-'D'. Ignored unless the
+ // view's dtmf_ready; the tone lasts at least RADIO_DTMF_MIN_MS. The input task sends the keypad's edges (any task)
+ void radio_req_dtmf(char digit, bool down);
++#if CONFIG_DTMF_MEMORY
++#define RADIO_DTMF_MEMORY 0x200
++void radio_req_dtmf_memory(uint8_t slot);
++#endif
+ // The view's dtmf_ready as last published, cheap for the input task (false without CONFIG_DTMF)
+ bool radio_dtmf_ready(void);
+ // Speaker volume steps (radio-features.md 4.2): 0 (mute) .. RADIO_VOLUME_MAX, passed to hal_radio_t.volume() as a
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 73e0a3e..7242910 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -7124,6 +7124,10 @@ static void dtmf_cancel(radio_sm_t *sm, uint32_t now_ms)
+ 		dtmf_end(sm, now_ms);
+ 	}
+ 	sm->dtmf_next = 0;
++#if CONFIG_DTMF_MEMORY
++	sm->dtmf_code[0] = 0;
++	sm->dtmf_pos = 0;
++#endif
+ 	if (sm->view.dtmf_ready) {
+ 		sm->view.dtmf_ready = false;
+ 		changed(sm);
+@@ -7145,6 +7149,15 @@ static void dtmf_poll(radio_sm_t *sm, uint32_t now_ms)
+ 	if (sm->view.dtmf != 0 && !sm->dtmf_held && now_ms - sm->dtmf_on_ms >= RADIO_DTMF_MIN_MS) {
+ 		dtmf_end(sm, now_ms);
+ 	}
++#if CONFIG_DTMF_MEMORY
++	if (!sm->view.dtmf && !sm->dtmf_next && sm->dtmf_code[sm->dtmf_pos] &&
++	    (!sm->dtmf_off_ms || now_ms - sm->dtmf_off_ms >= RADIO_DTMF_GAP_MS)) {
++		dtmf_start(sm, sm->dtmf_code[sm->dtmf_pos++], false, now_ms);
++		if (!sm->view.dtmf)
++			dtmf_cancel(sm, now_ms);
++		return;
++	}
++#endif
+ 	if (sm->view.dtmf == 0 && sm->dtmf_next != 0 &&
+ 			(sm->dtmf_off_ms == 0 || now_ms - sm->dtmf_off_ms >= RADIO_DTMF_GAP_MS)) {
+ 		char d = sm->dtmf_next;
+@@ -12518,6 +12531,20 @@ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ #endif
+ #if CONFIG_DTMF
+ 	case RREQ_DTMF:
++#if CONFIG_DTMF_MEMORY
++		if (req->arg & RADIO_DTMF_MEMORY) {
++			if (dtmf_allowed(sm) && !sm->view.dtmf && !sm->dtmf_next &&
++			    !sm->dtmf_code[sm->dtmf_pos] && codeplug_dtmf((uint8_t)req->arg, NULL, sm->dtmf_code)) {
++				sm->dtmf_pos = 0;
++				dtmf_poll(sm, now_ms);
++			}
++			break;
++		}
++		if (req->arg & 0x100) { // manual input takes over
++			sm->dtmf_pos = 0;
++			sm->dtmf_code[0] = 0;
++		}
++#endif
+ 		dtmf_key(sm, (char)(req->arg & 0xFF), (req->arg & 0x100) != 0, now_ms);
+ 		break;
+ #endif
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index 58a97f7..79069e4 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -536,6 +536,10 @@ typedef struct {
+ 	bool mdc_rx;			// the MDC-1200 decoder has the board's receive audio (RADIO_MDC_RX)
+ #endif
+ #if CONFIG_DTMF
++#if CONFIG_DTMF_MEMORY
++	char dtmf_code[17];
++	uint8_t dtmf_pos;
++#endif
+ 	bool dtmf_held;			// the key of the digit sounding (view.dtmf) is still down
+ 	char dtmf_next;			// a digit waiting for the one sounding (or the gap) to end, 0 = none
+ 	bool dtmf_next_held;		// ... its key is still down
+diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
+index 1609679..fa1a19b 100644
+--- a/core/radio/radio_task.c
++++ b/core/radio/radio_task.c
+@@ -1054,6 +1054,9 @@ bool radio_dtmf_ready(void)
+ 
+ // A lost key up would hold the tone until PTT is released: wait a little for room, as PTT does. Without CONFIG_DTMF
+ // the radio core drops it
++#if CONFIG_DTMF_MEMORY
++void radio_req_dtmf_memory(uint8_t slot) { post(RREQ_DTMF, RADIO_DTMF_MEMORY | slot, 0); }
++#endif
+ void radio_req_dtmf(char digit, bool down) { post(RREQ_DTMF, (uint8_t)digit | (down ? 0x100 : 0), pdMS_TO_TICKS(50)); }
+ 
+ void radio_req_dual(const radio_dual_ref_t ref[2], uint8_t sel)
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index 8d92b56..1138d1d 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -2982,6 +2983,15 @@ void ui_app_key(const input_event_t *ev)
+ 		ptt_held = ev->gesture == GESTURE_DOWN;	// PTT sends only DOWN and UP (raw edges)
+ 	if (ev->action == ACT_PTT || ev->action == ACT_MONITOR || ev->action == ACT_TONE_BURST)
+ 		return;		// the input layer already sent these to the radio
++#if CONFIG_DTMF_MEMORY && CONFIG_DTMF
++	// P2 is the right arrow here. OK and the up/down arrows are DTMF A/B/C
++	// under PTT and must remain available for manual dialling.
++	if (stack[sp].scr == SCR_DTMF_MEMORY && ptt_held && ev->action == ACT_NAV_RIGHT) {
++		if (!ui_st.locked && ev->gesture == GESTURE_PRESS && view->dtmf_ready)
++			radio_req_dtmf_memory((uint8_t)(stack[sp].focus + 1u));
++		return;
++	}
++#endif
+ 	// While PTT keys the radio the digit keys do nothing: no Find, channel entry or speed dial under the TX screen.
+ 	// On FM with DTMF the input task gives them (and * and #) to the radio core instead and they never get here
+ 	// (radio-features.md 3.7). A transmission the radio starts by itself (an APRS beacon) leaves them alone: the user
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index d37761c..94b8aba 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -7955,7 +7955,7 @@ static bool mixed_rx_start(void)
+ // Internal tool IDs stay independent of the shortcuts assigned to visible rows.
+ enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_BATTERY, T_ZONE_OFFER,
+        T_ZONE_SCAN, T_RX_EXT, T_VFO_SCAN_LOW, T_VFO_SCAN_HIGH, T_TONE_SCAN, T_RSSI_GRAPH, T_MONITOR_SCAN, T_CW,
+-       T_SATELLITE, T_NXDN_CHMAP, T_FREQ_COPY, T_COUNT };
++       T_SATELLITE, T_NXDN_CHMAP, T_FREQ_COPY, T_DTMF, T_COUNT };
+ 
+ // Defined with the generic settings groups below; appended to Tools so every existing tool keeps its number
+ #if CONFIG_SCAN && CONFIG_UI_SETTINGS
+@@ -7966,6 +7966,8 @@ static void zone_scan_open(void);
+ // input instead, is left out where the radio measures neither)
+ static bool tool_shown(uint16_t i)
+ {
++	if (i == T_DTMF)
++		return CONFIG_DTMF_MEMORY && CONFIG_DTMF && ui_view()->ch.mode == RADIO_MODE_FM;
+ 	if (i == T_NXDN_CHMAP) {
+ #if UI_CHMAP
+ 		return ui_view()->ch.mode == RADIO_MODE_NXDN;	// on an NXDN channel or VFO
+@@ -8056,6 +8058,9 @@ static void tools_item(uint16_t row, ui_item_t *it)
+ 		[T_MONITOR_SCAN] = TRN(MSCAN_TITLE, "Frequency Scan"),
+ 		[T_FREQ_COPY] = TRN(MSCAN_COPY, "Frequency Copy"),
+ #endif
++#if CONFIG_DTMF_MEMORY && CONFIG_DTMF
++		[T_DTMF] = TRX(TOOLS_DTMF, "DTMF"),
++#endif
+ #if CONFIG_CW
+ 		[T_CW] = TRN(MORSE_TOOL_TITLE, "Morse"),
+ #endif
+@@ -8154,6 +8159,11 @@ static void tools_select(uint16_t row, bool hold)
+ {
+ 	uint16_t tool = tools_row(row);
+ 	switch (tool) {
++#if CONFIG_DTMF_MEMORY && CONFIG_DTMF
++	case T_DTMF:
++		ui_push(SCR_DTMF_MEMORY, 0);
++		return;
++#endif
+ #if UI_CHMAP
+ 	case T_NXDN_CHMAP:
+ 		ui_push(SCR_NXDN_CHMAP, 0);
+@@ -8237,6 +8247,25 @@ static void tools_select(uint16_t row, bool hold)
+ 	}
+ }
+ 
++#if CONFIG_DTMF_MEMORY && CONFIG_DTMF
++static uint16_t dtmf_count(void) { return CODEPLUG_DTMF_MAX; }
++
++static void dtmf_item(uint16_t i, ui_item_t *it)
++{
++	sbuf_t b;
++	sb_init(&b, it->label, sizeof it->label);
++	sb_u32(&b, i + 1u, 2);
++	if (!codeplug_dtmf((uint8_t)(i + 1u), it->value, NULL))
++		it->flags |= UI_ITEM_DIM;
++}
++
++static void dtmf_hint(uint16_t i, bool hold) { ui_toast("PTT + P2"); }
++static const ui_scr_def_t dtmf_screen = {
++	.name = "dtmf", .flags = SF_LIST | SF_FIELD, .prefix = TRX(TOOLS_DTMF, "DTMF"),
++	.hint = TRX(DTMF_KEYS, "PTT + P2"), .count = dtmf_count, .item = dtmf_item, .select = dtmf_hint,
++};
++#endif
++
+ static const ui_scr_def_t tools_screen = {
+ 	.name = "tools", .flags = SF_LIST | SF_NUMBERED | SF_FIELD | SF_HINT_FN, .prefix = TRN(TITLE_TOOLS, "Tools"),
+ 	.hint_fn = tools_hint,
+@@ -11260,6 +11289,9 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+ 	[SCR_RECENT] = &recent_screen, [SCR_ZONES] = &channels_screen, [SCR_ZONE] = &zone_screen,
+ 	#if CONFIG_MONITOR_SCAN
+ 	[SCR_AUTO_SITE] = &auto_site_screen,
++#endif
++#if CONFIG_DTMF_MEMORY && CONFIG_DTMF
++	[SCR_DTMF_MEMORY] = &dtmf_screen,
+ #endif
+ 	[SCR_TOOLS] = &tools_screen, [SCR_SETTINGS] = &settings_screen, [SCR_GROUP] = &group_screen,
+ 	[SCR_PICKER] = &picker_screen, [SCR_INFO] = &info_screen, [SCR_CONFIRM] = &confirm_screen,
+diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
+index 99ffb84..c39a946 100644
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -87,6 +87,9 @@ typedef enum {
+ #endif
+ #if CONFIG_MONITOR_SCAN
+ 	SCR_AUTO_SITE,
++#endif
++#if CONFIG_DTMF_MEMORY && CONFIG_DTMF
++	SCR_DTMF_MEMORY,
+ #endif
+ 	SCR_COUNT
+ } ui_scr_t;
+diff --git a/docs/user/08-fm.md b/docs/user/08-fm.md
+index 540f957..f0142a8 100644
+--- a/docs/user/08-fm.md
++++ b/docs/user/08-fm.md
+@@ -122,4 +122,9 @@ screen shows "DTMF" and the last digits sent.
+ - During a 1750 Hz burst or the roger beep the keys do nothing.
+ - When the radio transmits on its own (an APRS beacon), or refuses to transmit ("NO TX"), the keys work as usual.
+ 
+-Stored DTMF codes and touch tone decoding are not built yet.
++On the DM-32UV, save the contact in **DTMF Contacts** in the Web CPS and write the codeplug.
++On an FM channel open **Tools > DTMF** and highlight its numbered slot with the knob or arrows.
++Hold **PTT**, wait for transmission to start, and tap **P2** (right arrow) once. Keep PTT held
++until the last digit. Releasing PTT cancels the sequence. OK alone only shows the shortcut.
++A blank slot sends no digits. The radio accepts slots 1 through 63 with up to 16 digits each.
++Touch tone decoding is not built yet.
+diff --git a/tests/host/codeplugTest.c b/tests/host/codeplugTest.c
+index 7ff5378..7295cfe 100644
+--- a/tests/host/codeplugTest.c
++++ b/tests/host/codeplugTest.c
+@@ -166,6 +166,21 @@ static void test_openfw(void)
+ 	CHECK(codeplug_init() == CODEPLUG_OPENFW);
+ 	CHECK(codeplug_source() == CODEPLUG_OPENFW);
+ 	CHECK(codeplug_channel_count() == 200);
++#if CONFIG_DTMF_MEMORY
++	uint8_t *d = image + EE + 0x2F88 + 62 * 32;
++	char name[17], digits[17];
++	CHECK(!codeplug_dtmf(0, NULL, NULL) && !codeplug_dtmf(64, NULL, NULL));
++	CHECK(!codeplug_dtmf(63, name, digits));
++	put_name(d, "Access");
++	for (unsigned i = 0; i < 16; i++) d[16+i] = i;
++	CHECK(codeplug_dtmf(63, name, digits));
++	CHECK(!strcmp(name, "Access") && !strcmp(digits, "0123456789ABCD*#"));
++	d[20] = 16;
++	CHECK(!codeplug_dtmf(63, NULL, digits));
++	memset(d + 20, 0xff, 12);
++	CHECK(codeplug_dtmf(63, NULL, digits) && !strcmp(digits, "0123"));
++	memset(d, 0xff, 32);
++#endif
+ 	// Evidence: channels 1, 2, 200 and zone A good; zone slot 5 (in use, not erased, no name) bad
+ 	uint16_t good, bad;
+ 	codeplug_evidence(&good, &bad);
+diff --git a/tests/host/radioFeaturesTest.c b/tests/host/radioFeaturesTest.c
+index db51978..46162b0 100644
+--- a/tests/host/radioFeaturesTest.c
++++ b/tests/host/radioFeaturesTest.c
+@@ -5242,6 +5242,41 @@ static void test_dmr_short_press_wake(void)
+ // are RADIO_DTMF_GAP_MS apart, one digit waits in a rollover, and nothing sends outside an FM transmission PTT holds
+ static void dtmf(char d, bool down) { req(RREQ_DTMF, (uint8_t)d | (down ? 0x100 : 0)); }
+ 
++#if CONFIG_DTMF_MEMORY
++bool codeplug_dtmf(uint8_t slot, char *name, char *digits)
++{
++	if (slot != 16) return false;
++	strcpy(digits, "12#A");
++	return true;
++}
++
++static void test_dtmf_memory(void)
++{
++	start();
++	req(RREQ_DTMF, RADIO_DTMF_MEMORY | 16);
++	run(200);
++	CHECK(!hw.dtmf_n && sm.view.state != RS_TX);
++	req(RREQ_PTT, 1);
++	run(50);
++	req(RREQ_DTMF, RADIO_DTMF_MEMORY | 15);
++	run(200);
++	CHECK(!hw.dtmf_n);
++	req(RREQ_DTMF, RADIO_DTMF_MEMORY | 16);
++	run(1000);
++	CHECK(hw.dtmf_n == 4 && !memcmp(hw.dtmf_log, "12#A", 4));
++	for (int i = 1; i < 4; i++)
++		CHECK(hw.dtmf_on[i] - hw.dtmf_off[i-1] >= RADIO_DTMF_GAP_MS);
++	req(RREQ_DTMF, RADIO_DTMF_MEMORY | 16);
++	run(50);
++	req(RREQ_PTT, 0);
++	run(400);
++	req(RREQ_PTT, 1);
++	run(800);
++	CHECK(!hw.dtmf && hw.dtmf_n == 5);
++	req(RREQ_PTT, 0);
++	run(200);
++}
++#endif
+ static void test_dtmf(void)
+ {
+ 	hal_radio_t radio_side = fake_radio;
+@@ -5659,6 +5694,9 @@ int main(void)
+ 	test_burst_key_denied();
+ 	test_burst_power_off();
+ 	test_burst_stray_up();
++#if CONFIG_DTMF_MEMORY
++	test_dtmf_memory();
++#endif
+ 	test_dtmf();
+ 	test_subtone_tail();
+ 	test_dtmf_tail();
+diff --git a/tests/host/uiSignalToolsTest.c b/tests/host/uiSignalToolsTest.c
+index 51ef2ab..b82d971 100644
+--- a/tests/host/uiSignalToolsTest.c
++++ b/tests/host/uiSignalToolsTest.c
+@@ -307,11 +307,44 @@ static void signal_tools_access_test(const sim_geom_t *screen)
+ 	CHECK(have_scan && have_morse);
+ }
+ 
++#if CONFIG_DTMF_MEMORY
++static uint8_t selected_slot;
++void radio_req_dtmf_memory(uint8_t slot) { selected_slot = slot; }
++bool codeplug_dtmf(uint8_t slot, char *name, char *digits)
++{
++	if (slot != 2) return false;
++	strcpy(name, "Access");
++	return true;
++}
++static void dtmf_memory_test(const sim_geom_t *screen)
++{
++	sim_reset(screen, SIM_MAP_K);
++	radio_view_t *v = (radio_view_t *)sim_view();
++	v->ch.mode = RADIO_MODE_FM;
++	const ui_scr_def_t *tools = ui_scr[SCR_TOOLS];
++	ui_item_t item = {0};
++	uint16_t row = tools->count() - 1u;
++	tools->item(row, &item);
++	CHECK(!strcmp(item.label, "DTMF"));
++	tools->select(row, false);
++	CHECK(run("wait:200 expect:screen=dtmf expect:shows=Access ok"));
++	CHECK(!selected_slot);
++	CHECK(run("pttdown"));
++	v->dtmf_ready = true;
++	ui_app_key(&(input_event_t){ ACT_NAV_RIGHT, GESTURE_PRESS, 0, false });
++	CHECK(run("pttup"));
++	CHECK(selected_slot == 2);
++}
++#endif
++
+ int main(void)
+ {
+ 	const sim_geom_t *screen = sim_geom_find("160x128");
+ 	if (screen == NULL)
+ 		return 1;
++#if CONFIG_DTMF_MEMORY
++	dtmf_memory_test(screen);
++#endif
+ 	signal_tools_access_test(screen);
+ 	frequency_copy_test(screen);
+ 	monitor_rx_bands_test(screen);
+diff --git a/boards/dm32/board.mk b/boards/dm32/board.mk
+index 833beb2..628c793 100644
+--- a/boards/dm32/board.mk
++++ b/boards/dm32/board.mk
+@@ -7,7 +7,7 @@ PLATFORM   := hrc7000
+ APP_BASE   := 0x0300C000
+ # The CPS-compatible codeplug image sits at +0x700000 in the 16 MB data flash, below it is all stock data
+ # (docs/spec/open-firmware-cps.md 7.4, hardware-dm32.md 10.1)
+-MCU_DEFS   := -DCODEPLUG_DM32_EXPANDED=1 -DCODEPLUG_OPENFW_EEPROM_BASE=0x700000u -DCODEPLUG_OPENFW_FLASH_BASE=0x720000u
++MCU_DEFS   := -DCODEPLUG_DM32_EXPANDED=1 -DCONFIG_DTMF_MEMORY=1 -DCODEPLUG_OPENFW_EEPROM_BASE=0x700000u -DCODEPLUG_OPENFW_FLASH_BASE=0x720000u
+ BOARD_DIRS := boards/dm32 drivers/rf/rfbus drivers/rf/fd6818 drivers/rf/subaudio drivers/modem/hrc7000 drivers/display/st7789 drivers/flash/spi_nor \
+ 	drivers/input/keymatrix drivers/input/quadrature drivers/input/sharedptt drivers/cal/baofeng \
+ 	drivers/bcast/rda5807m drivers/bus/i2c_gpio
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index 9104850..5f94870 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -716,6 +716,7 @@ run-core: cwAudioTest radioCoreTest radioCoreTestNoVfoDmr radioCoreTestP25 radio
+ FLASH_HAL := -I$(ROOT)/hal -Wshadow
+ TESTS   += codeplugTest
+ 
++codeplugTest: CFLAGS += -DCONFIG_DTMF_MEMORY=1
+ codeplugTest: codeplugTest.c $(CORE)/codeplug/codeplug.c $(CORE)/codeplug/codeplug_kv.c $(CORE)/codeplug/codeplug_tag.c $(CORE)/codeplug/codeplug.h $(CORE)/codeplug/dmr_iddb.c $(CORE)/codeplug/dmr_iddb.h $(CORE)/storage/storage.c
+ 	$(CC) $(CFLAGS) $(FLASH_HAL) -o $@ codeplugTest.c $(CORE)/codeplug/codeplug.c $(CORE)/codeplug/codeplug_kv.c $(CORE)/codeplug/codeplug_tag.c $(CORE)/codeplug/dmr_iddb.c $(CORE)/storage/storage.c -lm
+ 
+@@ -893,6 +894,7 @@ $(shell python3 $(ROOT)/tools/gen_about.py $(ROOT)/AUTHORS $(ROOT)/platform/stm3
+ UIFLAGS := -std=gnu99 -Wall -Wextra -Wno-unused-parameter -Wshadow -g $(COVFLAGS) $(SANFLAGS) -I$(CORE) -I$(ROOT)/hal -I. -Iout/gen \
+            '-DGFX_FB_BYTES=(320u*320u*2u)' -DGFX_MAX_ROWS=320 -DCONFIG_FONT_XL=1 -DFONT_BOTH -DGFX_INDEXED=1 -DGFX_FIT_TRACE
+ UIDEPS  := $(UIAPP) $(ABOUT_H) $(LANG_H) $(wildcard $(CORE)/ui/*.h $(CORE)/ui/fonts/*.inc sim/ui_sim.h)
++uiSignalToolsTest: UIFLAGS += -DCONFIG_DTMF_MEMORY=1
+ uiFlowTest: UIFLAGS += -DCONFIG_M17=1
+ TESTS   += uiFlowTest uiFlowTestNoColor uiFlowTestNxdnScrambler uiSim
+ 

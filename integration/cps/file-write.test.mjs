@@ -167,6 +167,11 @@ test("portable copies contain only selected components and leave unit-owned memo
     theme = 4;
     await applyPrefs(link, legacy);
     assert.equal(theme, 4);
+    const green = await readClone(await cloneFile({...settings, theme: 5}, null));
+    await applyPrefs(link, green.prefs);
+    assert.equal(theme, 5);
+    await assert.rejects(applyPrefs(link, {...settings, theme: 6}), /Invalid DM-32 theme/);
+    assert.equal(theme, 5);
     assert.equal(view.beep_level, 42);
     assert.equal(view.rx_save, 6);
     link.version = async () => ({board: "Baofeng DM-36"});

@@ -34,7 +34,7 @@ def validate(values):
         value = values[key]
         if type(value) is not int or not 0 <= value <= limit or (key == "reply_s" and 30 < value < 255):
             raise ValueError(f"Invalid {key}: {value!r}")
-    if "theme" in values and (type(values["theme"]) is not int or not 0 <= values["theme"] <= 4):
+    if "theme" in values and (type(values["theme"]) is not int or not 0 <= values["theme"] <= 5):
         raise ValueError("Invalid theme")
     return values
 

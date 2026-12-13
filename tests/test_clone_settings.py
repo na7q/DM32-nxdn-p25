@@ -55,6 +55,16 @@ class ProfileTest(unittest.TestCase):
         restore(target, profile)
         self.assertEqual(target.writes, writes)
 
+    def test_night_green(self):
+        source, target = Link(), Link()
+        source.values["theme"] = 5
+        profile = read_preferences(source)
+        restore(target, profile)
+        self.assertEqual(target.values["theme"], 5)
+        with self.assertRaises(ValueError):
+            restore(target, dict(profile, theme=6))
+        self.assertEqual(target.writes, ["theme"])
+
     def test_rejects_wrong_board_and_damaged_profiles_before_writing(self):
         target = Link()
         profile = read_preferences(target)

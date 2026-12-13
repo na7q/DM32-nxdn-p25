@@ -1,0 +1,1046 @@
+diff --git a/core/codeplug/codeplug_tag.c b/core/codeplug/codeplug_tag.c
+index 92905e8..5f30829 100644
+--- a/core/codeplug/codeplug_tag.c
++++ b/core/codeplug/codeplug_tag.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // Channel tags (codeplug_tag.h, docs/spec/channel-modes.md 2). No kind's fields here: the parameter block is bytes
+ // for the kind's mode module
+ #include <string.h>
+@@ -137,7 +138,7 @@ bool codeplug_tag_copy(uint16_t from, uint16_t to, const channel_t *ch)
+ 	}
+ 	v[1] = ch->system;
+ 	wr16(&v[2], codeplug_name_check(ch->name));
+-	v[4] = (uint8_t)((t.flags & ~CODEPLUG_TAG_TX) | (ch->rx_only ? 0u : CODEPLUG_TAG_TX));
++	v[4] = codeplug_tag_rx_flags(ch, (uint8_t)((t.flags & ~CODEPLUG_TAG_TX) | (ch->rx_only ? 0u : CODEPLUG_TAG_TX)));
+ 	return codeplug_kv_set(tag_key(to), v, (uint16_t)len);
+ }
+ 
+@@ -177,6 +178,10 @@ void codeplug_tag_apply(uint16_t number, channel_t *ch)
+ 	ch->kind = t.kind;
+ 	ch->system = t.system;
+ 	ch->rx_only = (t.flags & CODEPLUG_TAG_TX) == 0;
++	if (codeplug_tag_fine_rx(t.kind) && (t.flags & CODEPLUG_TAG_RX_5HZ)) {
++		ch->rx_hz += 5u;
++		ch->tx_hz = ch->rx_hz;
++	}
+ }
+ 
+ uint8_t codeplug_tag_before_write(uint16_t number, const channel_t *ch, bool in_use, const char *old_name,
+@@ -214,7 +219,7 @@ bool codeplug_tag_after_write(uint16_t number, const channel_t *ch, uint8_t acti
+ 	v[0] = t->kind;
+ 	v[1] = ch->system;
+ 	wr16(&v[2], codeplug_name_check(ch->name));
+-	v[4] = (uint8_t)((t->flags & ~CODEPLUG_TAG_TX) | (ch->rx_only ? 0u : CODEPLUG_TAG_TX));
++	v[4] = codeplug_tag_rx_flags(ch, (uint8_t)((t->flags & ~CODEPLUG_TAG_TX) | (ch->rx_only ? 0u : CODEPLUG_TAG_TX)));
+ 	codeplug_kv_op_t op = { tag_key(number), (uint16_t)(CODEPLUG_TAG_HDR | CODEPLUG_KV_HEAD), v };
+ 	return codeplug_kv_write(&op, 1);
+ }
+diff --git a/core/codeplug/codeplug_tag.h b/core/codeplug/codeplug_tag.h
+index 5ccbed7..e223f83 100644
+--- a/core/codeplug/codeplug_tag.h
++++ b/core/codeplug/codeplug_tag.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // Channel tags (docs/spec/channel-modes.md 2): a key in the codeplug settings area that makes a codeplug channel one
+ // of another kind (a digital mode the open-firmware record can't say). Built in every configuration, so a channel of a
+ // kind the build doesn't run is an unsupported mode, never a plain DMR channel. Knows no kind's fields: a kind's
+@@ -25,6 +26,20 @@
+ #define CODEPLUG_TAG_FALLBACK	0x04u	// a fallback channel follows the header
+ #define CODEPLUG_TAG_COMMON	0x0Fu	// bit 3 is reserved: written 0, kept as found
+ 
++// dPMR and AUTO are receive only. Their base record holds the lower 10 Hz point in both fields.
++#define CODEPLUG_TAG_RX_5HZ	0x10u
++static inline bool codeplug_tag_fine_rx(uint8_t kind)
++{
++	return kind == CODEPLUG_KIND_DPMR || kind == CODEPLUG_KIND_AUTO;
++}
++
++static inline uint8_t codeplug_tag_rx_flags(const channel_t *ch, uint8_t flags)
++{
++	if (!codeplug_tag_fine_rx(ch->kind))
++		return flags;
++	return (uint8_t)((flags & ~CODEPLUG_TAG_RX_5HZ) | (ch->rx_hz % 10u == 5u ? CODEPLUG_TAG_RX_5HZ : 0u));
++}
++
+ typedef struct {
+ 	uint8_t kind;
+ 	uint8_t system;		// key CODEPLUG_KEY_SYSTEM + system, or CODEPLUG_SYSTEM_NONE
+diff --git a/core/input/keyassign.c b/core/input/keyassign.c
+index 9e6efe9..0e675f6 100644
+--- a/core/input/keyassign.c
++++ b/core/input/keyassign.c
+@@ -30,6 +30,9 @@ static const uint8_t fn_action[KEYFN_COUNT] = {
+ #if CONFIG_TALKAROUND
+ 	[KEYFN_TALKAROUND] = ACT_TALKAROUND,
+ #endif
++#if CONFIG_BCAST_FM && CONFIG_VFO_FM
++	[KEYFN_BCAST_FM] = ACT_BCAST_FM,
++#endif
+ };
+ 
+ bool keyassign_allowed(uint8_t fn, bool hold)
+@@ -53,6 +56,10 @@ bool keyassign_allowed(uint8_t fn, bool hold)
+ 	if (fn == KEYFN_DGID_UP || fn == KEYFN_DGID_DOWN)
+ 		return false;
+ #endif
++#if !CONFIG_BCAST_FM || !CONFIG_VFO_FM
++	if (fn == KEYFN_BCAST_FM)
++		return false;
++#endif
+ #if !CONFIG_TALKAROUND
+ 	if (fn == KEYFN_TALKAROUND)
+ 		return false;
+diff --git a/core/input/keyassign.h b/core/input/keyassign.h
+index f702eed..0878c97 100644
+--- a/core/input/keyassign.h
++++ b/core/input/keyassign.h
+@@ -48,6 +48,7 @@ typedef enum {
+ 	KEYFN_DGID_UP,		// YSF: the next DG-ID, 0 to 99 round (CONFIG_YSF)
+ 	KEYFN_DGID_DOWN,	// YSF: the previous DG-ID (CONFIG_YSF)
+ 	KEYFN_TALKAROUND,	// temporary direct TX on the receive frequency
++	KEYFN_BCAST_FM,		// temporary broadcast FM receiver
+ 	KEYFN_COUNT
+ } keyfn_t;
+ 
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index 3ce298a..9a79f5c 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -680,6 +680,9 @@ void radio_req_zone_pos(uint16_t pos);		// jump to a position in the zone
+ void radio_req_zone(uint16_t index);
+ void radio_req_vfo(bool on);
+ void radio_req_vfo_step(int8_t dir);
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++void radio_req_bcast_toggle(void);		// listen to broadcast FM, then return to the channel or VFO
++#endif
+ void radio_req_vfo_set(uint32_t hz);		// RX frequency; TX keeps a split's offset where it can transmit, else = RX
+ void radio_req_vfo_tx(uint32_t hz);		// the VFO's TX frequency (split), 0 = simplex; in the VFO only
+ // Copy to VFO: what is in effect on the channel now (temporary changes too) becomes the VFO's own settings and the VFO
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index a33e93a..7982293 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -1431,6 +1431,19 @@ static void load_channel(radio_sm_t *sm, const channel_t *ch)
+ 	apply_tot(sm);
+ }
+ 
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++static void bcast_key_release(radio_sm_t *sm)
++{
++	if (!sm->bcast_key.active || sm->bcast_key.idx != sm->vfo_idx)
++		return;
++	if (radio_bcast_band(sm->vfo_ch.rx_hz))
++		sm->bcast_key.station = sm->vfo_ch.rx_hz;
++	sm->vfo_ch = sm->bcast_key.saved;
++	sm->vfo_seeded = sm->bcast_key.seeded;
++	sm->bcast_key.active = false;
++}
++#endif
++
+ // A channel change
+ static void set_channel(radio_sm_t *sm, uint16_t pos, const channel_t *ch)
+ {
+@@ -1440,6 +1453,9 @@ static void set_channel(radio_sm_t *sm, uint16_t pos, const channel_t *ch)
+ 	bool kept = t3_channel(sm, sm->zone.channels[pos], ch);
+ 	uint32_t rx_hz = sm->view.ch.rx_hz, tx_hz = sm->view.ch.tx_hz;
+ 	uint8_t cc = sm->view.ch.color_code, ts = sm->view.ch.timeslot;
++#endif
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++	bcast_key_release(sm);
+ #endif
+ 	sm->activity_reset = true;
+ 	sm->view.vfo = false;
+@@ -1498,6 +1514,14 @@ static uint32_t vfo_default_hz(void)
+ // simplex
+ static void vfo_set_hz(radio_sm_t *sm, uint32_t hz)
+ {
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++	if (sm->bcast_key.active && sm->bcast_key.idx == sm->vfo_idx && !radio_bcast_band(hz)) {
++		// A deliberate tune outside broadcast ends the shortcut and starts from the original VFO.
++		bcast_key_release(sm);
++		if (sm->view.vfo)
++			sm->view.ch = sm->vfo_ch;
++	}
++#endif
+ 	uint32_t tx = sm->vfo_ch.tx_hz - sm->vfo_ch.rx_hz + hz;
+ 	if (!sm->vfo_seeded || !board_offset_carries(sm->vfo_ch.rx_hz, hz, tx))
+ 		tx = hz;
+@@ -1655,6 +1679,45 @@ static void leave_vfo(radio_sm_t *sm, uint32_t now_ms)
+ 	tune(sm, now_ms);
+ }
+ 
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++static void bcast_key_toggle(radio_sm_t *sm, uint32_t now_ms)
++{
++	if (!radio_bcast_capable())
++		return;
++	if (sm->bcast_key.active) {
++#if CONFIG_DUAL_WATCH
++		vfo_use(sm, sm->bcast_key.idx);
++#endif
++		bcast_key_release(sm);
++		if (sm->bcast_key.was_vfo || !sm->have_channels)
++			enter_vfo(sm, now_ms);
++		else
++			leave_vfo(sm, now_ms);
++		return;
++	}
++	if (sm->view.vfo && sm->view.bcast && sm->have_channels) {
++		sm->bcast_key.station = sm->view.ch.rx_hz;
++		leave_vfo(sm, now_ms);
++		return;
++	}
++	uint32_t hz = sm->view.bcast ? sm->view.ch.rx_hz : sm->bcast_key.station;
++	if (!radio_bcast_band(hz)) {
++		uint32_t lo, hi;
++		radio_bcast_limits(&lo, &hi);
++		hz = radio_bcast_band(88100000u) ? 88100000u : lo;
++	}
++	if (!radio_bcast_band(hz) || !board_in_band(hz, false))
++		return;
++	sm->bcast_key.saved = sm->vfo_ch;
++	sm->bcast_key.seeded = sm->vfo_seeded;
++	sm->bcast_key.was_vfo = sm->view.vfo;
++	sm->bcast_key.idx = sm->vfo_idx;
++	sm->bcast_key.active = true;
++	vfo_set_hz(sm, hz);
++	enter_vfo(sm, now_ms);
++}
++#endif
++
+ // Next band edge past hz in dir, wrapping round the board's bands
+ static uint32_t band_wrap(uint32_t hz, int dir)
+ {
+@@ -9122,8 +9185,15 @@ static void restore_vfo(radio_sm_t *sm, const settings_t *st, uint8_t idx)
+ static void persist_vfo(const radio_sm_t *sm, settings_t *st, uint8_t idx)
+ {
+ 	const channel_t *v = &sm->vfo_ch;
++	bool seeded = sm->vfo_seeded;
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++	if (sm->bcast_key.active && sm->bcast_key.idx == idx) {
++		v = &sm->bcast_key.saved;
++		seeded = sm->bcast_key.seeded;
++	}
++#endif
+ 	uint8_t power = v->power == CODEPLUG_POWER_DEFAULT ? SETTINGS_UNSET8 : v->power;
+-	if (sm->vfo_seeded) {
++	if (seeded) {
+ 		st->vfo_digital[idx] = v->vfo_digital;
+ 		st->vfo_p25_kid[idx] = v->vfo_p25_kid;
+ 		st->vfo_nxdn_key[idx] = v->vfo_nxdn_key;
+@@ -9133,7 +9203,7 @@ static void persist_vfo(const radio_sm_t *sm, settings_t *st, uint8_t idx)
+ 	}
+ #if CONFIG_DUAL_WATCH
+ 	if (idx != 0) {
+-		if (sm->vfo_seeded) {
++		if (seeded) {
+ 			st->vfo2_rx_hz = v->rx_hz;
+ 			st->vfo2_tx_hz = v->tx_hz;
+ 			st->vfo2_mode = v->mode;	// P25, NXDN and YSF too: a build without them reads its default
+@@ -9154,7 +9224,7 @@ static void persist_vfo(const radio_sm_t *sm, settings_t *st, uint8_t idx)
+ 	}
+ #endif
+ 	(void)idx;
+-	if (sm->vfo_seeded) {
++	if (seeded) {
+ 		st->vfo_rx_hz = v->rx_hz;
+ 		st->vfo_tx_hz = v->tx_hz;
+ 		settings_set_vfo_mode_bw(st, v->mode, v->bw);
+@@ -9246,6 +9316,10 @@ static void persist(radio_sm_t *sm, uint32_t now_ms)
+ 			pos = r->pos;
+ 		}
+ 	}
++#endif
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++	if (sm->bcast_key.active && vfo_index == sm->bcast_key.idx)
++		vfo = sm->bcast_key.was_vfo;
+ #endif
+ 	st->vfo = vfo;
+ 	// Zones moved and not followed yet: the indexes here are the old ones, and the zone write saved the new ones
+@@ -9905,6 +9979,7 @@ static void channel_burst(radio_sm_t *sm, uint32_t now_ms)
+ static bool retunes(uint8_t type)
+ {
+ 	switch (type) {
++	case RREQ_BCAST_TOGGLE:
+ 	case RREQ_CH_STEP: case RREQ_ZONE_POS: case RREQ_ZONE: case RREQ_VFO: case RREQ_VFO_STEP: case RREQ_VFO_SET:
+ 	case RREQ_VFO_TX: case RREQ_BANDWIDTH: case RREQ_TONE: case RREQ_MODE: case RREQ_DMR_TS: case RREQ_DMR_CC: case RREQ_VFO_COPY:
+ 	case RREQ_VFO_SFR:
+@@ -11615,7 +11690,8 @@ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ #if CONFIG_SCAN && CONFIG_DUAL_WATCH
+ 	// The selected channel goes into a VFO the other channel isn't on: the one last used, else the other one. Chosen
+ 	// while the pair is known, used once the stop has the receiver back on the selected channel
+-	bool to_vfo = req->type == RREQ_VFO_COPY || req->type == RREQ_VFO_SET || (req->type == RREQ_VFO && req->arg != 0);
++	bool to_vfo = req->type == RREQ_VFO_COPY || req->type == RREQ_VFO_SET || req->type == RREQ_BCAST_TOGGLE ||
++		      (req->type == RREQ_VFO && req->arg != 0);
+ 	int vfo_pick = -1;
+ 	if (to_vfo && dual_running(sm) && !sm->dual[sm->dual_sel].vfo) {
+ 		const radio_dual_ref_t *o = &sm->dual[!sm->dual_sel];
+@@ -11698,6 +11774,12 @@ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ 			vfo_copy(sm, now_ms);
+ 		}
+ 		break;
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++	case RREQ_BCAST_TOGGLE:
++		if (!busy)
++			bcast_key_toggle(sm, now_ms);
++		break;
++#endif
+ 	case RREQ_VFO_SET:
+ 		if (busy || !VFO_AVAILABLE || req->arg <= 0 || !board_in_band((uint32_t)req->arg, false)) {
+ 			break;
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index 64ffd51..2908060 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -233,13 +233,14 @@ typedef enum {
+ 	RREQ_MONITOR_SCAN,	// arg: RADIO_MONITOR_*
+ #endif
+ 	RREQ_MONITOR_TOGGLE,	// FM latch: arg 1 from a held Monitor key, 0 from an ordinary press/hold
++	RREQ_BCAST_TOGGLE,	// assigned key: temporary broadcast FM
+ } radio_req_type_t;
+ 
+ #if CONFIG_MONITOR_SCAN
+ static inline bool radio_auto_navigation(radio_req_type_t type)
+ {
+ 	switch (type) {
+-	case RREQ_MODE: case RREQ_VFO_SET: case RREQ_VFO_STEP: case RREQ_VFO:
++	case RREQ_BCAST_TOGGLE: case RREQ_MODE: case RREQ_VFO_SET: case RREQ_VFO_STEP: case RREQ_VFO:
+ 	case RREQ_CH_STEP: case RREQ_ZONE: case RREQ_ZONE_POS: case RREQ_RELOAD:
+ 	case RREQ_SCAN: case RREQ_DUAL: case RREQ_SCAN_VFO:
+ 		return true;
+@@ -372,6 +373,15 @@ typedef struct {
+ 	uint8_t vfo_idx;		// which VFO the four above are: 0 or 1 (view.vfo_index)
+ #if CONFIG_DUAL_WATCH
+ 	radio_vfo_t vfo_other;		// the other VFO, swapped in by vfo_use
++#endif
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++	// The shortcut borrows one VFO. Keep its original settings even if the radio powers off on a station.
++	struct {
++		channel_t saved;
++		uint32_t station;
++		uint8_t idx;
++		bool active, was_vfo, seeded;
++	} bcast_key;
+ #endif
+ 	bool have_channels;		// some zone holds a readable channel
+ 
+diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
+index 220154d..350cff2 100644
+--- a/core/radio/radio_task.c
++++ b/core/radio/radio_task.c
+@@ -788,6 +788,9 @@ radio_vfo_copy_t radio_req_vfo_copy_checked(void)
+ 	}
+ 	return r;
+ }
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++void radio_req_bcast_toggle(void) { post(RREQ_BCAST_TOGGLE, 0, 0); }
++#endif
+ void radio_req_vfo_set(uint32_t hz) { post(RREQ_VFO_SET, (int32_t)hz, 0); }
+ #if CONFIG_CW
+ static int32_t cw_control(uint8_t action, uint8_t wpm, uint16_t pitch_hz)
+diff --git a/core/ui/fmt.c b/core/ui/fmt.c
+index c07f973..81df2a7 100644
+--- a/core/ui/fmt.c
++++ b/core/ui/fmt.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // Small text builders for the UI
+ #include "fmt.h"
+ #include "font.h"
+@@ -83,7 +84,11 @@ void sb_freq(sbuf_t *b, uint32_t hz)
+ 	sb_chr(b, '.');
+ 	uint32_t frac = hz % 1000000u;	// Hz
+ 	sb_u32(b, frac / 1000u, 3);
+-	uint32_t rest = (frac % 1000u) / 10u;	// 10 Hz units, two more decimals at most
++	if (frac % 10u == 5u) {
++		sb_u32(b, frac % 1000u, 3);	// dPMR446 centers fall halfway between 10 Hz points
++		return;
++	}
++	uint32_t rest = (frac % 1000u) / 10u;
+ 	if (rest) {
+ 		sb_chr(b, (char)('0' + rest / 10u));
+ 		if (rest % 10u)
+diff --git a/core/ui/fmt.h b/core/ui/fmt.h
+index 6f662a2..449db17 100644
+--- a/core/ui/fmt.h
++++ b/core/ui/fmt.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // Small text builders for the UI (no printf: less flash and stack)
+ #ifndef UI_FMT_H
+ #define UI_FMT_H
+@@ -25,7 +26,7 @@ void sb_u32(sbuf_t *b, uint32_t v, int min_digits);
+ void sb_i32(sbuf_t *b, int32_t v);
+ // Upper-case hex, exactly digits digits (a P25 NAC: 293, F7E)
+ void sb_hex(sbuf_t *b, uint32_t v, int digits);
+-// MHz with 3 decimals, more (up to 5) when the frequency needs them: 146.520, 446.00625
++// MHz with 3 decimals, up to 6 for half steps: 146.520, 446.00625, 446.003125
+ void sb_freq(sbuf_t *b, uint32_t hz);
+ // CTCSS 100.0, DCS D023N / D023I, empty for none
+ void sb_tone(sbuf_t *b, const subtone_t *t);
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index 581e3d8..858af61 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -883,12 +883,15 @@ static void banner_open(void)
+ 
+ static void entry_range(const char *digits, int len, uint64_t *lo, uint64_t *hi)
+ {
+-	// Up to eight digits are positional from 100 MHz down to 10 Hz. A ninth changes all nine to 4+5 MHz/decimals,
+-	// so existing entries keep their meaning while 112000000 can express 1120.00000 MHz. 64 bits also cover invalid GHz prefixes.
++	// Keep partial entries on the 10 Hz grid. Only a complete dPMR446 center takes a ninth digit in Hz.
++	// Other nine-digit entries keep the GHz interpretation, including out-of-band prefixes.
+ 	int total = len == UI_ENTRY_MAX ? UI_ENTRY_MAX : UI_ENTRY_MAX - 1;
+ 	uint64_t v = 0, unit = 10;
+ 	for (int i = 0; i < total; i++)
+ 		v = v * 10u + (uint32_t)(i < len ? digits[i] - '0' : 0);
++	if (len == UI_ENTRY_MAX && v >= 446003125u && v <= 446196875u &&
++	    ((uint32_t)v - 446003125u) % 6250u == 0)
++		unit = 1;
+ 	uint64_t span = unit;
+ 	for (int i = len; i < total; i++)
+ 		span *= 10u;
+@@ -2965,7 +2968,8 @@ void ui_app_key(const input_event_t *ev)
+ 		ui_toast(dmon_text(view->dmr.hear_all_latch));
+ #endif
+ 	if (ev->gesture == GESTURE_LONG && ev->value != 0 && !digital_monitor_mode(view->ch.mode) &&
+-	    ev->action != ACT_MONITOR_TOGGLE && ev->action != ACT_SCAN_SKIP && ev->action != ACT_TALKAROUND)
++	    ev->action != ACT_MONITOR_TOGGLE && ev->action != ACT_SCAN_SKIP && ev->action != ACT_TALKAROUND &&
++	    ev->action != ACT_BCAST_FM)
+ 		return;
+ 	if (ev->action == ACT_PTT)
+ 		ptt_held = ev->gesture == GESTURE_DOWN;	// PTT sends only DOWN and UP (raw edges)
+@@ -3054,6 +3058,14 @@ void ui_app_key(const input_event_t *ev)
+ 		case ACT_TALKAROUND:
+ 			talkaround_toggle();
+ 			return;
++#endif
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++		case ACT_BCAST_FM:
++			if (!ptt_held && view->state != RS_TX && radio_bcast_capable()) {
++				entry_cancel();
++				radio_req_bcast_toggle();
++			}
++			return;
+ #endif
+ 		case ACT_SCAN_SKIP:
+ 			scan_skip_key();
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index 9030f47..05b03a1 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -3907,7 +3907,7 @@ static void chinfo_item(uint16_t i, ui_item_t *it)
+ 	if (editing && (r == CE_RX || r == CE_TX || r == CE_ID || (r == CE_ANI_ID && ced_len > 0) ||
+ 			(r == CE_CODE && ced_is_p25(ch) && ced_len > 0))) {
+ 		// What has been typed so far: "446.07_", "3101_"
+-		uint8_t mhz = ced_len == UI_ENTRY_MAX ? UI_ENTRY_GHZ_MHZ : UI_ENTRY_MHZ;
++		uint8_t mhz = ui_entry_mhz(ced_digits, ced_len);
+ 		for (uint8_t k = 0; k < ced_len; k++) {
+ 			if ((r == CE_RX || r == CE_TX) && k == mhz)
+ 				sb_chr(&b, '.');
+@@ -9212,6 +9212,9 @@ static const int16_t v_keyfn_press[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_MONITO
+ #if CONFIG_TALKAROUND
+ 					KEYFN_TALKAROUND,
+ #endif
++#if CONFIG_BCAST_FM && CONFIG_VFO_FM
++					KEYFN_BCAST_FM,
++#endif
+ #if CONFIG_YSF
+ 					 KEYFN_DGID_UP, KEYFN_DGID_DOWN,
+ #endif
+@@ -9244,6 +9247,9 @@ static const tr_id_t n_keyfn_press[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYF
+ #if CONFIG_TALKAROUND
+ 					TRN(QUICK_LABEL_TALKAROUND, TEXT_ALT_OPEN "Talkaround" TEXT_ALT_NEXT "TalkAr" TEXT_ALT_CLOSE),
+ #endif
++#if CONFIG_BCAST_FM && CONFIG_VFO_FM
++					TRN(HOME_CHIP_BROADCAST_FM, "Broadcast FM"),
++#endif
+ #if CONFIG_YSF
+ 					     TRN(KEYFN_VALUE_DGID_UP, "DG-ID up"), TRN(KEYFN_VALUE_DGID_DOWN, "DG-ID down"),
+ #endif
+@@ -9270,6 +9276,9 @@ static const int16_t v_keyfn_hold[] = { KEYFN_DEFAULT, KEYFN_NONE, KEYFN_TALK_TA
+ #if CONFIG_TALKAROUND
+ 					KEYFN_TALKAROUND,
+ #endif
++#if CONFIG_BCAST_FM && CONFIG_VFO_FM
++					KEYFN_BCAST_FM,
++#endif
+ #if CONFIG_YSF
+ 					KEYFN_DGID_UP, KEYFN_DGID_DOWN,
+ #endif
+@@ -9301,6 +9310,9 @@ static const tr_id_t n_keyfn_hold[] = { TRN(VALUE_DEFAULT, "Default"), TRN(KEYFN
+ #if CONFIG_TALKAROUND
+ 					TRN(QUICK_LABEL_TALKAROUND, TEXT_ALT_OPEN "Talkaround" TEXT_ALT_NEXT "TalkAr" TEXT_ALT_CLOSE),
+ #endif
++#if CONFIG_BCAST_FM && CONFIG_VFO_FM
++					TRN(HOME_CHIP_BROADCAST_FM, "Broadcast FM"),
++#endif
+ #if CONFIG_YSF
+ 					     TRN(KEYFN_VALUE_DGID_UP, "DG-ID up"), TRN(KEYFN_VALUE_DGID_DOWN, "DG-ID down"),
+ #endif
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+index ecafdd7..84ba0ec 100644
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -1574,7 +1574,7 @@ static void home_entry_text(const ui_state_t *s, char *buf, size_t len)
+ {
+ 	sbuf_t b;
+ 	sb_init(&b, buf, len);
+-	int mhz = s->entry_len == UI_ENTRY_MAX ? UI_ENTRY_GHZ_MHZ : UI_ENTRY_MHZ;
++	int mhz = ui_entry_mhz(s->entry_digits, s->entry_len);
+ 	int dec = s->entry_len > mhz ? s->entry_len - mhz : 0;
+ 	int show = dec < 3 ? 3 : dec;
+ 	for (int i = 0; i < mhz + show; i++) {
+@@ -6446,7 +6446,7 @@ static const char *quick_split_hint(const radio_view_t *v, const ui_state_t *s,
+ 	sbuf_t b;
+ 	sb_init(&b, buf, len);
+ 	sb_str(&b, "TX ");
+-	uint8_t mhz = s->entry_len == UI_ENTRY_MAX ? UI_ENTRY_GHZ_MHZ : UI_ENTRY_MHZ;
++	uint8_t mhz = ui_entry_mhz(s->entry_digits, s->entry_len);
+ 	for (uint8_t i = 0; i < UI_ENTRY_MAX; i++) {
+ 		if (i == mhz)
+ 			sb_chr(&b, '.');
+diff --git a/core/ui/ui_screens.h b/core/ui/ui_screens.h
+index 18cc132..0a62f57 100644
+--- a/core/ui/ui_screens.h
++++ b/core/ui/ui_screens.h
+@@ -17,7 +17,7 @@
+ #include "hotspot/hotspot.h"
+ #endif
+ 
+-#define UI_ENTRY_MAX	9	// eight digits keep 3+5 MHz/decimals; nine select 4+5 for GHz RX (10 Hz steps)
++#define UI_ENTRY_MAX	9	// 3+5 normally, 3+6 for dPMR446 or 4+5 for GHz RX
+ #define UI_ENTRY_MHZ	3
+ #define UI_ENTRY_GHZ_MHZ 4
+ #define UI_QUICK_TILES	9
+@@ -340,10 +340,16 @@ bool ui_quick_tile(int tile, const radio_view_t *v, const ui_state_t *s, char *l
+ 	char *value, size_t value_len);
+ 
+ // Frequency typed as digits (VFO entry, the channel editor): up to eight digits run from 100 MHz down to 10 Hz;
+-// a ninth switches the whole entry to four MHz digits plus five decimals for GHz receive frequencies. Storage is
++// a ninth selects GHz receive or the sixth decimal of a dPMR446 center frequency. Storage is
+ // digits[UI_ENTRY_MAX + 1]. A digit is appended when some band can still start so; false
+ // when the digits are full, or with a toast naming the bands when no band can
+ bool ui_freq_entry_digit(char *digits, uint8_t *len, char d);
++// The editor and Home draw only accepted prefixes. Nine digits starting with 446 cannot denote GHz here.
++static inline uint8_t ui_entry_mhz(const char *digits, uint8_t len)
++{
++	return len == UI_ENTRY_MAX && !(digits[0] == '4' && digits[1] == '4' && digits[2] == '6') ?
++	       UI_ENTRY_GHZ_MHZ : UI_ENTRY_MHZ;
++}
+ // The typed frequency, or 0 with a toast saying why (fewer than the MHz digits, not in a band)
+ uint32_t ui_freq_entry_hz(const char *digits, uint8_t len);
+ // The same without a toast: 0 for too few or too many digits, or outside the receive bands (Find's Tune VFO row)
+diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
+index 34e29bf..4abbdbc 100644
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -1729,7 +1729,7 @@ static bool rx_kind_save(uint16_t number, const channel_t *ch, uint16_t from)
+ 	job_ch.mode = RADIO_MODE_DMR;	// the safe stand-in of channel-modes.md 2.3: a reader that knows no tags never transmits
+ 	job_ch.rx_only = true;
+ 	job_ch.tx_hz = job_ch.rx_hz;
+-	codeplug_tag_t t = { .kind = ch->kind, .system = CODEPLUG_SYSTEM_NONE, .flags = 0 };
++	codeplug_tag_t t = { .kind = ch->kind, .system = CODEPLUG_SYSTEM_NONE, .flags = codeplug_tag_rx_flags(ch, 0) };
+ 	(void)from;
+ 	return codeplug_set_channel(number, &job_ch) &&
+ 	       (codeplug_tag_rewrite(number, job_ch.name, &t, NULL, 0) || codeplug_tag_write(number, job_ch.name, &t, NULL, 0));
+@@ -2159,6 +2159,8 @@ bool ui_svc_key_offered(uint8_t id, int32_t value)
+ 	if (id < UI_SET_KEY_FIRST || id > UI_SET_KEY_LAST || value < 0 || value >= KEYFN_COUNT) {
+ 		return false;
+ 	}
++	if (value == KEYFN_BCAST_FM && (!(board.caps & CAP_BCAST_FM) || !board.bcast))
++		return false;
+ 	if (k / 2u < board.side_key_count) {
+ 		return keyassign_allowed((uint8_t)value, (k & 1u) != 0);
+ 	}
+diff --git a/docs/spec/channel-modes.md b/docs/spec/channel-modes.md
+index c703ec0..10e4e79 100644
+--- a/docs/spec/channel-modes.md
++++ b/docs/spec/channel-modes.md
+@@ -62,6 +62,10 @@ Key 0x0400 + channel - 1, one per channel number (1-1024).
+ | 3 | Reserved: written 0, kept as found |
+ | 4-7 | The kind's own |
+ 
++For receive-only dPMR (10) and AUTO (11), bit 4 adds 5 Hz to RX. Both BCD fields hold the lower 10 Hz point.
++For example, 446.003125 MHz uses 446.003120 MHz plus bit 4. A missing bit keeps the old value. Recompute this bit
++on changes and copies. The other kinds retain their own flags.
++
+ The firmware writes parameter blocks of up to 64 bytes and reads and keeps any length. A short block reads with its
+ missing fields at their zero value, so every field is chosen so that zero is the safe default.
+ 
+diff --git a/docs/spec/ui.md b/docs/spec/ui.md
+index 80e8380..781a9a7 100644
+--- a/docs/spec/ui.md
++++ b/docs/spec/ui.md
+@@ -515,7 +516,7 @@ press and work on any screen. LOCK also gets through while the keys are locked,
+ a long press too. A monitor key given a press of its own loses its hold: its long press is nothing until set. A Monitor press with a hold
+ function: the input engine sends DOWN, the LONG (value 1) at the threshold and UP (value 1 when the LONG ran); the
+ radio core then does not toggle digital monitor on release (RREQ_MONITOR 2). On FM the UI accepts Scan skip and
+-Monitor toggle from that held key. Monitor toggle changes the state from before the key went down; the following
++Monitor toggle, Talkaround and Broadcast FM from that held key. Monitor toggle changes the state from before the key went down; the following
+ release keeps the new latch state. Other hold functions on a Monitor press remain digital-only.
+ 
+ Scan skip uses `radio_view_t.scan_last_stop`, so it targets the last received signal even if scanning already moved
+diff --git a/docs/user/07-channels-zones-vfo.md b/docs/user/07-channels-zones-vfo.md
+index f456f3c..0ea4628 100644
+--- a/docs/user/07-channels-zones-vfo.md
++++ b/docs/user/07-channels-zones-vfo.md
+@@ -257,7 +257,8 @@ what you typed as you go.
+ - A digit that can't lead to a frequency in the radio's bands is refused, and the radio shows the bands. The bands
+   depend on the radio ([Radio reference](23-radios.md)). On a radio with extended receive, a digit past the rated
+   bands is refused while **Tools > RX past bands** is Off.
+-- Up to eight digits (10 Hz) — nine on a radio with receive above 1 GHz, where a ninth digit switches the whole
++- Use up to eight digits for 10 Hz steps. For a dPMR446 center, enter all nine digits as shown below.
++  On a radio with receive above 1 GHz, a ninth digit in the GHz band switches the whole
+   entry to four MHz digits: **1 1 2 0 0 0 0 0 0** is 1120.00000 MHz (the first digits read as 112 MHz until the
+   ninth lands). Above 1 GHz needs **Tools > RX past bands** On and tunes receive only. After 10 s without a key,
+   the entry is dropped.
+@@ -417,6 +418,10 @@ For **All call** (65535), select an All Call contact.
+ 
+ ### dPMR channels
+ 
++In the RX field, type **446003125** and press **OK** for channel 1 (446.003125 MHz). Select **dPMR**, then
++hold **OK** to save. Channel 32 is **446196875**. The VFO accepts the same digits in AUTO. The display and
++dPMR or AUTO memory retain the nominal frequency. The receiver tunes to its hardware resolution.
++
+ dPMR is receive only. On a radio whose receiver takes dPMR, **OK** on a channel's Mode steps to **dPMR** after the NXDN
+ rates; save the channel and it is RX only, with no tone, power or width rows. A codeplug from a computer can hold dPMR
+ channels too. The VFO has no dPMR mode of its own: its **AUTO** mode recognizes dPMR.
+diff --git a/docs/user/17-settings.md b/docs/user/17-settings.md
+index 2ef493f..2437c4e 100644
+--- a/docs/user/17-settings.md
++++ b/docs/user/17-settings.md
+@@ -153,6 +153,10 @@ and by APRS. None of them needs the others: a radio without APRS still reports i
+ 
+ ### Keys (key 8)
+ 
++On radios with a broadcast receiver and FM VFO, assign **Broadcast FM** to a press or hold. From Home, use
++the key to listen and turn the knob to tune. Use the same key again to return to the previous channel or VFO.
++The first station is 88.1 MHz where available. The radio remembers your last station until power off.
++
+ **Tone burst** opens FM repeaters that need a 1750 Hz access tone. Assign it to a side key's press slot: tap for
+ 1 second, or hold for longer. It uses the whole key, so its long-press assignment does not run. During PTT the tone
+ replaces the microphone temporarily; releasing PTT stops it. The usual transmit restrictions apply. It gives an
+@@ -170,8 +174,8 @@ For a repeater that always needs the tone, turn on **Tone burst** in the channel
+ | Long press time | 400 to 1200 ms, steps of 100 | 600 ms | How long you hold a key for a long press | Works |
+ | Key repeat | 60 to 300 ms, steps of 20 | 120 ms | The repeat rate of **Up** and **Down** while held | Works |
+ | Up/Down on Home | Channel, Zone, Talk target | Channel | What **Up** and **Down** change on Home. Talk target steps through the channel's contact and its listen list on DMR channels. On FM channels they change the channel | Works |
+-| One row per key, named as on the radio (SK1, SK2, ...) | Default, Nothing, Monitor, Talk target, Power level, Next zone, Prev zone, Scan, Key lock, Home zone, Tone burst, Copy to VFO, VFO/Channel, Call back, TG name / number, Scan skip, Monitor toggle, DG-ID up, DG-ID down | Default | What a press of the key does. Default is what the [key roles](23-radios.md#key-roles) say. Monitor opens the squelch while you hold the key on FM, and turns digital monitor on or off on DMR. Key lock locks and unlocks the keys. Call back talks to the last call heard. Home zone goes to the codeplug's first zone: put your home zone first in the CPS. Copy to VFO copies the channel to the VFO and opens it ([the VFO](07-channels-zones-vfo.md#copy-a-channel-to-the-vfo)); in the VFO it says "Already in VFO". VFO/Channel goes between the channel and the VFO, as a **VFO/MR** key does ([the VFO](07-channels-zones-vfo.md#the-vfo)). TG name / number switches Home's talk line between the talkgroup's name first and its number first (Settings > Display > Talkgroup name first). The list offers both on radios with a VFO | Works |
+-| The key's name and "hold" (SK1 hold, ...) | Default, Nothing, Talk target, Power level, Next zone, Prev zone, Scan, Emergency, Key lock, Home zone, Copy to VFO, VFO/Channel, Call back, TG name / number, Scan skip, Monitor toggle, DG-ID up, DG-ID down | Default | What holding the key does. Emergency needs a 1.5 s hold. With Monitor as the press, **Monitor toggle** and **Scan skip** also work on an FM hold. Monitor toggle leaves the squelch open after release; hold it again to close it. Other hold functions work on digital channels | Works |
++| One row per key, named as on the radio (SK1, SK2, ...) | Default, Nothing, Monitor, Talk target, Power level, Next zone, Prev zone, Scan, Key lock, Home zone, Tone burst, Copy to VFO, VFO/Channel, Call back, TG name / number, Scan skip, Monitor toggle, DG-ID up, DG-ID down, Broadcast FM | Default | What a press of the key does. Default is what the [key roles](23-radios.md#key-roles) say. Monitor opens the squelch while you hold the key on FM, and turns digital monitor on or off on DMR. Key lock locks and unlocks the keys. Call back talks to the last call heard. Home zone goes to the codeplug's first zone: put your home zone first in the CPS. Copy to VFO copies the channel to the VFO and opens it ([the VFO](07-channels-zones-vfo.md#copy-a-channel-to-the-vfo)); in the VFO it says "Already in VFO". VFO/Channel goes between the channel and the VFO, as a **VFO/MR** key does ([the VFO](07-channels-zones-vfo.md#the-vfo)). TG name / number switches Home's talk line between the talkgroup's name first and its number first (Settings > Display > Talkgroup name first). The list offers both on radios with a VFO | Works |
++| The key's name and "hold" (SK1 hold, ...) | Default, Nothing, Talk target, Power level, Next zone, Prev zone, Scan, Emergency, Key lock, Home zone, Copy to VFO, VFO/Channel, Call back, TG name / number, Scan skip, Monitor toggle, DG-ID up, DG-ID down, Broadcast FM | Default | What holding the key does. Emergency needs a 1.5 s hold. With Monitor as the press, **Monitor toggle** and **Scan skip** also work on an FM hold. Monitor toggle leaves the squelch open after release; hold it again to close it. Other hold functions work on digital channels | Works |
+ 
+ The list has a row pair for each key the menus don't need; [the radio's list](23-radios.md#key-roles) says which. On a
+ radio whose arrows are printed P1 and P2, they have rows too: what you set works on Home, and in the menus they stay
+diff --git a/hal/hal_input.h b/hal/hal_input.h
+index da03e48..6f7d7bb 100644
+--- a/hal/hal_input.h
++++ b/hal/hal_input.h
+@@ -36,6 +36,7 @@ typedef enum {
+ 	ACT_DGID_UP,		// YSF: the next DG-ID (a side key function, CONFIG_YSF)
+ 	ACT_DGID_DOWN,		// YSF: the previous DG-ID
+ 	ACT_TALKAROUND,		// toggle direct TX on a split FM or DMR channel
++	ACT_BCAST_FM,		// broadcast receiver shortcut
+ 	ACT_COUNT
+ } input_action_t;
+ 
+diff --git a/tests/hil/test_listen_bands.py b/tests/hil/test_listen_bands.py
+index 205991b..18cf630 100644
+--- a/tests/hil/test_listen_bands.py
++++ b/tests/hil/test_listen_bands.py
+@@ -28,6 +28,20 @@ def need_vfo(radio, switch):
+         skip("state", "the radio is in hotspot mode")
+ 
+ 
++@pytest.mark.feature("vfo")
++def test_dpmr446_keypad(radio):
++    """Exercise the sixth decimal through UI keys without transmitting."""
++    need_vfo(radio, "VFO_FM")
++    if not any(int(a) <= 446003125 <= int(b) for a, b in
++               (part.split("-") for part in radio.core().get("bands", "").split(",") if "-" in part)):
++        skip("no_hw", "no 446 MHz receive band")
++    with radio.vfo_session():
++        for digit in "446003125":
++            radio.press(digit)
++        radio.press("ok")
++        radio.wait_for(lambda v: v.get("rx_hz") == "446003125", what="dPMR446 channel 1")
++
++
+ @pytest.mark.feature("am_rx")
+ def test_air_band_am(radio):
+     need_vfo(radio, "AM_RX")
+diff --git a/tests/host/codeplugTagTest.c b/tests/host/codeplugTagTest.c
+index f28cb93..8e79393 100644
+--- a/tests/host/codeplugTagTest.c
++++ b/tests/host/codeplugTagTest.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // The generic channel-mode layer (docs/spec/channel-modes.md) on a simulated NOR flash, with a synthetic kind and system
+ // type registered the way a mode module would: name check vectors, a tag's bytes, the live rule, a channel write that
+ // renames, makes plain or lands on a stale tag, a delete, a kind this build doesn't know, the parameter block, a full
+@@ -598,8 +599,37 @@ static void test_systems(void)
+ 	CHECK(r.fb_check == codeplug_name_check(get(12).name));
+ }
+ 
++static void test_dpmr_centers(void)
++{
++	fresh();
++	channel_t c = make("dPMR", RADIO_MODE_DMR, true);
++	c.kind = CODEPLUG_KIND_DPMR;
++	for (unsigned i = 0; i < 32; i++) {
++		uint32_t hz = 446003125u + 6250u * i;
++		c.rx_hz = c.tx_hz = hz;
++		CHECK(codeplug_set_channel(10, &c));
++		if (i == 0) {
++			CHECK(get(10).rx_hz == 446003120u);	// legacy BCD, still RX only
++			codeplug_tag_t t = { .kind = c.kind, .system = c.system, .flags = codeplug_tag_rx_flags(&c, 0) };
++			CHECK(codeplug_tag_write(10, c.name, &t, NULL, 0));
++		}
++		codeplug_init();
++		c = get(10);
++		CHECK(c.rx_hz == hz && c.tx_hz == hz && c.kind == CODEPLUG_KIND_DPMR && c.rx_only);
++	}
++	CHECK(codeplug_set_channel(11, &c) && codeplug_tag_copy(10, 11, &c));
++	CHECK(get(11).rx_hz == 446196875u);
++	c.rx_hz = c.tx_hz = 446003120u;
++	CHECK(codeplug_set_channel(10, &c) && get(10).rx_hz == 446003120u);
++	c.rx_hz = c.tx_hz = 446003125u;
++	CHECK(codeplug_set_channel(10, &c) && get(10).rx_hz == 446003125u);
++	tagged(12, "Other", CODEPLUG_TAG_RX_5HZ, NULL, 0);
++	CHECK(get(12).rx_hz == 451000000u);
++}
++
+ int main(void)
+ {
++	test_dpmr_centers();
+ 	test_name_check();
+ 	test_tag();
+ 	test_live_rule();
+diff --git a/tests/host/fd6818Test.c b/tests/host/fd6818Test.c
+index 9524ede..982b356 100644
+--- a/tests/host/fd6818Test.c
++++ b/tests/host/fd6818Test.c
+@@ -227,6 +227,25 @@ static void test_frames(void)
+ 	CHECK(fd6818_read(&dev, 0x65) == 0xA55A);
+ }
+ 
++static void test_dpmr446_rounding(void)
++{
++	const fd6818_variant_t *variants[] = { &fd6818_variant_default, &fd6818_variant_b_dmr6943 };
++	for (unsigned i = 0; i < sizeof variants / sizeof variants[0]; i++) {
++		fd6818_t dev;
++		reset_chip();
++		fd6818_attach_variant(&dev, bus(), variants[i]);
++		for (unsigned n = 0; n < 32; n++) {
++			uint32_t hz = 446003125u + n * 6250u;
++			chip.n = 0;
++			fd6818_set_freq(&dev, hz);
++			CHECK(dev.freq_10hz * 10u == hz + 5u);
++			CHECK(((uint32_t)chip.regs[0x39] << 16 | chip.regs[0x38]) == dev.freq_10hz);
++			fd6818_set_state(&dev, FD6818_STATE_RX);
++			CHECK(fd6818_receiving_at(&dev, hz));
++		}
++	}
++}
++
+ static void test_sequences(void)
+ {
+ 	fd6818_t dev;
+@@ -951,6 +970,7 @@ int main(void)
+ 	test_helpers();
+ 	test_rssi_cal();
+ 	test_frames();
++	test_dpmr446_rounding();
+ 	test_sequences();
+ 	test_rx_tones();
+ 	test_dmr_tone_off();
+diff --git a/tests/host/gfxTest.c b/tests/host/gfxTest.c
+index e72dd51..1795936 100644
+--- a/tests/host/gfxTest.c
++++ b/tests/host/gfxTest.c
+@@ -608,6 +608,7 @@ int main(void)
+ 	char buf[32];
+ 	sbuf_t b;
+ 	sb_init(&b, buf, sizeof buf); sb_freq(&b, 146520000); CHECK(strcmp(buf, "146.520") == 0);
++	sb_init(&b, buf, sizeof buf); sb_freq(&b, 446003125); CHECK(strcmp(buf, "446.003125") == 0);
+ 	sb_init(&b, buf, sizeof buf); sb_freq(&b, 446006250); CHECK(strcmp(buf, "446.00625") == 0);
+ 	sb_init(&b, buf, sizeof buf); sb_freq(&b, 145312500); CHECK(strcmp(buf, "145.3125") == 0);
+ 	subtone_t t = { TONE_DCS, 023 };
+diff --git a/tests/host/keyassignTest.c b/tests/host/keyassignTest.c
+index af31c85..dd07214 100644
+--- a/tests/host/keyassignTest.c
++++ b/tests/host/keyassignTest.c
+@@ -389,6 +392,8 @@ static void test_home_keys(void)
+ 	CHECK(keyassign_home_allowed(KEYFN_SCAN, false) && !keyassign_home_allowed(KEYFN_MONITOR, false));
+ 	CHECK(keyassign_home_allowed(KEYFN_TALKAROUND, false) == (bool)CONFIG_TALKAROUND);
+ 	CHECK(keyassign_home_allowed(KEYFN_TALKAROUND, true) == (bool)CONFIG_TALKAROUND);
++	CHECK(keyassign_home_allowed(KEYFN_BCAST_FM, false) == (CONFIG_BCAST_FM && CONFIG_VFO_FM));
++	CHECK(keyassign_home_allowed(KEYFN_BCAST_FM, true) == (CONFIG_BCAST_FM && CONFIG_VFO_FM));
+ 	CHECK(keyassign_home_allowed(KEYFN_SCAN_SKIP, false) && keyassign_home_allowed(KEYFN_SCAN_SKIP, true));
+ 	CHECK(keyassign_home_allowed(KEYFN_MONITOR_TOGGLE, false) && keyassign_home_allowed(KEYFN_MONITOR_TOGGLE, true));
+ 	CHECK(!keyassign_home_allowed(KEYFN_TONE_BURST, false) && !keyassign_home_allowed(KEYFN_EMERGENCY, true));
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 5d413ce..21c5d3a 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -5055,6 +5055,7 @@ static void test_ui_glue(void)
+ 		// tag (rx_kind_save), not as a plain NXDN channel
+ 		channel_t keep = chans[6], dp = chans[6];
+ 		codeplug_tag_t tag;
++		dp.rx_hz = 446003125u;
+ 		dp.kind = CODEPLUG_KIND_DPMR;
+ 		dp.mode = RADIO_MODE_NXDN;
+ 		dp.rx_only = true;
+@@ -5063,6 +5064,7 @@ static void test_ui_glue(void)
+ 		run(100);
+ 		CHECK(chans[6].mode == RADIO_MODE_DMR && chans[6].rx_only && chans[6].tx_hz == chans[6].rx_hz);
+ 		CHECK(codeplug_tag_read(6, &tag) && tag.kind == CODEPLUG_KIND_DPMR);
++		CHECK((tag.flags & CODEPLUG_TAG_RX_5HZ) != 0);
+ 		(void)codeplug_tag_remove(6);
+ 		chans[6] = keep;
+ 		reload_channel();
+diff --git a/tests/host/radioListenBandsTest.c b/tests/host/radioListenBandsTest.c
+index 60a2eba..2bef697 100644
+--- a/tests/host/radioListenBandsTest.c
++++ b/tests/host/radioListenBandsTest.c
+@@ -835,6 +835,55 @@ static void test_bcast_step(void)
+ 	CHECK(radio_bcast_step(90200000, -1, RADIO_BCAST_STEP_100) == 90100000);
+ }
+ 
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++static void test_bcast_key(void)
++{
++	start();
++	uint16_t before = sm.view.channel_number;
++	req(RREQ_BCAST_TOGGLE, 0);
++	run(50);
++	CHECK(sm.view.vfo && sm.view.bcast && bc.on && bc.khz == 88100);
++	ptt(true);
++	CHECK(sm.view.tx_deny == TXDENY_BCAST && hw.tx_calls == 0);
++	ptt(false);
++	req(RREQ_VFO_STEP, 1);
++	req(RREQ_BCAST_TOGGLE, 0);
++	run(50);
++	CHECK(!sm.view.vfo && !sm.view.bcast && !bc.on && sm.view.channel_number == before);
++	req(RREQ_VFO_SET, 146520000);
++	req(RREQ_VFO_TX, 147120000);
++	req(RREQ_MODE, RADIO_MODE_DMR);
++	run(50);
++	CHECK(sm.view.ch.mode == RADIO_MODE_DMR && sm.view.ch.tx_hz == 147120000u);
++	req(RREQ_BCAST_TOGGLE, 0);
++	run(1000);
++	CHECK(sm.view.bcast && bc.khz == 88300);
++	settings_t st;
++	settings_read(&st);
++	CHECK(st.vfo && st.vfo_rx_hz == 146520000u && st.vfo_tx_hz == 147120000u);
++	req(RREQ_BCAST_TOGGLE, 0);
++	run(50);
++	CHECK(sm.view.vfo && !sm.view.bcast && sm.view.ch.mode == RADIO_MODE_DMR);
++	CHECK(sm.view.ch.rx_hz == 146520000u && sm.view.ch.tx_hz == 147120000u);
++	req(RREQ_BCAST_TOGGLE, 0);
++	req(RREQ_VFO_SET, 105700000);
++	req(RREQ_VFO, 0);
++	req(RREQ_VFO, 1);
++	run(50);
++	CHECK(sm.view.vfo && sm.view.ch.rx_hz == 146520000u && sm.view.ch.tx_hz == 147120000u);
++	req(RREQ_BCAST_TOGGLE, 0);
++	run(50);
++	CHECK(sm.view.bcast && bc.khz == 105700);
++	req(RREQ_VFO_SET, 446003125);
++	run(50);
++	CHECK(!sm.view.bcast && sm.view.ch.rx_hz == 446003125u && !sm.bcast_key.active);
++	req(RREQ_VFO_SET, 101100000);
++	req(RREQ_BCAST_TOGGLE, 0);
++	run(50);
++	CHECK(!sm.view.vfo && !sm.view.bcast && sm.bcast_key.station == 101100000u);
++}
++#endif
++
+ static void test_bcast_vfo(void)
+ {
+ 	start();
+@@ -1319,6 +1368,9 @@ int main(void)
+ 	test_bcast_channel();
+ 	test_bcast_dead();
+ 	test_bcast_step();
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++	test_bcast_key();
++#endif
+ 	test_bcast_vfo();
+ 	test_low_fm_band();
+ #if CONFIG_SCAN
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index ea86e7a..ae333ff 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -96,6 +96,7 @@
+ #endif
+ #include "codeplug/codeplug_tag.h"
+ #include "radio/radio_bcast.h"
++#include "input/keyassign.h"
+ #if CONFIG_P25
+ #include "p25/p25_codeplug.h"
+ #include "radio/radio_p25.h"
+@@ -977,9 +978,9 @@ bool ui_svc_nxdn_chmap_put(uint16_t channel, const nxdn_chmap_t *e, int n)
+ }
+ #endif
+ // Keys typed on the radio (ui_svc_traffic_key): found by codeplug_key_step beside the fixed ones
+-static struct { uint8_t alg, len; uint16_t id; } sim_typed_keys[8];
+ static uint8_t sim_typed_n;
+ #if CONFIG_AIR_AES || CONFIG_NXDN_SCRAMBLER
++static struct { uint8_t alg, len; uint16_t id; } sim_typed_keys[8];
+ #if CONFIG_AIR_AES
+ bool ui_svc_traffic_key(uint8_t alg, uint16_t id, const uint8_t *key, uint8_t len)
+ {
+@@ -1760,6 +1761,28 @@ void radio_req_vfo_set(uint32_t hz)
+ 	view.ch.tx_hz = vfo_tx_hz;
+ 	changed();
+ }
++static bool fm_key_on, fm_key_vfo;
++static uint32_t fm_key_rx, fm_key_tx, fm_key_station;
++static uint8_t fm_key_mode;
++void radio_req_bcast_toggle(void)
++{
++	if (fm_key_on) {
++		fm_key_on = false;
++		fm_key_station = view.ch.rx_hz;
++		vfo_rx_hz = fm_key_rx;
++		vfo_tx_hz = fm_key_tx;
++		vfo_mode = fm_key_mode;
++		radio_req_vfo(fm_key_vfo);
++	} else {
++		fm_key_on = true;
++		fm_key_vfo = view.vfo;
++		fm_key_rx = vfo_rx_hz;
++		fm_key_tx = vfo_tx_hz;
++		fm_key_mode = vfo_mode;
++		radio_req_vfo_set(fm_key_station ? fm_key_station : 88100000u);
++	}
++}
++
+ void radio_req_vfo_tx(uint32_t hz)
+ {
+ 	if (!view.vfo || sim_tx_band(hz ? hz : vfo_rx_hz) < 0)
+@@ -3083,6 +3112,8 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
+ 	vfo_mode = RADIO_MODE_FM;	// a fresh VFO
+ 	vfo_cc = vfo_ts = 1;
+ 	vfo_bw = RADIO_BW_25K;
++	fm_key_on = false;
++	fm_key_station = 0;
+ 	vfo_rx_hz = vfo_tx_hz = 146520000;
+ 	sim_receivers = 1;
+ 	memset(sim_drx, 0, sizeof sim_drx);
+@@ -3276,7 +3307,7 @@ static const struct { const char *name; uint8_t action; } keys[] = {
+ 	{ "dualkey", ACT_DUAL_WATCH }, { "abkey", ACT_AB },	// dual watch's side key functions
+ 	{ "vfokey", ACT_VFO_TOGGLE },		// a VFO/MR key in the board's key map, or a side key set to VFO/Channel
+ 	{ "labelkey", ACT_TALK_LABEL },
+-	{ "talkaroundkey", ACT_TALKAROUND },
++	{ "talkaroundkey", ACT_TALKAROUND }, { "bcastkey", ACT_BCAST_FM },
+ 	{ "skipkey", ACT_SCAN_SKIP }, { "monkey", ACT_MONITOR_TOGGLE },
+ #if CONFIG_YSF
+ 	{ "dgid+", ACT_DGID_UP }, { "dgid-", ACT_DGID_DOWN },	// side keys set to DG-ID up / down
+@@ -3290,7 +3321,7 @@ static bool on_map(uint8_t action, bool lng)
+ {
+ 	if ((action >= ACT_POWER && action <= ACT_VOLUME) || action == ACT_VFO_TOGGLE || action == ACT_DUAL_WATCH ||
+ 	    action == ACT_AB || action == ACT_TALK_TARGET || action == ACT_TALK_LABEL || action == ACT_DMR_REPLAY ||
+-	    action == ACT_TALKAROUND || action == ACT_SCAN_SKIP || action == ACT_MONITOR_TOGGLE || action == ACT_DGID_UP || action == ACT_DGID_DOWN)
++	    action == ACT_BCAST_FM || action == ACT_TALKAROUND || action == ACT_SCAN_SKIP || action == ACT_MONITOR_TOGGLE || action == ACT_DGID_UP || action == ACT_DGID_DOWN)
+ 		// any side key can be set to send these; the few-key map has none, but a radio with side keys and no QUICK key
+ 		// is the case the key lock needs on it
+ 		return board.side_key_count != 0 || cur_map == SIM_MAP_F;
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index be58026..1f9d30d 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -273,6 +273,10 @@ static const flow_t flows[] = {
+ 	// dPMR, receive only, on a radio whose engine receives it (#362): after NXDN 9600, saved as a dPMR channel
+ 	{ "NXDN channel's mode: dPMR", "p25 dpmr dlmode:nxdn ok 5 up up up ok down down", "ok",
+ 	  "focus=Mode shows=dPMR hides=RAN hides=Power", 1, false },
++	{ "dPMR channel: edit the sixth decimal", "p25 dpmr dlmode:nxdn ok 5 up up up ok down down ok down ok",
++	  "4 4 6 0 0 3 1 2 5", "shows=446.003125", 9, false },
++	{ "dPMR channel: save channel 1 in Hz", "p25 dpmr dlmode:nxdn ok 5 up up up ok down down ok down ok",
++	  "4 4 6 0 0 3 1 2 5 ok long:ok", "writes=1 saved_kind=10 saved_rxonly_hz=446003125", 11, true },
+ 	{ "dPMR channel: saved receive only", "p25 dpmr dlmode:nxdn ok 5 up up up ok down down ok", "long:ok",
+ 	  "writes=1 saved_kind=10", 1, true },
+ 	{ "stored NXDN channel as FM: Save asks", "chkind:3,nxdn ok 5 ok down down ok", "long:ok",
+@@ -492,6 +496,14 @@ static const flow_t flows[] = {
+ 	{ "Broadcast FM does not enable unrelated bands", "bcast ok 4 up ok", "2 2 2 ok", "freq=146520000", 4, false },
+ 	{ "Broadcast FM tunes with RX past bands on", "bcast " TOOLS_LAST_EXISTING " ok showhome ok 4 up ok", "0 8 8 1 ok",
+ 	  "screen=home freq=88100000 mode=fm shows=Broadcast_FM", 5, false },
++#if CONFIG_KEY_ASSIGN && CONFIG_BCAST_FM && CONFIG_VFO_FM
++	{ "Broadcast FM key tunes the receiver", "bcast", "bcastkey", "vfo=1 freq=88100000 shows=Broadcast_FM", 1, false },
++	{ "Broadcast FM key returns to memory", "bcast bcastkey up", "long:bcastkey", "vfo=0 mode=dmr", 1, false },
++	{ "Broadcast FM hold remembers the station", "bcast bcastkey up bcastkey", "long:bcastkey", "freq=88300000", 1, false },
++	{ "Broadcast FM key restores the VFO", "bcast vfokey long:bcastkey", "bcastkey", "vfo=1 freq=146520000", 1, false },
++	{ "Broadcast FM key without a tuner", "", "bcastkey", "vfo=0 mode=dmr", 1, false },
++	{ "Key lock blocks Broadcast FM", "bcast long:quick", "bcastkey", "vfo=0 locked=1", 1, false },
++#endif
+ 	{ "Broadcast FM steps to the next station", BCAST_881, "up", "freq=88300000", 1, false },
+ 	{ "Broadcast FM can use a 100 kHz step", BCAST_881 " ok 7 3 down down down down ok showhome", "up",
+ 	  "freq=88200000", 1, false },
+@@ -883,6 +895,14 @@ static const flow_t flows[] = {
+ 	  "entry=112000000 shows=1120.00000", 9, false },
+ 	{ "12 VFO rejects a GHz frequency past 1120 MHz", "extended-bands ok 4 up ok", "1 1 2 0 0 0 0 0 1",
+ 	  "toast=Bands:_16-1120 entry=11200000", 9, false },
++	{ "12 dPMR446: the ninth digit stays in Hz", "ok 4 up ok", "4 4 6 0 0 3 1 2 5",
++	  "entry=446003125 shows=446.003125", 9, false },
++	{ "12 dPMR446: channel 32", "ok 4 up ok", "4 4 6 1 9 6 8 7 5 ok",
++	  "freq=446196875 shows=446.196875", 10, false },
++	{ "12 dPMR446: Back restores the five-decimal entry", "ok 4 up ok 4 4 6 0 0 3 1 2 5", "back ok",
++	  "freq=446003120", 2, false },
++	{ "12 dPMR446: no rounding of a wrong ninth digit", "ok 4 up ok 4 4 6 0 0 3 1 2", "6",
++	  "entry=44600312", 1, false },
+ 	{ "12 446.000 in the VFO", "ok 4 up ok", "4 4 6 0 0 0 ok", "freq=446000000", 7, false },
+ 	{ "13 lock", "", "long:quick", "locked=1", 1, false },
+ 	{ "13 unlock", "long:quick", "long:quick", "locked=0", 1, false },
+--- a/docs/spec/ui.md
++++ b/docs/spec/ui.md
+@@ -511,2 +511,3 @@
+ | DG-ID up (25), DG-ID down (26) | DGID_UP, DGID_DOWN (`CONFIG_YSF`): the YSF channel's or VFO's DG-ID one step, 0 to 99 round, through the request the Quick code selector sends (`ui_svc_air_code`); a DG-ID the field holds above 99 goes to the end it steps toward. Other modes: a toast, nothing changes | yes | yes |
++| Broadcast FM (28) | BCAST_FM opens the broadcast receiver in a temporary FM VFO. The same key restores the previous memory or VFO, including its split and mode. Requires a broadcast receiver and an FM VFO. | yes | yes |
+ 
+--- a/tests/host/keyassignTest.c
++++ b/tests/host/keyassignTest.c
+@@ -158,2 +158,5 @@
+ 		{ KEYFN_TALKAROUND, 27, ACT_TALKAROUND },
++#endif
++#if CONFIG_BCAST_FM && CONFIG_VFO_FM
++		{ KEYFN_BCAST_FM, 28, ACT_BCAST_FM },
+ #endif
+--- a/tests/host/keyassignTest.c
++++ b/tests/host/keyassignTest.c
+@@ -171,3 +171,3 @@
+ 	CHECK(KEYFN_HEAR_ALL == 9 && KEYFN_MONITOR_LATCH == 10 && KEYFN_DMR_REPLAY == 20);
+-	CHECK(KEYFN_RECENT_CALLS == 23 && KEYFN_ENTER_TG == 24 && KEYFN_DGID_UP == 25 && KEYFN_DGID_DOWN == 26 && KEYFN_TALKAROUND == 27 && KEYFN_COUNT == 28);
++	CHECK(KEYFN_RECENT_CALLS == 23 && KEYFN_ENTER_TG == 24 && KEYFN_DGID_UP == 25 && KEYFN_DGID_DOWN == 26 && KEYFN_TALKAROUND == 27 && KEYFN_BCAST_FM == 28 && KEYFN_COUNT == 29);
+ 	for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -2199,2 +2199,4 @@
+ 		return false;
++	if (value == KEYFN_BCAST_FM && (!(board.caps & CAP_BCAST_FM) || !board.bcast))
++		return false;
+ 	if (ui_set_symbol_key(id))
+@@ -2206,4 +2208,2 @@
+ 	}
+-	if (value == KEYFN_BCAST_FM && (!(board.caps & CAP_BCAST_FM) || !board.bcast))
+-		return false;
+ 	if (k / 2u < board.side_key_count) {
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -794,2 +794,4 @@
+ 		return false;
++	if (value == KEYFN_BCAST_FM && !radio_bcast_capable())
++		return false;
+ 	if (ui_set_symbol_key(id)) {

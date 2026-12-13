@@ -202,8 +202,10 @@ def prepare(tree, dstar=False):
 		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-channels.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-hotspot-routing.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-channel-editor.patch', cwd=tree)
-		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-gmsk-rx.patch', cwd=tree)
 		shutil.copytree(ROOT / 'src/dstar', tree / 'core/dstar')
+	# This patch introduces the shared per-profile fit threshold consumed by
+	# M17 and P25. It adds no D-STAR sources or enabled modes to lean builds.
+	run('git', 'apply', '--binary', PATCH_DIR / 'dstar-gmsk-rx.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'rssi-graph.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'scan-delay-monitor-fields.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'dmr-roger.patch', cwd=tree)
@@ -470,6 +472,8 @@ def prepare(tree, dstar=False):
 		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-rfb-interop.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-rfa-2100.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-audio.patch', cwd=tree)
+		# Jeff Gustafson's D-STAR TX audio update, jeffgus/DM32-nxdn-p25 b50da3a8.
+		run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'dstar-voice-tone.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'talkaround-key-vfo-home.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'battery-poll.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'p25-trunk-display.patch', cwd=tree)
@@ -516,6 +520,7 @@ def main():
 	ap.add_argument('--source-version', help='fork commit ID for a source archive')
 	ap.add_argument('--build-tag', help='short suffix to identify a local firmware revision on the radio')
 	ap.add_argument('--source-date-epoch', type=int, help='fork commit timestamp in Unix seconds for a source archive')
+	ap.add_argument('--lto', action='store_true', help='enable link-time optimization for a size-test build')
 	ap.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 8))
 	ap.add_argument('--variant', choices=RELEASE_VARIANTS, default='full', help='firmware preset')
 	ap.add_argument('--without', action='append', choices=OPTIONAL_MODULES, default=[], metavar='MODULE',
@@ -607,6 +612,21 @@ def main():
 	# FM: reject isolated noise spikes on DM32 and hold a new dual-watch reply before the next peek.
 	run('git', 'apply', '--binary', PATCH_DIR / 'fm-rx-continuity.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'p25-reject-invalid-header.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'broadcast-key-dpmr446.patch', cwd=tree)
+	run('git', 'apply', '-C1', '--directory=site', ROOT / 'integration/cps/dpmr446.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'night-shift-green.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'ui-bubble-channels.patch', cwd=tree)
+	# WIRES-X acquisition and reply handling on YSF channels and the VFO
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'ysf-wiresx-reply.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'ysf-wiresx-soft-rx.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'update-cat.patch', cwd=tree)
+	run('git', 'apply', '-C1', PATCH_DIR / 'p25-adp.patch', cwd=tree)
+	if args.p25_phase2:
+		run('git', 'apply', '--binary', PATCH_DIR / 'p25-sync-entry.patch', cwd=tree)
+	for patch in ('m17-rx-recovery.patch', 'scan-and-fm.patch'):
+		run('git', 'apply', '--binary', '-C1', PATCH_DIR / patch, cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'p25-simulcast.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'dtmf-memory-quick-power.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	p25_phase2_options = ()
 	if args.p25_phase2:
@@ -634,8 +654,9 @@ def main():
 		options['DSTAR_TX_GMSK'] = 'y'
 	options.update({name: 'y' if key in args.with_modules or (key in SIGNAL_MODULES and key not in disabled)
 	                else 'n' for key, name in EXPERIMENTAL_MODULES.items()})
+	lto_options = ('LTO=1',) if args.lto else ()
 	run('make', '-j%d' % args.jobs, 'BOARD=dm32', 'CROSS=' + args.cross, 'GITVERSION=' + version,
-	    'GITDIRTY=', 'RFOUNDRY_GIT_TIME=' + git_time, 'RFOUNDRY_PRESET=' + preset, *variant, *bench_options,
+	    'GITDIRTY=', 'RFOUNDRY_GIT_TIME=' + git_time, 'RFOUNDRY_PRESET=' + preset, *variant, *bench_options, *lto_options,
 	    *(f'CONFIG_{name}={value}' for name, value in options.items()), *dstar_options, *p25_phase2_options, 'all', 'stack-check', cwd=tree)
 
 

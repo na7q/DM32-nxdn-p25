@@ -23,6 +23,14 @@ los cambios de esta rama en [`integration/current/base.patch`](integration/curre
 >
 > **Sobre AES-256:** solo para sistemas comerciales / Part 90 autorizados para cifrar. No lo uses en bandas de radioaficionado: el servicio de aficionados es en claro, aun con licencia.
 
+## Recepción P25 en redes simulcast
+
+La compensación experimental de ecos viene activada en el receptor P25 Fase 1, tanto en canales convencionales como en el canal de control y la voz FDMA de sistemas troncales. No requiere editar el codeplug. El módem estima el efecto de los símbolos vecinos durante la sincronización y solo aplica la corrección si reduce el error. Al perder la sincronización o cambiar de frecuencia descarta esos coeficientes.
+
+Se probó con audio de discriminador a 8 kHz y ecos simulados. La entrada del módem carece de muestras I/Q, así que esta mejora tiene límites frente a distorsión LSM intensa. Falta validarla en redes reales. La transmisión no cambia.
+
+En la imagen experimental `-p25p2`, el receptor de voz TDMA también puede sincronizarse desde cualquiera de las dos cabeceras de una pareja fuerte. Sigue verificando la ranura, el grupo y el estado de cifrado antes de abrir el audio.
+
 ## Modos digitales
 
 | Modo | Disponible en la compilación oficial |
@@ -70,6 +78,20 @@ transmite en la frecuencia de recepción. Pulsa la tecla otra vez para recuperar
 En Inicio, mantén pulsado **Back** para iniciar o detener el escaneo.
 Desde un menú, mantener pulsado **Back** regresa a Inicio.
 
+### Radio FM y frecuencias dPMR446
+
+En **Ajustes → Teclas**, elige **FM comercial** (Broadcast FM) para una pulsación corta o larga. Desde la
+pantalla principal, usa la tecla para escuchar, gira la perilla para sintonizar y vuelve a usar la tecla para
+regresar al canal o VFO anterior. Empieza en 88.1 MHz y recuerda la estación hasta apagar el radio.
+
+En **RX** escribe **446003125**, pulsa **OK**, selecciona **dPMR** y mantén pulsado **OK** para guardar.
+Las memorias dPMR y AUTO y el editor de esta versión conservan los seis decimales. En el VFO usa **AUTO**
+para recibir dPMR. El controlador del FD6818 usa pasos de 10 Hz. Sin corrección de referencia, programa 446.003130 MHz para ese centro nominal.
+
+**English.** Assign **Broadcast FM** in **Settings → Keys** to a press or hold. Use the same shortcut to return.
+Type **446003125** in the RX field for dPMR446 channel 1, select **dPMR** and hold **OK** to save.
+Use **AUTO** in the VFO. Reception only.
+
 ## Editor de codeplug DM-32UV y DM-36
 
 En el DM-32UV, un firmware con capacidad ampliada permite 2.048 canales y 160
@@ -93,21 +115,27 @@ para compensar voces fuertes y débiles en DMR, P25, NXDN, YSF, M17 y D-STAR. El
 
 ### Tono de transmisión D-STAR y tema negro/naranja
 
-En **Settings → Talk & listen → D-STAR TX tone**, **Normal** conserva el sonido anterior,
-**Low cut** reduce los graves y **Bright** ofrece una reducción mayor para dar más presencia a la voz.
-El ajuste se guarda y se aplica desde la siguiente transmisión D-STAR. La ganancia del micrófono
-sigue controlando el nivel. Para comparar con un Icom, empieza con **Low cut** y mantén el mismo
-nivel de micrófono durante la comparación. La mejora acústica requiere una prueba con el receptor real.
+En **Settings → Talk & listen → D-STAR TX tone**, **Treble (Agudos)** reduce los graves profundos y
+realza la voz. Es el nuevo ajuste inicial. Si antes tenías **Normal**, selecciona **Normal** de nuevo
+para desactivar la ecualización. **Low cut** y **Bright** conservan su ajuste. El cambio se guarda y
+se aplica en la siguiente pulsación de PTT.
+
+Adaptación del [audio D-STAR de Jeff Gustafson (jeffgus)](https://github.com/jeffgus/DM32-nxdn-p25/releases/tag/v2026.12.13-b50da3a8).
+El preamplificador digital de D-STAR usa +30 dB con limitador de picos. **Mic gain** sigue ajustando el nivel.
+El codificador realza los armónicos de la voz cuando distingue el habla del ruido de fondo.
+La calidad de este cambio queda pendiente de escucha en un receptor físico.
+
+En **Settings → Display → Theme → Night Shift Green** (en español, **Noche (verde)**),
+el texto y los indicadores aparecen en verde sobre negro. Al cambiar de tema se recuperan
+los colores personalizados.
 
 En **Settings → Display → Theme → Black/orange**, la pantalla usa fondo negro y texto y números
 naranja, incluidos los menús. El tema funciona con los estilos de pantalla existentes y conserva
 los colores personalizados para cuando selecciones otro tema.
 
-**English.** **Settings → Talk & listen → D-STAR TX tone** offers **Normal** (the existing sound),
-**Low cut**, and **Bright**. The two new presets reduce bass before the D-STAR encoder; microphone
-gain still controls level. The setting is saved and takes effect on the next transmission. Start
-with **Low cut** and compare on the receiving Icom at the same microphone gain. Actual sound quality
-still needs an on-radio comparison. Select **Settings → Display → Theme → Black/orange** for orange
+**English.** **Settings → Talk & listen → D-STAR TX tone** defaults to **Treble**. Select **Normal**
+again after updating to bypass the tone filter. **Low cut** and **Bright** keep their previous responses.
+All four settings use the new D-STAR preamp and block peak limiter. Select **Settings → Display → Theme → Black/orange** for orange
 text and numbers on a black background across Home and the menus.
 
 ### Copiar ajustes entre dos DM-32UV
@@ -266,11 +294,30 @@ entre los pads **BAT** y **SW** de la placa principal).
 
 Para cambiar el grupo sin editar el codeplug, abre **Menú rápido › TG** en el canal P25 o NXDN e introduce el ID con el teclado o las flechas; en YSF, **Menú rápido › Dest** edita el callsign de destino. **Menú rápido › Code** cambia NAC, RAN o DG-ID según el modo. Estos valores son temporales; usa **Guardar canal** si quieres conservarlos.
 
+### Pantalla de actualización
+
+Al entrar en **PC Loader** desde el firmware, la foto del gato aparece en todos
+los temas junto con el estado de conexión y la indicación para salir. La pantalla
+la dibuja la versión instalada, así que el cambio se verá al volver a entrar en
+PC Loader después de instalar esta versión. El cargador de fábrica queda intacto.
+
 ### WIRES-X desde el DM-32UV
 
 En un canal o VFO YSF, abre **Menú rápido › 9 WX**. **Buscar nodo** consulta qué nodo responde y muestra la sala
 enlazada. Para cambiarla, selecciona **Conectar por ID**, teclea los cinco dígitos y pulsa **OK**. **Desconectar**
 solicita cerrar el enlace. Espera el estado que confirma el nodo antes de hablar con PTT.
+
+Si el radio indica **RX** y después aparece **Sin respuesta**, revisa la fila **RX**.
+**Data FR 1/4** indica que llegó en orden el primer fragmento de los cuatro esperados.
+Con **4/4**, aún se exige que la respuesta corresponda a la consulta y pase la suma de verificación.
+**DG-ID** indica que el filtro rechazó tráfico. **DN**, **VW** o **V/D-1** indican un modo de voz.
+El receptor vuelve a decodificar los bloques dañados usando el nivel de cada símbolo y conserva
+las comprobaciones de CRC. Esta segunda pasada se realiza en recepción, sin volver a transmitir.
+
+Cada comando se envía una sola vez. El radio da al nodo unos 600 ms adicionales para sincronizarse y espera
+la respuesta hasta seis segundos después de terminar la transmisión. Si aparece **Desconectado** junto con el
+nombre del nodo, la consulta tuvo éxito y el nodo está libre. Si aparece **Sin respuesta**, verifica el indicativo
+YSF, las frecuencias y la desviación del nodo. El DG-ID de recepción 00 acepta respuestas de cualquier DG-ID.
 
 Para un hotspot WPSD o Pi-Star con YSFGateway, usa las frecuencias del hotspot, el indicativo YSF del radio y
 el modo **YSF DN**, destino **ALL** y **DG-ID 00** para la primera prueba. En un canal guardado, ajusta **Desviación baja** según MMDVMHost. Usa **Off** si el hotspot tiene <code>LowDeviation=0</code> y **On** si tiene <code>LowDeviation=1</code>. El VFO usa desviación normal. Para enlazar un repetidor de la red Yaesu, el nodo local tiene que ofrecer WIRES-X por radio.

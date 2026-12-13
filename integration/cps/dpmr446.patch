@@ -1,0 +1,88 @@
+diff --git a/static/js/codeplug/channelmodes.js b/static/js/codeplug/channelmodes.js
+index 1e23bd0..97119b6 100644
+--- a/static/js/codeplug/channelmodes.js
++++ b/static/js/codeplug/channelmodes.js
+@@ -158,2 +158,3 @@ export function decodeModes(m, b) {
+ 		});
++		if ((c.kind === 10 || c.kind === 11) && (t.flags & 0x10)) c.txHz = c.rxHz += 5;
+ 		for (const [k, bit] of Object.entries(mod?.flags ?? {})) c[k] = (t.flags & bit) !== 0;
+@@ -393,2 +394,3 @@ export function modeEntries(m, entries, baseNames = () => new Map()) {
+ 		let flags = (src ? src.flags & (0xF0 | TAG.reserved) : 0) | (tx ? TAG.tx : 0) | (c.baseOwn ? TAG.baseOwn : 0);
++		if (c.kind === 10 || c.kind === 11) flags = c.rxHz % 10 === 5 ? flags | 0x10 : flags & ~0x10;
+ 		for (const [k, bit] of Object.entries(mod?.flags ?? {})) flags = c[k] ? flags | bit : flags & ~bit;
+diff --git a/static/js/codeplug/fields.js b/static/js/codeplug/fields.js
+index 169c951..938e01d 100644
+--- a/static/js/codeplug/fields.js
++++ b/static/js/codeplug/fields.js
+@@ -2,2 +2,3 @@
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // Field encodings of the open-firmware codeplug (docs/spec/open-firmware-cps.md 7.3): BCD frequencies, DMR IDs and
+@@ -154,2 +155,3 @@ export function put16(b, off, v) {
+ export function mhz(hz) {
++	if (hz % 10 === 5) return (hz / 1e6).toFixed(6);
+ 	return hz == null ? "" : (hz / 1e6).toFixed(5).replace(/0{1,2}$/, "");
+@@ -162,2 +164,5 @@ export function parseFreq(text) {
+ 	const n = Number(s);
++	// dPMR446 channel centers retain a sixth decimal in a receive-only mode tag.
++	const center = Math.round(n < 1e4 ? n * 1e6 : n);
++	if (center >= 446003125 && center <= 446196875 && (center - 446003125) % 6250 === 0) return center;
+ 	const hz = n < 1e4 ? Math.round(n * 1e5) * 10 : Math.round(n / 10) * 10;
+diff --git a/static/js/codeplug/model.js b/static/js/codeplug/model.js
+index 1cebbda..caaaf8e 100644
+--- a/static/js/codeplug/model.js
++++ b/static/js/codeplug/model.js
+@@ -2,2 +2,3 @@
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // The editing model: a whole codeplug as plain objects. Records keep their number (channel 1..1024, contact
+@@ -149,2 +150,4 @@ function flatChannel(c) {
+ 	const out = { ...c, dmrPrivacy: privacy, dmrPrivacyKey: privacy ? c.dmrPrivacyKey ?? c.dmrAesKid ?? 0 : undefined };
++	// The BCD record holds the lower 10 Hz point. The receive-only tag restores the last 5 Hz.
++	if ((c.kind === 10 || c.kind === 11) && c.rxHz % 10 === 5) out.rxHz = out.txHz = c.rxHz - 5;
+ 	delete out.dmrAesKid;
+diff --git a/tests/dpmr446.test.mjs b/tests/dpmr446.test.mjs
+new file mode 100644
+index 0000000..f1f0998
+--- /dev/null
++++ b/tests/dpmr446.test.mjs
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
++import test from "node:test";
++import assert from "node:assert/strict";
++import { empty, newChannel, encode, decode } from "../static/js/codeplug/model.js";
++import { setKind, decodeTag } from "../static/js/codeplug/channelmodes.js";
++import { parseFreq, mhz, getFreq } from "../static/js/codeplug/fields.js";
++import { channelAddr } from "../static/js/codeplug/records.js";
++
++test("dPMR446 keypad and editor agree on all 32 centers and the legacy BCD record", () => {
++	const model = empty();
++	for (let i = 0; i < 32; ++i) {
++		const hz = 446003125 + i * 6250;
++		assert.equal(parseFreq(mhz(hz)), hz);
++		assert.equal(parseFreq(String(hz)), hz);
++		const ch = newChannel({ name: "D" + i, rxHz: hz, txHz: hz });
++		model.channels.push(ch);
++		setKind(model, ch, 10);
++	}
++	const img = encode(model);
++	const saved = decode(img);
++	for (let i = 0; i < 32; ++i) {
++		const c = saved.channels.find(ch => ch.name === "D" + i);
++		assert.equal(c.rxHz, 446003125 + i * 6250);
++		assert.equal(c.txHz, c.rxHz);
++		assert.equal(c.rxOnly, true);
++		assert.equal(c.tagTx, false);
++		assert.equal(decodeTag(c.tagRaw).flags & 0x10, 0x10);
++		assert.equal(getFreq(img.bytes, channelAddr(c.number) + 0x10), c.rxHz - 5);
++	}
++	const first = saved.channels.find(c => c.name === "D0");
++	first.rxHz = first.txHz = 446003120;
++	const edited = decode(encode(saved)).channels.find(c => c.name === "D0");
++	assert.equal(edited.rxHz, 446003120);
++	assert.equal(decodeTag(edited.tagRaw).flags & 0x10, 0);
++	assert.equal(mhz(446003125), "446.003125");
++	assert.equal(mhz(446006250), "446.00625");
++});

@@ -1,0 +1,1054 @@
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index 9d92b7f..53d7cf4 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -107,6 +107,7 @@ typedef struct {
+ 	uint8_t fm_mdc_when;	// CODEPLUG_ANI_PRE / POST for FM without a channel ID
+ 	bool tx_inhibit;	// refuse every transmission
+ 	// Scan (CONFIG_SCAN)
++	uint8_t scan_start;	// 0 lower bound, 1 displayed frequency, 2 last scan stop
+ 	uint8_t scan_resume;	// scan_resume_t (radio/scan.h): 0 time, 1 carrier, 2 stop
+ 	uint8_t scan_hold_s;	// time mode: move on after this long on a signal
+ 	uint16_t scan_delay_ms;	// after the signal ends, move on after this long
+@@ -837,7 +838,7 @@ void radio_req_dmr_privacy(uint8_t type, uint16_t key);
+ // and zone position pos. Stop stays where the scan is, cancel goes back to where it started. Nuisance leaves the
+ // current stop out until the scan ends and moves on. Any channel, zone or VFO change, PTT, or hotspot mode stops it
+ // (dual watch: PTT doesn't, and a change starts from the selected channel; radio_req_dual)
+-typedef enum { RSCAN_STOP, RSCAN_ZONE, RSCAN_VFO, RSCAN_DUAL, RSCAN_CANCEL, RSCAN_NUISANCE, RSCAN_TOGGLE, RSCAN_NUISANCE_AT, RSCAN_MENU_PAUSE } radio_scan_cmd_t;
++typedef enum { RSCAN_STOP, RSCAN_ZONE, RSCAN_VFO, RSCAN_DUAL, RSCAN_CANCEL, RSCAN_NUISANCE, RSCAN_TOGGLE, RSCAN_NUISANCE_AT, RSCAN_MENU_PAUSE, RSCAN_NEXT } radio_scan_cmd_t;
+ #define RADIO_SCAN_ZONE_STOP UINT32_C(0x80000000)
+ #if CONFIG_DMR_REPLAY
+ typedef enum { RADIO_DMR_REPLAY_OFF, RADIO_DMR_REPLAY_ON, RADIO_DMR_REPLAY_PLAY } radio_dmr_replay_cmd_t;
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index b8a7a2a..01262fb 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -2536,7 +2536,7 @@ static void set_hear_all_latch(radio_sm_t *sm, bool on)
+ {
+ #if CONFIG_SCAN
+ 	// The setting can change while a zone scan is on an FM channel. Apply it at the next digital stop.
+-	if (sm->scan.kind == SCAN_ZONE && sm->view.ch.mode == RADIO_MODE_FM) {
++	if ((sm->scan.kind == SCAN_ZONE || sm->scan.kind == SCAN_VFO) && sm->view.ch.mode == RADIO_MODE_FM) {
+ 		sm->scan_hear_all = on;
+ 		return;
+ 	}
+@@ -5398,28 +5398,52 @@ static bool scan_selected_zone(const radio_sm_t *sm, unsigned zone)
+ 	return (sm->scan_zones[zone / 8u] & (1u << (zone % 8u))) != 0;
+ }
+ 
+-static bool scan_across_next(radio_sm_t *sm, uint32_t now_ms)
++static bool __attribute__((noinline)) scan_across_next(radio_sm_t *sm)
+ {
+ 	uint16_t count = codeplug_zone_count();
+ 	uint16_t current = sm->view.zone_index;
+-	if (!count || current >= count)
++	if (!count || count > CODEPLUG_ZONES_MAX || current >= count)
+ 		return false;
++	// Bound synchronous SPI work even with dozens of empty zones or thousands
++	// of excluded entries. The next poll resumes at the first untested entry.
++	unsigned budget = 8;
++	unsigned first = sm->scan_seeking ? sm->scan_pass : 0;
++	unsigned offset = sm->scan_seeking ? sm->scan_offset : 0;
++	sm->scan_seeking = false;
+ 	channel_t ch;
+ 	// First check the remainder of this zone, then the selected zones in
+ 	// order. Finish with the beginning of this zone, up to the current stop.
+-	for (uint16_t pass = 0; pass <= count; pass++) {
++	for (uint16_t pass = first; pass <= count; pass++) {
+ 		uint16_t zi = (uint16_t)((current + pass) % count);
+ 		if (!scan_selected_zone(sm, zi))
+ 			continue;
++		if (!budget) {
++			sm->scan_seeking = true;
++			sm->scan_pass = (uint8_t)pass;
++			sm->scan_offset = 0;
++			return false;
++		}
+ 		const zone_t *z = &sm->zone;
+ 		if (zi != current) {
++			budget--;
+ 			if (!read_zone(zi, &scan_zone_scratch))
+ 				continue;
+ 			z = &scan_zone_scratch;
+ 		}
+ 		uint16_t start = pass == 0 ? sm->view.zone_pos + 1u : 0;
+ 		uint16_t end = pass == count ? sm->view.zone_pos : z->count;
++		if (pass == first && offset > start)
++			start = (uint16_t)offset;
++		if (end > z->count)
++			end = z->count;
+ 		for (uint16_t pos = start; pos < end; pos++) {
++			if (!budget) {
++				sm->scan_seeking = true;
++				sm->scan_pass = (uint8_t)pass;
++				sm->scan_offset = (uint8_t)pos;
++				return false;
++			}
++			budget--;
+ 			uint16_t number = z->channels[pos];
+ 			if (number == sm->view.channel_number || !channel_read(number, &ch) ||
+ 			    ch.scan_skip || !scan_zone_listens(&ch, number))
+@@ -5432,7 +5456,6 @@ static bool scan_across_next(radio_sm_t *sm, uint32_t now_ms)
+ 				continue;
+ 			set_zone(sm, zi, z);
+ 			set_channel(sm, pos, &ch);
+-			tune(sm, now_ms);
+ 			return true;
+ 		}
+ 	}
+@@ -5477,6 +5500,8 @@ static void scan_stop(radio_sm_t *sm, bool cancel, uint32_t now_ms)
+ #if CONFIG_DMR
+ 	bool hear_all = hear_all_on(sm);	// never in dual watch (hear_all_on)
+ #endif
++	if (kind == SCAN_VFO)
++		sm->scan_last_hz[sm->view.vfo_index & 1u] = sm->view.ch.rx_hz;
+ 	scan_end(sc);
+ 	sm->view.scan_last_stop = 0;
+ 	if (cancel) {
+@@ -5519,7 +5544,7 @@ static void scan_stop(radio_sm_t *sm, bool cancel, uint32_t now_ms)
+ 	}
+ #endif
+ #if CODEPLUG_DM32_EXPANDED
+-	sm->scan_across_zones = false;
++	sm->scan_across_zones = sm->scan_seeking = false;
+ #endif
+ 	sm->view.scan_last_rx_ms = 0;
+ 	scan_publish(sm);
+@@ -5558,10 +5583,15 @@ static bool scan_step(radio_sm_t *sm, uint32_t now_ms)
+ 		tune(sm, now_ms);
+ #if CODEPLUG_DM32_EXPANDED
+ 	} else if (sm->scan_across_zones) {
+-		if (!scan_across_next(sm, now_ms)) {
+-			scan_stop(sm, false, now_ms);
++		if (!scan_across_next(sm)) {
++			if (sm->scan_seeking)
++				scan_publish(sm);
++			else
++				scan_stop(sm, false, now_ms);
+ 			return false;
+ 		}
++		// The channel scratch frame is gone before starting the next modem.
++		tune(sm, now_ms);
+ #endif
+ 	} else {
+ 		bool resume_peek = sc->peeking && !scan_pos_skipped(sc, sc->sweep_pos) && scan_usable(sc->sweep_pos, sm);
+@@ -5663,7 +5693,7 @@ static void scan_start(radio_sm_t *sm, uint8_t kind, uint32_t lo_hz, uint32_t hi
+ 	// Digital monitor on here (latched on this channel, not one left behind): on at every stop (#595)
+ 	sm->scan_hear_all = sm->hear_all_latch && sm->latch_ch == sm->view.channel_number &&
+ 			    sm->latch_vfo == sm->view.vfo;
+-	if (kind == SCAN_ZONE && sm->view.ch.mode == RADIO_MODE_FM) {
++	if ((kind == SCAN_ZONE || kind == SCAN_VFO) && sm->view.ch.mode == RADIO_MODE_FM) {
+ 		const settings_t *st = settings_begin();
+ 		sm->scan_hear_all = (st->ui_flags & SETTINGS_UI_HEAR_ALL) != 0;
+ 		settings_end(now_ms);
+@@ -5679,6 +5709,7 @@ static void scan_start(radio_sm_t *sm, uint8_t kind, uint32_t lo_hz, uint32_t hi
+ 	sc->step_hz = step_hz;
+ 	sc->vfo_mode = sm->view.ch.mode;
+ #if CODEPLUG_DM32_EXPANDED
++	sm->scan_seeking = false;
+ 	sm->scan_across_zones = kind == SCAN_ZONE && codeplug_scan_zones(sm->scan_zones);
+ 	if (sm->scan_across_zones) {
+ 		sm->scan_origin_zone = sm->view.zone_index;
+@@ -5701,10 +5732,15 @@ static void scan_start(radio_sm_t *sm, uint8_t kind, uint32_t lo_hz, uint32_t hi
+ 	}
+ 	if (kind != SCAN_VFO) {
+ 		// Nothing to scan when no other channel qualifies
+-		scan_t probe = *sc;
++		// Only these two fields change in scan_next_pos. Avoid a full scan_t
++		// copy on the radio task's stack during a modem switch.
++		uint16_t pos = sc->sweep_pos;
++		uint8_t since = sc->since_priority;
+ 		if (sc->watch && sc->priority_pos == sm->view.zone_pos)
+-			probe.since_priority = 0;
+-		int next = scan_next_pos(&probe, sm->zone.count, scan_usable, sm);
++			sc->since_priority = 0;
++		int next = scan_next_pos(sc, sm->zone.count, scan_usable, sm);
++		sc->sweep_pos = pos;
++		sc->since_priority = since;
+ 		if (next < 0 || next == sm->view.zone_pos) {
+ 			scan_end(sc);
+ 			return;
+@@ -5713,7 +5749,12 @@ static void scan_start(radio_sm_t *sm, uint8_t kind, uint32_t lo_hz, uint32_t hi
+ 	sm->view.scan_last_rx_ms = sm->view.last_rx_ms;
+ 	activity(sm, now_ms);
+ 	if (range) {
+-		vfo_set_hz(sm, lo_hz);
++		uint32_t at = sm->set.scan_start == 2 ? sm->scan_last_hz[sm->view.vfo_index & 1u] :
++			      sm->set.scan_start == 1 ? sc->origin_hz : lo_hz;
++		if (at < lo_hz || at > hi_hz || !board_in_band(at, false) ||
++		    (sm->view.bcast && (at - lo_hz) % step_hz))
++			at = lo_hz;
++		vfo_set_hz(sm, at);
+ 		tune(sm, now_ms);
+ 		scan_tuned(sc, now_ms);
+ 		scan_publish(sm);
+@@ -5909,6 +5950,10 @@ static bool scan_carrier_heard(const radio_sm_t *sm, const radio_status_t *st, u
+ static void scan_fast_tick(radio_sm_t *sm, uint32_t now_ms)
+ {
+ 	scan_t *sc = &sm->scan;
++#if CODEPLUG_DM32_EXPANDED
++	if (sm->scan_seeking)
++		return;
++#endif
+ 	bool fast = (sc->kind == SCAN_ZONE && sm->set.zone_scan_dwell_ms == RADIO_ZONE_SCAN_FAST_MS) ||
+ 		    (sc->kind == SCAN_VFO && sm->set.scan_dwell_ms <= RADIO_SCAN_DWELL_MS);
+ 	if (!fast ||
+@@ -5917,6 +5962,10 @@ static void scan_fast_tick(radio_sm_t *sm, uint32_t now_ms)
+ 	    sm->view.bcast || sm->view.am_unavailable || BENCH_HELD(sm) || !board.radio->scan_status)
+ 		return;
+ 	uint8_t mode = sm->view.ch.mode;
++	#if CONFIG_DMR
++	if (air_mode(mode) && sm->scan_hear_all)
++		return; // a monitored air call needs a full sync probe even when the fast RSSI sample is quiet
++#endif
+ 	if ((mode != RADIO_MODE_FM && !air_mode(mode)) || sm->view.ch.kind == CODEPLUG_KIND_AUTO ||
+ 	    scan_on_trunk(sm))
+ 		return;
+@@ -6063,6 +6112,12 @@ static void scan_service(radio_sm_t *sm, const radio_status_t *st, uint32_t now_
+ 		scan_publish(sm);
+ 		return;
+ 	}
++#if CODEPLUG_DM32_EXPANDED
++	if (sm->scan_seeking) {
++		scan_step(sm, now_ms);
++		return;
++	}
++#endif
+ #if CONFIG_MONITOR_SCAN
+ 	if (sc->kind != SCAN_DUAL && sm->view.ch.mode == RADIO_MODE_AUTO) {
+ 		scan_pause(sc, sm->view.monitor, now_ms);
+@@ -6124,7 +6179,7 @@ static void scan_service(radio_sm_t *sm, const radio_status_t *st, uint32_t now_
+ 		uint32_t heard_ms;
+ 		sync = dmr_call_last_activity(&heard_ms) && (int32_t)(heard_ms - sc->tuned_ms) >= sc->cfg.settle_ms &&
+ 		       now_ms - heard_ms <= RADIO_SCAN_DMR_SYNC_AGE_MS;
+-		if (sm->view.dmr.state == RDMR_RX_OTHER) {
++		if (sm->view.dmr.state == RDMR_RX_OTHER && !hear_all_on(sm)) {
+ 			carrier = sync = false;
+ 			rejected = true;
+ 		}
+@@ -6177,6 +6232,10 @@ static void scan_service(radio_sm_t *sm, const radio_status_t *st, uint32_t now_
+ 		if (rejected)
+ 			sc->heard = false;
+ 		uint16_t dwell = sc->kind == SCAN_ZONE ? sm->set.zone_scan_dwell_ms : sm->set.scan_dwell_ms;
++#if CONFIG_DMR
++		if (dmr && sm->scan_hear_all && dwell < RADIO_SCAN_DMR_FALLBACK_MS)
++			dwell = RADIO_SCAN_DMR_FALLBACK_MS;
++#endif
+ 		if (dmr && dwell < RADIO_SCAN_DMR_FALLBACK_MS) {
+ 			uint32_t age = now_ms - sc->tuned_ms;
+ 			if (sc->quiet_samples == 1 && age >= RADIO_POLL_MS && age <= 30 && !carrier)
+@@ -6296,6 +6355,12 @@ static void scan_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms
+ 			scan_start(sm, sm->view.vfo ? SCAN_VFO : SCAN_ZONE, 0, 0, now_ms);
+ 		}
+ 		break;
++	case RSCAN_NEXT:
++		if (sm->scan.kind == SCAN_VFO || sm->scan.kind == SCAN_ZONE) {
++			sm->view.scan_last_stop = 0;
++			scan_step(sm, now_ms);
++		}
++		break;
+ 	case RSCAN_NUISANCE:
+ 	case RSCAN_NUISANCE_AT: {
+ 		if (!scan_on(&sm->scan) || dual_running(sm))
+@@ -9475,6 +9540,7 @@ static void settings_to_radio(const settings_t *st, radio_settings_t *s)
+ 		clamp_settings(s);
+ 	}
+ 	s->led_mode = st->rs_led_mode <= RADIO_LED_OFF ? st->rs_led_mode : RADIO_LED_NORMAL;
++	s->scan_start = st->rs_scan_start <= 2 ? st->rs_scan_start : 0;
+ 	s->scan_lo_hz = st->rs_scan_lo_hz;
+ 	s->scan_hi_hz = st->rs_scan_hi_hz;
+ 	s->permit_style = st->rs_permit_style <= RADIO_PERMIT_TRIPLE ? st->rs_permit_style : RADIO_PERMIT_DEFAULT;
+@@ -9535,6 +9601,7 @@ static void radio_to_settings(const radio_settings_t *s, uint32_t now_ms)
+ 		SETTINGS_ZONE_SCAN_FAST : (uint8_t)(s->zone_scan_dwell_ms / 25u);
+ 	st->rs_beep_level = s->beep_level;
+ 	st->rs_led_mode = s->led_mode;
++	st->rs_scan_start = s->scan_start;
+ 	st->rs_scan_lo_hz = s->scan_lo_hz;
+ 	st->rs_scan_hi_hz = s->scan_hi_hz;
+ 	st->rs_permit_style = s->permit_style;
+@@ -9585,6 +9652,11 @@ static void use_settings(radio_sm_t *sm, const radio_settings_t *s, uint32_t now
+ 	outputs(sm);
+ 	apply_tot(sm);
+ #if CONFIG_SCAN
++	if (sm->scan.kind == SCAN_VFO || sm->scan.kind == SCAN_ZONE) {
++		sm->scan.cfg.hold_ms = (uint16_t)(sm->set.scan_hold_s * 1000u);
++		sm->scan.cfg.resume = sm->set.scan_resume;
++		sm->scan.cfg.delay_ms = sm->set.scan_delay_ms;
++	}
+ 	if (sm->scan.kind == SCAN_ZONE && sm->scan.cfg.dwell_ms != sm->set.zone_scan_dwell_ms) {
+ 		// Tools' zone dwell takes effect on this stop too; all signal probe and hold times stay unchanged
+ 		sm->scan.cfg.dwell_ms = sm->set.zone_scan_dwell_ms < sm->scan.cfg.settle_ms ? sm->scan.cfg.settle_ms :
+@@ -11330,7 +11402,6 @@ void radio_sm_cw_text(radio_sm_t *sm, const char *text, uint8_t len, uint32_t co
+ // This is not A1A and must never fall back to a live microphone.
+ static void cw_rf_begin(radio_sm_t *sm, const char *text, uint8_t len, uint32_t now_ms)
+ {
+-	static const subtone_t none = { TONE_NONE, 0 };
+ 	uint8_t reason = tx_check(sm);
+ 	sm->view.cw.tx_deny = reason;
+ 	if (!cw_tool_available(sm) || sm->view.cw.preview || sm->cw_audio_guard || sm->power_off_req ||
+@@ -11360,7 +11431,8 @@ static void cw_rf_begin(radio_sm_t *sm, const char *text, uint8_t len, uint32_t
+ 	sm->cw_rf_start_ms = now_ms;
+ 	outputs(sm);
+ 	const channel_t *ch = &sm->view.ch;
+-	if (!key_tx(sm, ch->tx_hz, (radio_bw_t)ch->bw, sm->view.power, &none) ||
++	const subtone_t *access = sm->view.talkaround ? &ch->rx_tone : &ch->tx_tone;
++	if (!key_tx(sm, radio_tx_frequency(&sm->view), (radio_bw_t)ch->bw, sm->view.power, access) ||
+ 	    !board.radio->tx_tone(sm->view.cw.pitch_hz) ||
+ 	    !board.radio->tx_tone_key(false)) {
+ 		cw_rf_stop(sm, now_ms);
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+index 2636259..cdad37d 100644
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -113,6 +113,7 @@ static bool rose_palette(void)
+ 
+ #if CONFIG_UI_BUBBLES
+ static bool custom_ui_enabled(void);
++static void cu_pal(void);
+ static bool cu_home(const radio_view_t *v, const ui_state_t *s);
+ static void cu_channel_details(const radio_view_t *v, const ui_state_t *s);
+ static bool cu_detail_rows;
+@@ -5776,6 +5777,13 @@ void ui_draw_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l
+ 	int y = list_top(v, s, l, true);
+ 	int y_end = list_bottom(s);
+ 	int row_h = L->row_h;
++#if CONFIG_UI_KAWAII && CONFIG_UI_BUBBLES && !CONFIG_UI_BUBBLE_FONT
++	bool compact = custom_ui_enabled();
++	if (compact && y_end > y) {
++		cu_pal();
++		gfx_fill(0, y, w, y_end - y, cu_buf.palette.paper);
++	}
++#endif
+ #if CONFIG_UI_KAWAII
+ 	if (kawaii())
+ 		row_h += 6;
+@@ -5829,11 +5837,23 @@ void ui_draw_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l
+ 			vfg = ui_col.warn;
+ 		if (focus) {
+ 			color_t bg = (it.flags & UI_ITEM_EDIT) ? ui_col.warn : ui_col.focus;
+-			gfx_fill(0, ry, w, row_h, bg);
++#if CONFIG_UI_KAWAII && CONFIG_UI_BUBBLES && !CONFIG_UI_BUBBLE_FONT
++			if (!compact)
++#endif
++				gfx_fill(0, ry, w, row_h, bg);
+ 			fg = gfx_bpp() == 1 ? ui_col.bg : (it.flags & UI_ITEM_EDIT) ? colored_pill_fg() : ui_col.focus_fg;
+ 			vfg = fg;
+ 		}
+-		int x = 1;
++		int x = 1, inset = kawaii() ? 8 : 0;
++#if CONFIG_UI_KAWAII && CONFIG_UI_BUBBLES && !CONFIG_UI_BUBBLE_FONT
++		if (compact) {
++			kawaii_card(2, ry + 1, w - 4, row_h - 2, focus ?
++				    ((it.flags & UI_ITEM_EDIT) ? ui_col.warn : ui_col.focus) : cu_buf.palette.box);
++			if (!focus && !(it.flags & (UI_ITEM_DIM | UI_ITEM_WARN | UI_ITEM_INFO)))
++				fg = cu_buf.palette.tan;
++			x = inset = 4;
++		}
++#endif
+ #if CONFIG_UI_KAWAII
+ 		if (kawaii()) {
+ 			kawaii_card(2, ry + 2, w - 4, row_h - 4,
+@@ -5872,7 +5892,7 @@ void ui_draw_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l
+ 		if (kawaii() && x + gfx_text_width(f, it.label) + gfx_text_width(f, val) + f->w / 2 + 1 > w - 8)
+ 			rf = L->tiny;
+ #endif
+-		int text_y = ry + (row_h - rf->h) / 2, right = w - (kawaii() ? 8 : 0);
++		int text_y = ry + (row_h - rf->h) / 2, right = w - inset;
+ 		if (it.flags & UI_ITEM_CHECK) {
+ 			// Seven pixels wide, with space for the list's right-edge scroll marks.
+ 			right -= 12;
+diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+index 39797ef..da3b210 100644
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -189,6 +189,7 @@ bool ui_svc_save_talk_target(uint32_t id, bool private_call);
+ // --- Scan (radio-features). Whether a scan runs is radio_view_t.scan ---
+ bool ui_svc_scan(bool on);			// on: the zone (in the VFO: the band); off: stop where it is
+ bool ui_svc_scan_menu_pause(bool paused);
++void ui_svc_scan_next(void);
+ bool ui_svc_scan_skip(uint32_t target);			// nuisance delete of the channel that stopped the scan
+ // Dual watch (docs/ux/dual-watch.md): two channels, each a channel of any zone or the VFO. ref[sel] is the selected
+ // one: PTT transmits on it (and the watch goes on after), keys and quick settings act on it. NULL refs stop the
+@@ -525,6 +526,7 @@ typedef enum {
+ 	// The VFO's automatic step in the AM air band (Settings > Talk, CONFIG_AM_RX; radio_settings_t.airband_step), in 10 Hz
+ 	// units like the VFO step: 2500 (25 kHz) or 833 (the 8.33 kHz grid)
+ 	UI_SET_AIRBAND_STEP,
++	UI_SET_SCAN_START, UI_SET_SCAN_RESUME, UI_SET_SCAN_HOLD,
+ 	UI_SET_COUNT
+ } ui_setting_t;
+ 
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index 2908060..58a97f7 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -478,6 +478,7 @@ typedef struct {
+ 	uint32_t activity_ms;		// last request, reception or transmission (battery save)
+ 	bool tot_warned;		// the time-out warning sounded for this transmission
+ #if CONFIG_SCAN
++	uint32_t scan_last_hz[2];	// session only, one stop per VFO
+ 	scan_t scan;
+ #if CONFIG_P25_TRUNK
+ 	uint32_t trunk_scan_step;	// scan.steps when trunk_ctl_ms was taken: a new stop starts it again
+@@ -487,6 +488,8 @@ typedef struct {
+ 	uint8_t scan_zones[CODEPLUG_SCAN_ZONE_BYTES];
+ 	uint16_t scan_origin_zone;
+ 	bool scan_across_zones;
++	bool scan_seeking;
++	uint8_t scan_pass, scan_offset;
+ #endif
+ 	radio_dual_ref_t dual[2];	// SCAN_DUAL: the two channels
+ 	uint8_t dual_sel;		// ... the selected one (PTT)
+diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
+index 350cff2..1609679 100644
+--- a/core/radio/radio_task.c
++++ b/core/radio/radio_task.c
+@@ -140,7 +140,7 @@ static bool send(const radio_req_t *req, TickType_t wait)
+ 	// in the queue and key the restored channel.
+ 	if (board.radio->monitor_tx_blocked != NULL && board.radio->monitor_tx_blocked() &&
+ 	    !(__atomic_load_n(&auto_navigation_enabled, __ATOMIC_ACQUIRE) && radio_auto_navigation(req->type)) &&
+-	    req->type != RREQ_MONITOR_SCAN && req->type != RREQ_SETTINGS &&
++	    req->type != RREQ_MONITOR_SCAN && req->type != RREQ_MONITOR && req->type != RREQ_SETTINGS &&
+ 	    req->type != RREQ_POWER_OFF && req->type != RREQ_STANDBY)
+ 		return false;
+ #endif
+diff --git a/core/settings/settings.h b/core/settings/settings.h
+index d7ff5fb..9619174 100644
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -278,7 +278,8 @@ typedef struct {
+ 	uint8_t vfo_dmr_type[2];	// VFO_DMR_TYPE_*; older saves default to the legacy key type
+ 	int8_t digital_bass_db, digital_treble_db; // previously zero-filled padding
+ 	uint8_t rs_airband_step;	// radio_settings_t.airband_step + 1, 0 = the default (25 kHz); appended
+-	uint8_t reserved_airband[3];	// keeps the record free of padding (settings-store.md 3)
++	uint8_t rs_scan_start;	// 0 low, 1 current, 2 last, formerly zero padding
++	uint8_t reserved_airband[2];	// keeps the record free of padding (settings-store.md 3)
+ } settings_t;
+ 
+ // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index 64533a1..0d380a8 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -2807,6 +2807,11 @@ msgctxt "CHAN_VALUE_SCANNED"
+ msgid "Scanned"
+ msgstr "Escaneado"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_VALUE_FOLLOW_GLOBAL"
++msgid "Use global"
++msgstr "Usar global"
++
+ #: core/ui/ui_menus.c core/ui/ui_svc_storage.c
+ msgctxt "TOAST_NAME_FIRST"
+ msgid "Give it a name first"
+@@ -4737,6 +4742,31 @@ msgctxt "SET_VALUE_SFR_RX_DUAL_PATH"
+ msgid "Dual-path RX"
+ msgstr "RX doble vía"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SCAN_CURRENT_FREQ"
++msgid "Current frequency"
++msgstr "Frec. actual"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_LAST_FREQ"
++msgid "Last frequency"
++msgstr "Última frec."
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_TIME"
++msgid "Time"
++msgstr "Tiempo"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_CARRIER"
++msgid "Carrier"
++msgstr "Portadora"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_STOP_CHOICE"
++msgid "Stop"
++msgstr "Detener"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_EMPTY_CHANNEL_DWELL"
+ msgid "Empty-channel dwell"
+@@ -4747,6 +4777,21 @@ msgctxt "SET_LABEL_SCAN_RESUME_DELAY"
+ msgid "Resume after call"
+ msgstr "Reanudar tras llamada"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SCAN_START_CHOICE"
++msgid "VFO scan start"
++msgstr "Inicio barrido VFO"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_RESUME_CHOICE"
++msgid "Scan resume"
++msgstr "Reanudar barrido"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_HOLD_TIME"
++msgid "Scan hold time"
++msgstr "Tiempo de pausa"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_VALUE_PERMIT_CHIRP"
+ msgid "Chirp"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index ea8fffe..a9b46fc 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -2807,6 +2807,11 @@ msgctxt "CHAN_VALUE_SCANNED"
+ msgid "Scanned"
+ msgstr "Balayé"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_VALUE_FOLLOW_GLOBAL"
++msgid "Use global"
++msgstr "Réglage global"
++
+ #: core/ui/ui_menus.c core/ui/ui_svc_storage.c
+ msgctxt "TOAST_NAME_FIRST"
+ msgid "Give it a name first"
+@@ -4737,6 +4742,31 @@ msgctxt "SET_VALUE_SFR_RX_DUAL_PATH"
+ msgid "Dual-path RX"
+ msgstr "RX double voie"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SCAN_CURRENT_FREQ"
++msgid "Current frequency"
++msgstr "Fréq. actuelle"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_LAST_FREQ"
++msgid "Last frequency"
++msgstr "Dernière fréq."
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_TIME"
++msgid "Time"
++msgstr "Temps"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_CARRIER"
++msgid "Carrier"
++msgstr "Porteuse"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_STOP_CHOICE"
++msgid "Stop"
++msgstr "Arrêt"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_EMPTY_CHANNEL_DWELL"
+ msgid "Empty-channel dwell"
+@@ -4747,6 +4777,21 @@ msgctxt "SET_LABEL_SCAN_RESUME_DELAY"
+ msgid "Resume after call"
+ msgstr "Reprendre après l'appel"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SCAN_START_CHOICE"
++msgid "VFO scan start"
++msgstr "Début balayage VFO"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_RESUME_CHOICE"
++msgid "Scan resume"
++msgstr "Reprise balayage"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_HOLD_TIME"
++msgid "Scan hold time"
++msgstr "Temps de pause"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_VALUE_PERMIT_CHIRP"
+ msgid "Chirp"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index 2dfc597..57e8d9b 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -2807,6 +2807,11 @@ msgctxt "CHAN_VALUE_SCANNED"
+ msgid "Scanned"
+ msgstr "Scansionato"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_VALUE_FOLLOW_GLOBAL"
++msgid "Use global"
++msgstr "Usa globale"
++
+ #: core/ui/ui_menus.c core/ui/ui_svc_storage.c
+ msgctxt "TOAST_NAME_FIRST"
+ msgid "Give it a name first"
+@@ -4737,6 +4742,31 @@ msgctxt "SET_VALUE_SFR_RX_DUAL_PATH"
+ msgid "Dual-path RX"
+ msgstr "RX doppia via"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SCAN_CURRENT_FREQ"
++msgid "Current frequency"
++msgstr "Freq. attuale"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_LAST_FREQ"
++msgid "Last frequency"
++msgstr "Ultima freq."
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_TIME"
++msgid "Time"
++msgstr "Tempo"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_CARRIER"
++msgid "Carrier"
++msgstr "Portante"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_STOP_CHOICE"
++msgid "Stop"
++msgstr "Arresta"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_EMPTY_CHANNEL_DWELL"
+ msgid "Empty-channel dwell"
+@@ -4747,6 +4777,21 @@ msgctxt "SET_LABEL_SCAN_RESUME_DELAY"
+ msgid "Resume after call"
+ msgstr "Riprendi dopo la chiamata"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SCAN_START_CHOICE"
++msgid "VFO scan start"
++msgstr "Avvio scansione VFO"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_RESUME_CHOICE"
++msgid "Scan resume"
++msgstr "Ripresa scansione"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_HOLD_TIME"
++msgid "Scan hold time"
++msgstr "Durata pausa"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_VALUE_PERMIT_CHIRP"
+ msgid "Chirp"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index c4eff5b..56e31cf 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -2809,6 +2809,11 @@ msgctxt "CHAN_VALUE_SCANNED"
+ msgid "Scanned"
+ msgstr "已扫描"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SET_VALUE_FOLLOW_GLOBAL"
++msgid "Use global"
++msgstr "使用设置"
++
+ #: core/ui/ui_menus.c core/ui/ui_svc_storage.c
+ msgctxt "TOAST_NAME_FIRST"
+ msgid "Give it a name first"
+@@ -4739,6 +4744,31 @@ msgctxt "SET_VALUE_SFR_RX_DUAL_PATH"
+ msgid "Dual-path RX"
+ msgstr "双路接收"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SCAN_CURRENT_FREQ"
++msgid "Current frequency"
++msgstr "当前频率"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_LAST_FREQ"
++msgid "Last frequency"
++msgstr "上次频率"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_TIME"
++msgid "Time"
++msgstr "时间"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_CARRIER"
++msgid "Carrier"
++msgstr "载波"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_STOP_CHOICE"
++msgid "Stop"
++msgstr "停止"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_LABEL_EMPTY_CHANNEL_DWELL"
+ msgid "Empty-channel dwell"
+@@ -4749,6 +4779,21 @@ msgctxt "SET_LABEL_SCAN_RESUME_DELAY"
+ msgid "Resume after call"
+ msgstr "通话结束后恢复扫描"
+ 
++#: core/ui/ui_menus.c
++msgctxt "SCAN_START_CHOICE"
++msgid "VFO scan start"
++msgstr "VFO扫描起点"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_RESUME_CHOICE"
++msgid "Scan resume"
++msgstr "扫描恢复"
++
++#: core/ui/ui_menus.c
++msgctxt "SCAN_HOLD_TIME"
++msgid "Scan hold time"
++msgstr "扫描保持时间"
++
+ #: core/ui/ui_menus.c
+ msgctxt "SET_VALUE_PERMIT_CHIRP"
+ msgid "Chirp"
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index 858af61..8d92b56 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -1271,6 +1271,12 @@ bool ui_home_key(const input_event_t *ev)
+ 	if (is_nav(ev)) {
+ 		if (ui_st.entry)
+ 			entry_cancel();
++#if CONFIG_SCAN
++		if (ui_st.scanning) {
++			ui_svc_scan_next();
++			return true;
++		}
++#endif
+ 		// Settings > Keys > Up/Down on Home: the channel (default), the zone, or the talk target (DMR channels). The
+ 		// arrow keys only: the channel knob always steps the channel, so the two can do different jobs (#25)
+ 		bool arrows = ev->action != ACT_ENC_STEP;
+@@ -2017,8 +2023,9 @@ static void quick_activate(int tile)
+ #endif
+ 		bool same = view->ch.tx_tone.type == view->ch.rx_tone.type &&
+ 			(view->ch.tx_tone.type == TONE_NONE || view->ch.tx_tone.value == view->ch.rx_tone.value);
+-		ui_st.tone_target = same ? RADIO_TONE_BOTH : RADIO_TONE_TX;
+-		ui_st.tone_edit = view->ch.tx_tone;
++		ui_st.tone_target = same ? RADIO_TONE_BOTH :
++			view->ch.tx_tone.type == TONE_NONE ? RADIO_TONE_RX : RADIO_TONE_TX;
++		ui_st.tone_edit = ui_st.tone_target == RADIO_TONE_RX ? view->ch.rx_tone : view->ch.tx_tone;
+ 		ui_st.quick_edit = true;
+ 		ui_toast(TR(QUICK_TOAST_TONE_KEYS, "Up/Dn tone  # TX/RX"));
+ 		break;
+@@ -2824,7 +2831,7 @@ void ui_apply_setting(uint8_t id, int32_t v)
+ 	case UI_SET_ALIAS_SHOW: ui_st.alias_show = v != 0; break;
+ 	case UI_SET_HEAR_ALL_DEFAULT:
+ #if CONFIG_DMR
+-		if (ui_st.hear_all_default != (v != 0) && view && view->scan == SCAN_ZONE)
++		if (ui_st.hear_all_default != (v != 0) && view && (view->scan == SCAN_ZONE || view->scan == SCAN_VFO))
+ 			ui_svc_hear_all(v != 0);
+ 		hear_all_key = 0;
+ #endif
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index 0f9c2ab..d37761c 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -4203,7 +4203,10 @@ static void chinfo_item(uint16_t i, ui_item_t *it)
+ 		sb_str(&b, ch->scan_skip ? TR(CHAN_VALUE_SCAN_SKIPPED, "Skipped") : TR(CHAN_VALUE_SCANNED, "Scanned"));
+ 		break;
+ 	case CE_ECO:
+-		sb_onoff(&b, !ch->no_eco);
++		if (ch->no_eco)
++			sb_str(&b, TR(VALUE_OFF, "Off"));
++		else
++			sb_str(&b, TR(SET_VALUE_FOLLOW_GLOBAL, "Use global"));
+ 		break;
+ 	case CE_ZONES:
+ 		sb_chinfo_zones(&b, ced_num);
+@@ -9395,11 +9398,20 @@ static const tr_id_t n_zone_scan_dwell[] = { TRX(ZONE_SCAN_VALUE_20_MS, "20 ms")
+ static const int16_t v_scan_delay[] = { 0, 500, 1000, 2000, 3000, 5000, 10000 };
+ static const tr_id_t n_scan_delay[] = { TRX(VALUE_0_S, "0 s"), TRX(VALUE_0_5_S, "0.5 s"), TRX(VALUE_1_S, "1 s"),
+ 	TRX(VALUE_2_S, "2 s"), TRX(VALUE_3_S, "3 s"), TRX(VALUE_5_S, "5 s"), TRX(VALUE_10_S, "10 s") };
++static const int16_t v_scan_choice[] = { 0, 1, 2 };
++static const tr_id_t n_scan_start[] = { TRN(TOOLS_ROW_SCAN_LOW, "Scan low"), TRN(SCAN_CURRENT_FREQ, "Current frequency"),
++	TRN(SCAN_LAST_FREQ, "Last frequency") };
++static const tr_id_t n_scan_resume[] = { TRN(SCAN_TIME, "Time"), TRN(SCAN_CARRIER, "Carrier"), TRN(SCAN_STOP_CHOICE, "Stop") };
+ static const set_item_t s_zone_scan[] = {
+ 	LIST(TRN(SET_LABEL_EMPTY_CHANNEL_DWELL, "Empty-channel dwell"), "zone scan speed delay channel time",
+ 	     UI_SET_ZONE_SCAN_DWELL, v_zone_scan_dwell, n_zone_scan_dwell),
+ 	LIST(TRN(SET_LABEL_SCAN_RESUME_DELAY, "Resume after call"), "scan delay hang resume hold DMR",
+ 	     UI_SET_SCAN_DELAY_MS, v_scan_delay, n_scan_delay),
++#if CONFIG_VFO
++	LIST(TRN(SCAN_START_CHOICE, "VFO scan start"), "scan start frequency", UI_SET_SCAN_START, v_scan_choice, n_scan_start),
++#endif
++	LIST(TRN(SCAN_RESUME_CHOICE, "Scan resume"), "scan resume", UI_SET_SCAN_RESUME, v_scan_choice, n_scan_resume),
++	NUMBER(TRN(SCAN_HOLD_TIME, "Scan hold time"), "scan hold seconds", UI_SET_SCAN_HOLD, 1, 60, 1, " s"),
+ };
+ 
+ static const int16_t v_permit[] = { RADIO_PERMIT_DEFAULT, RADIO_PERMIT_CHIRP, RADIO_PERMIT_TRIPLE };
+@@ -10131,6 +10143,9 @@ static const char *set_why_not(const set_item_t *s)
+ 		return !CONFIG_BEEP ? TR(WHY_TONES_NOT_IN_BUILD, "Tones: not in this build") : feats() & UI_FEAT_SCAN ?
+ 			NULL : TR(WHY_SCAN_NOT_IN_BUILD, "Scan: not in this build");
+ 	case UI_SET_ZONE_SCAN_DWELL:
++	case UI_SET_SCAN_START:
++	case UI_SET_SCAN_RESUME:
++	case UI_SET_SCAN_HOLD:
+ 	case UI_SET_SCAN_DELAY_MS:
+ 		return feats() & UI_FEAT_SCAN ? NULL : TR(WHY_SCAN_NOT_IN_BUILD, "Scan: not in this build");
+ 	case UI_SET_EMERGENCY_TONE:
+diff --git a/core/ui/ui_svc_radio.c b/core/ui/ui_svc_radio.c
+index e2a5257..757b1f2 100644
+--- a/core/ui/ui_svc_radio.c
++++ b/core/ui/ui_svc_radio.c
+@@ -494,6 +494,7 @@ bool ui_svc_scan(bool on)
+ 	return true;
+ }
+ 
++void ui_svc_scan_next(void) { radio_req_scan(RSCAN_NEXT); }
+ bool ui_svc_scan_skip(uint32_t target)
+ {
+ 	return radio_req_scan_skip(target);
+@@ -706,6 +707,15 @@ void ui_svc_apply(uint8_t id, int32_t value)
+ 	case UI_SET_ZONE_SCAN_DWELL:
+ 		rs.zone_scan_dwell_ms = v16;
+ 		break;
++	case UI_SET_SCAN_START:
++		if (v16 <= 2) rs.scan_start = (uint8_t)v16;
++		break;
++	case UI_SET_SCAN_RESUME:
++		if (v16 <= 2) rs.scan_resume = (uint8_t)v16;
++		break;
++	case UI_SET_SCAN_HOLD:
++		if (v16 && v16 <= 60) rs.scan_hold_s = (uint8_t)v16;
++		break;
+ 	case UI_SET_SCAN_DELAY_MS:
+ 		rs.scan_delay_ms = v16;
+ 		break;
+diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
+index 5396d58..af7520a 100644
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -387,6 +387,11 @@ int32_t ui_svc_setting_get(uint8_t id)
+ 	case UI_SET_ZONE_SCAN_DWELL:
+ 		radio_get_settings(&rs);
+ 		return rs.zone_scan_dwell_ms;
++	case UI_SET_SCAN_START:
++	case UI_SET_SCAN_RESUME:
++	case UI_SET_SCAN_HOLD:
++		radio_get_settings(&rs);
++		return id == UI_SET_SCAN_START ? rs.scan_start : id == UI_SET_SCAN_RESUME ? rs.scan_resume : rs.scan_hold_s;
+ 	case UI_SET_SCAN_DELAY_MS:
+ 		radio_get_settings(&rs);
+ 		return rs.scan_delay_ms;
+@@ -539,6 +544,9 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+ 	case UI_SET_VFO_SCAN_LOW:
+ 	case UI_SET_VFO_SCAN_HIGH:
+ 	case UI_SET_ZONE_SCAN_DWELL:
++	case UI_SET_SCAN_START:
++	case UI_SET_SCAN_RESUME:
++	case UI_SET_SCAN_HOLD:
+ 	case UI_SET_SCAN_DELAY_MS:
+ 	case UI_SET_DMR_ROGER:
+ #if CONFIG_AM_RX
+diff --git a/core/ui/ui_svc_stub.c b/core/ui/ui_svc_stub.c
+index 0231f80..5c02171 100644
+--- a/core/ui/ui_svc_stub.c
++++ b/core/ui/ui_svc_stub.c
+@@ -108,6 +108,7 @@ WEAK void ui_svc_t3_poll(uint32_t id) { (void)id; }
+ WEAK void ui_svc_t3_dial(const char *digits) { (void)digits; }
+ WEAK bool ui_svc_t3_cli(uint32_t gw, char *out, size_t len) { (void)gw; (void)out; (void)len; return false; }
+ #endif
++WEAK void ui_svc_scan_next(void) { }
+ WEAK bool ui_svc_scan_skip(uint32_t target) { (void)target; return false; }
+ WEAK bool ui_svc_dual(const ui_dual_ref_t ref[2], uint8_t sel) { (void)ref; (void)sel; return false; }
+ WEAK bool ui_svc_dual_get(ui_dual_ref_t ref[2], uint8_t *sel) { (void)ref; (void)sel; return false; }
+diff --git a/docs/spec/radio-features.md b/docs/spec/radio-features.md
+index 85d6902..a059b8b 100644
+--- a/docs/spec/radio-features.md
++++ b/docs/spec/radio-features.md
+@@ -54,6 +54,10 @@ codeplugs that wrote 0 for "no time-out" now get the radio's.
+ 
+ ## 2. Scan (CONFIG_SCAN)
+ 
++A bounded VFO sweep can start at the lower limit, current frequency or the last stop on that VFO.
++The last stop lives in RAM. An unavailable frequency falls back to the lower limit.
++`RSCAN_NEXT` advances a zone or VFO scan without changing its nuisance list.
++
+ Requests: `radio_req_scan(cmd)` with stop, zone, VFO, dual, cancel, nuisance or toggle; `radio_req_scan_vfo(lo, hi)`;
+ `radio_req_scan_dual(pos)`; `radio_req_dual(ref, sel)` (2.1). The view shows `scan` (off / zone / vfo / dual), `scan_phase` and `scan_skipped`; the
+ tuned channel or frequency is the core view's as usual.
+diff --git a/docs/user/07-channels-zones-vfo.md b/docs/user/07-channels-zones-vfo.md
+index 9bc9fa1..a619916 100644
+--- a/docs/user/07-channels-zones-vfo.md
++++ b/docs/user/07-channels-zones-vfo.md
+@@ -522,3 +522,11 @@ The radio checks the saved channel first and again after every two ordinary stop
+ retunes every two seconds. If the priority channel passes its usual receive filters, the scanner stays through the
+ call and reply delay. A quiet check returns to the interrupted channel. A single receiver can briefly interrupt
+ audio or miss a short transmission between checks. Select **Clear priority** on the same channel to disable it.
++
++## Scan controls
++
++In **Tools > Zone scan speed**, choose **VFO scan start** for a saved range. **Last frequency** remembers
++a stop separately on each VFO until power off. Set **Scan resume** to **Time**, **Carrier** or **Stop**.
++**Scan hold time** controls Time mode. **Resume after call** controls the delay after the signal ends.
++While scanning from Home, either arrow or a turn of the channel knob advances to the next stop without skipping it
++on the following sweep. Back ends the scan.
+diff --git a/docs/user/16-battery-and-power.md b/docs/user/16-battery-and-power.md
+index f4110f3..0ff476e 100644
+--- a/docs/user/16-battery-and-power.md
++++ b/docs/user/16-battery-and-power.md
+@@ -70,6 +70,9 @@ The backlight also comes on for what needs you:
+ 
+ ## Battery saver
+ 
++The channel editor shows **Use global** when the channel follows the radio setting. **Off** exempts that channel.
++In the web editor, check **No Power Saving** for the exemption. The global Off setting always wins.
++
+ **Settings > Power saving > Battery saver** puts the receiver to sleep on an idle FM channel. After 10 s without activity the
+ receiver sleeps and wakes for 100 ms at a time to listen. Any signal in a listening window wakes it fully. It is off
+ by default.
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index e0777db..07b9215 100644
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -393,6 +393,7 @@ RCORE   := radioCoreTest.c $(CORE)/radio/radio_sm.c $(CORE)/codeplug/codeplug_ke
+            $(CORE)/radio/pa_sweep.c $(CORE)/radio/pa_keyrun.c \
+            $(POSLIB) $(CORE)/ui/ui_svc_position.c $(CORE)/ui/i18n.c
+ 
++radioCoreTest: CFLAGS += -DCODEPLUG_DM32_EXPANDED=1
+ radioCoreTest: $(RCORE) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(CORE)/dmr/dmrDataService.h \
+                $(CORE)/ui/ui_svc.h
+ 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 -o $@ $(RCORE) -lm
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index 39cc9ea..6eb02b0 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -754,6 +754,19 @@ bool codeplug_channel(uint16_t n, channel_t *out)
+ 	codeplug_tag_apply(n, out);	// the real tag layer over the fake settings area: a live tag gives the kind
+ 	return true;
+ }
++#if CODEPLUG_DM32_EXPANDED
++static uint8_t linked;
++bool codeplug_scan_zone_set(int16_t i, bool on) { (void)i; (void)on; return false; }
++bool codeplug_scan_channel_set(uint16_t n, bool skip) { (void)n; (void)skip; return false; }
++bool codeplug_scan_zones(uint8_t *mask)
++{
++	if (mask) {
++		memset(mask, 0, CODEPLUG_SCAN_ZONE_BYTES);
++		mask[0] = linked;
++	}
++	return linked != 0;
++}
++#endif
+ uint16_t codeplug_zone_count(void) { return nzones; }
+ bool codeplug_zone(uint16_t i, zone_t *out)
+ {
+@@ -2004,6 +2017,12 @@ static void test_temp_bw_tone(void)
+ 	req(RREQ_VFO, 1);
+ 	CHECK(sm.view.ch.bw == RADIO_BW_12K5 && sm.view.temp == 0);
+ 	req(RREQ_BANDWIDTH, RADIO_BW_25K);
++	req(RREQ_TONE, radio_tone_arg(RADIO_TONE_RX, t100));
++	CHECK(hw.rx_tone.type == TONE_CTCSS && hw.rx_tone.value == 1000);
++	req(RREQ_TONE, radio_tone_arg(RADIO_TONE_RX, (subtone_t){ TONE_NONE, 0 }));
++	req(RREQ_VFO, 0);
++	req(RREQ_VFO, 1);
++	CHECK(sm.view.ch.rx_tone.type == TONE_NONE && hw.rx_tone.type == TONE_NONE);
+ 	req(RREQ_TONE, radio_tone_arg(RADIO_TONE_TX, (subtone_t){ TONE_CTCSS, 885 }));
+ 	CHECK(sm.view.ch.bw == RADIO_BW_25K && sm.view.ch.tx_tone.value == 885 && !sm.view.temporary);
+ 	CHECK(hw.rx_bw == RADIO_BW_25K && hw.rx_tone.type == TONE_NONE);
+@@ -6492,6 +6511,38 @@ static void test_dmr_data_glue(void)
+ #if CONFIG_SCAN
+ static void test_scan_all_receive_bands(void)
+ {
++#if CODEPLUG_DM32_EXPANDED
++	setup_codeplug();
++	zones[0].count = CODEPLUG_ZONE_MAX;
++	for (unsigned i = 1; i < CODEPLUG_ZONE_MAX; i++)
++		zones[0].channels[i] = 3; // empty
++	linked = 3;
++	start();
++	req(RREQ_SCAN, RSCAN_ZONE);
++	CHECK(sm.scan_seeking && sm.view.zone_index == 0);
++	req(RREQ_SCAN, RSCAN_CANCEL);
++	CHECK(!sm.scan_seeking && sm.view.scan == SCAN_OFF);
++	req(RREQ_SCAN, RSCAN_ZONE);
++	for (unsigned i = 0; i < 16 && sm.scan_seeking; i++)
++		run(RADIO_POLL_MS);
++	CHECK(sm.view.scan == SCAN_ZONE && sm.view.zone_index == 1 && sm.view.channel_number == 6);
++	req(RREQ_SCAN, RSCAN_CANCEL);
++	CHECK(sm.view.zone_index == 0 && sm.view.channel_number == 1);
++	linked = 0;
++#endif
++#if CONFIG_VFO_DMR
++	dmr_start(true);
++	req(RREQ_VFO, 1);
++	req(RREQ_MODE, RADIO_MODE_DMR);
++	req(RREQ_DMR_HEAR_ALL, 1);
++	radio_sm_request(&sm, &(radio_req_t){ RREQ_SCAN_VFO, 145000000, 145100000 }, now);
++	req(RREQ_SCAN, RSCAN_NEXT);
++	CHECK(sm.view.scan == SCAN_VFO && sm.view.dmr.hear_all_latch && sim.cc_filter == -1 && sim.locked_ts == 0);
++	run(RADIO_POLL_MS);
++	hear_call(true, 3100, 9997777, 7, 1, false);
++	CHECK(sm.view.scan_phase == SCAN_PH_HOLD && sm.view.dmr.state == RDMR_RX);
++	req(RREQ_SCAN, RSCAN_STOP);
++#endif
+ 	setup_codeplug();
+ 	start();
+ 	board_rx_ext_set(true);
+@@ -6518,6 +6569,20 @@ static void test_scan_all_receive_bands(void)
+ 	req(RREQ_SCAN, RSCAN_VFO);
+ 	CHECK(sm.view.scan == SCAN_VFO && sm.view.ch.rx_hz == 174000000);
+ 	req(RREQ_SCAN, RSCAN_CANCEL);
++	sm.set.scan_start = 1;
++	req(RREQ_VFO_SET, 400000000);
++	req(RREQ_SCAN, RSCAN_VFO);
++	CHECK(sm.view.ch.rx_hz == 400000000);
++	req(RREQ_SCAN, RSCAN_NEXT);
++	CHECK(sm.view.scan == SCAN_VFO && !sm.scan.skipped && sm.view.ch.rx_hz != 400000000);
++	uint32_t last = sm.view.ch.rx_hz;
++	req(RREQ_SCAN, RSCAN_STOP);
++	req(RREQ_VFO_SET, 174000000);
++	sm.set.scan_start = 2;
++	req(RREQ_SCAN, RSCAN_VFO);
++	CHECK(sm.view.ch.rx_hz == last);
++	req(RREQ_SCAN, RSCAN_CANCEL);
++	sm.set.scan_start = 0;
+ 	sm.set.scan_lo_hz = sm.set.scan_hi_hz = 0;
+ 	board_rx_ext_set(false);
+ 	req(RREQ_VFO_SET, 480000000);
+@@ -14790,6 +14855,8 @@ static void test_cw_rf(void)
+ 	for (unsigned wide = 0; wide < 2; ++wide) {
+ 		setup_codeplug();
+ 		chans[1].bw = wide ? RADIO_BW_25K : RADIO_BW_12K5;
++		chans[1].tx_tone = (subtone_t){ wide ? TONE_CTCSS : TONE_DCS, wide ? 1035 : 023 };
++		chans[1].tx_hz = 146340000;
+ 		start();
+ 		memset(&tone, 0, sizeof(tone));
+ 		sm.set.talk_permit = false;
+@@ -14798,6 +14865,8 @@ static void test_cw_rf(void)
+ 		CHECK(wide ? sm.view.cw.active : sm.view.cw.key_armed);
+ 		radio_sm_cw_send_text(&sm, "E", 1, cw_control_arg(20, 650, CW_SEND_TEXT), now);
+ 		CHECK(!sm.view.cw.active && !sm.view.cw.key_armed);
++		CHECK(hw.tx_hz == chans[1].tx_hz && hw.tx_tone.type == chans[1].tx_tone.type &&
++		      hw.tx_tone.value == chans[1].tx_tone.value);
+ 		CHECK(sm.view.cw.rf_tx && hw.keyed && hw.tx_bw == chans[1].bw && tone.hz == 650 && !tone.down);
+ 		run(165);
+ 		CHECK(tone.down);
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index 12c96ae..ccb4431 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -2708,6 +2708,7 @@ void ui_svc_apply(uint8_t id, int32_t value)
+ 	else if (id == UI_SET_VFO_SCAN_LOW || id == UI_SET_VFO_SCAN_HIGH)
+ 		sim_late[id - UI_SET_RAM_COUNT] = value;
+ }
++void ui_svc_scan_next(void) { view.scan_last_stop = 0; changed(); }
+ bool ui_svc_scan_skip(uint32_t target)
+ {
+ 	if (!target)
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index 43b6501..54c8570 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1644,6 +1644,7 @@ static const flow_t flows_k[] = {
+ 	{ "K a key set to the next zone", "", "zone+", "zone=1", 1, false },
+ 	{ "K a key set to the previous zone", "", "zone-", "zone=2", 1, false },
+ 	{ "K a key set to scan, from a menu", "ok 7", "scankey", "scanning=1", 1, false },
++	{ "K scan continue without skipping", "scankey", "up down", "scanning=1", 2, false },
+ 	{ "K scan skip without scan", "", "skipkey", "scanning=0 toast=Not_scanning", 1, false },
+ 	{ "K scan skip before any signal", "scankey", "skipkey", "scanning=1 toast=Nothing_to_skip_yet", 1, false },
+ 	{ "K scan skip on a received channel", "scankey rx:9991234,201,a", "skipkey",

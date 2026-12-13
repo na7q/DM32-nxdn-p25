@@ -19,6 +19,14 @@ profile. Do not substitute an unverified FD6818 register value or change
 deviation to imitate a narrower receive filter. Occupied bandwidth and actual
 filter response still require measurements on hardware.
 
+### D-STAR voice
+
+The TX audio update comes from [Jeff Gustafson, b50da3a8](https://github.com/jeffgus/DM32-nxdn-p25/releases/tag/v2026.12.13-b50da3a8).
+The +30 dB preamp precedes block peak limiting. Treble, the new default, cuts deep bass and emphasizes
+the upper voice band. Reselect Normal after an update to bypass EQ. Low cut and Bright keep their
+high-pass filters. The encoder adjusts voicing only for periodic frames clearly above the background.
+Compare the presets at a fixed mic gain on a second receiver. Physical verification is pending.
+
 ### Gaussian transmit waveform
 
 With D-STAR enabled, the DM32 sends the 4800-symbol/s stream through the
