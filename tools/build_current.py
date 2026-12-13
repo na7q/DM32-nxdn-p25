@@ -661,7 +661,7 @@ def main():
 	# WIRES-X acquisition and reply handling on YSF channels and the VFO
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'ysf-wiresx-reply.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'ysf-wiresx-soft-rx.patch', cwd=tree)
-	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'update-cat.patch', cwd=tree)
+	# Keep the RadioFoundry PC Loader banner and the separate startup image path.
 	run('git', 'apply', '-C1', PATCH_DIR / 'p25-adp.patch', cwd=tree)
 	if args.p25_phase2:
 		run('git', 'apply', '--binary', PATCH_DIR / 'p25-sync-entry.patch', cwd=tree)
