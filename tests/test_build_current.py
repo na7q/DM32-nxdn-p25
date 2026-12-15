@@ -39,6 +39,8 @@ class BuildTreeGuards(unittest.TestCase):
                 applied = [call.args[-1].name for call in run.call_args_list
                            if call.args[:3] == ('git', 'apply', '--binary')]
                 self.assertEqual(applied.count('capacity-plus.patch'), 1)
+                self.assertEqual(applied.count('air-grid-dtmf.patch'), 1)
+                self.assertEqual(applied.count('easy-controls.patch'), 1)
                 self.assertEqual(applied.count('factory-centered-scroll-ci.patch'), 1)
                 tracking = 'p25-phase2-rx-tracking.patch'
                 self.assertEqual(applied.count(tracking), int(bool(options)))
