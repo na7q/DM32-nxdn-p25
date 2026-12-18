@@ -57,6 +57,118 @@ diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
  	sc->vfo_mode = sm->view.ch.mode;
  #if CODEPLUG_DM32_ZONE_SCAN
  	sm->scan_seeking = false;
+@@ -7139,7 +7154,7 @@
+ 	if (sm->view.dtmf != 0) {
+ 		dtmf_end(sm, now_ms);
+ 	}
+-	sm->dtmf_next = 0;
++	sm->dtmf_count = 0;
+ #if CONFIG_DTMF_MEMORY
+ 	sm->dtmf_code[0] = 0;
+ 	sm->dtmf_pos = 0;
+@@ -7162,23 +7177,31 @@
+ 		sm->view.dtmf_ready = true;
+ 		changed(sm);
+ 	}
+-	if (sm->view.dtmf != 0 && !sm->dtmf_held && now_ms - sm->dtmf_on_ms >= RADIO_DTMF_MIN_MS) {
++	// Let a repeater acquire the carrier and any sub-audio before the first
++	// digit. Queue taps during this interval, without extending PTT.
++	bool split = radio_tx_frequency(&sm->view) != sm->view.ch.rx_hz;
++	if (split && now_ms - sm->tx_start_ms < RADIO_DTMF_LEAD_MS)
++		return;
++	uint32_t tone_ms = split ? RADIO_DTMF_RPT_MS : RADIO_DTMF_MIN_MS;
++	uint32_t gap_ms = split ? RADIO_DTMF_RPT_GAP_MS : RADIO_DTMF_GAP_MS;
++	if (sm->view.dtmf != 0 && !sm->dtmf_held && now_ms - sm->dtmf_on_ms >= tone_ms) {
+ 		dtmf_end(sm, now_ms);
+ 	}
+ #if CONFIG_DTMF_MEMORY
+-	if (!sm->view.dtmf && !sm->dtmf_next && sm->dtmf_code[sm->dtmf_pos] &&
+-	    (!sm->dtmf_off_ms || now_ms - sm->dtmf_off_ms >= RADIO_DTMF_GAP_MS)) {
++	if (!sm->view.dtmf && !sm->dtmf_count && sm->dtmf_code[sm->dtmf_pos] &&
++	    (!sm->dtmf_off_ms || now_ms - sm->dtmf_off_ms >= gap_ms)) {
+ 		dtmf_start(sm, sm->dtmf_code[sm->dtmf_pos++], false, now_ms);
+ 		if (!sm->view.dtmf)
+ 			dtmf_cancel(sm, now_ms);
+ 		return;
+ 	}
+ #endif
+-	if (sm->view.dtmf == 0 && sm->dtmf_next != 0 &&
+-			(sm->dtmf_off_ms == 0 || now_ms - sm->dtmf_off_ms >= RADIO_DTMF_GAP_MS)) {
+-		char d = sm->dtmf_next;
+-		sm->dtmf_next = 0;
+-		dtmf_start(sm, d, sm->dtmf_next_held, now_ms);
++	if (sm->view.dtmf == 0 && sm->dtmf_count != 0 &&
++			(sm->dtmf_off_ms == 0 || now_ms - sm->dtmf_off_ms >= gap_ms)) {
++		char d = sm->dtmf_queue[0];
++		sm->dtmf_count--;
++		memmove(sm->dtmf_queue, sm->dtmf_queue + 1, sm->dtmf_count);
++		dtmf_start(sm, d, !sm->dtmf_count && sm->dtmf_next_held, now_ms);
+ 	}
+ }
+ 
+@@ -7189,7 +7212,7 @@
+ 		if (sm->view.dtmf == digit) {
+ 			sm->dtmf_held = false;
+ 		}
+-		if (sm->dtmf_next == digit) {
++		if (sm->dtmf_count && sm->dtmf_queue[sm->dtmf_count - 1] == digit) {
+ 			sm->dtmf_next_held = false;
+ 		}
+ 		if (sm->view.state == RS_TX) {
+@@ -7204,13 +7227,12 @@
+ 	if (sm->view.dtmf == digit && sm->dtmf_held) {
+ 		return;		// the same key again (a repeated edge)
+ 	}
+-	if (sm->dtmf_next != 0) {
+-		return;		// one digit waits already: a third key in the rollover is dropped
+-	}
+-	// Another key down (rollover) ends the digit sounding once it has had its shortest length; this one waits for
+-	// that and the gap
++	// Keep released taps in order. A second key still down in the pending
++	// queue is a chord, not another completed tap.
++	if ((sm->dtmf_count && sm->dtmf_next_held) || sm->dtmf_count == sizeof sm->dtmf_queue)
++		return;
+ 	sm->dtmf_held = false;
+-	sm->dtmf_next = digit;
++	sm->dtmf_queue[sm->dtmf_count++] = digit;
+ 	sm->dtmf_next_held = true;
+ 	dtmf_poll(sm, now_ms);
+ }
+@@ -12525,7 +12547,7 @@
+ 	case RREQ_DTMF:
+ #if CONFIG_DTMF_MEMORY
+ 		if (req->arg & RADIO_DTMF_MEMORY) {
+-			if (dtmf_allowed(sm) && !sm->view.dtmf && !sm->dtmf_next &&
++			if (dtmf_allowed(sm) && !sm->view.dtmf && !sm->dtmf_count &&
+ 			    !sm->dtmf_code[sm->dtmf_pos] && codeplug_dtmf((uint8_t)req->arg, NULL, sm->dtmf_code)) {
+ 				sm->dtmf_pos = 0;
+ 				dtmf_poll(sm, now_ms);
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -550,7 +550,8 @@
+ 	uint8_t dtmf_pos;
+ #endif
+ 	bool dtmf_held;			// the key of the digit sounding (view.dtmf) is still down
+-	char dtmf_next;			// a digit waiting for the one sounding (or the gap) to end, 0 = none
++	char dtmf_queue[8];	// pending manual digits in keypad order
++	uint8_t dtmf_count;
+ 	bool dtmf_next_held;		// ... its key is still down
+ 	uint32_t dtmf_on_ms;		// the digit sounding started
+ 	uint32_t dtmf_off_ms;		// the last digit ended
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -172,6 +172,9 @@
+ typedef enum { RADIO_BATT_OK, RADIO_BATT_LOW, RADIO_BATT_CRITICAL } radio_batt_t;	// = batt_level_t
+ 
+ // DTMF (radio-features.md 3.7)
++#define RADIO_DTMF_LEAD_MS	300	// split FM only, measured from TX start
++#define RADIO_DTMF_RPT_MS	150
++#define RADIO_DTMF_RPT_GAP_MS	100
+ #define RADIO_DTMF_MIN_MS	100	// shortest tone: a quick tap still decodes
+ #define RADIO_DTMF_GAP_MS	60	// shortest pause between two digits: the same digit twice decodes as two
+ #define RADIO_DTMF_SHOWN	8	// digits of this transmission the view keeps (the TX screen shows them)
 diff --git a/core/radio/scan.h b/core/radio/scan.h
 --- a/core/radio/scan.h
 +++ b/core/radio/scan.h
@@ -219,3 +331,84 @@ diff --git a/tests/host/radioListenBandsTest.c b/tests/host/radioListenBandsTest
  	test_vfo_scan_receive_bands();
  #endif
  #if CONFIG_MONITOR_SCAN
+diff --git a/tests/host/radioFeaturesTest.c b/tests/host/radioFeaturesTest.c
+--- a/tests/host/radioFeaturesTest.c
++++ b/tests/host/radioFeaturesTest.c
+@@ -5296,6 +5296,55 @@
+ 	run(200);
+ }
+ #endif
++static void test_dtmf_repeater(void)
++{
++	start();
++	chans[2].tx_hz = 146340000;
++	req(RREQ_ZONE_POS, 1);
++	req(RREQ_PTT, 1);
++	run(50);
++	CHECK(sm.view.dtmf_ready && sm.view.state == RS_TX);
++	uint32_t keyed = sm.tx_start_ms;
++	const char *digits = "11*2#";
++	for (int i = 0; digits[i]; i++) {
++		dtmf(digits[i], true);
++		dtmf(digits[i], false);
++		run(30);
++	}
++	CHECK(hw.dtmf_n == 0);
++	run(1700);
++	CHECK(hw.dtmf_n == 5 && !memcmp(hw.dtmf_log, digits, 5));
++	CHECK(hw.dtmf_on[0] - keyed >= 300);
++	for (int i = 0; i < 5; i++) {
++		CHECK(hw.dtmf_off[i] - hw.dtmf_on[i] >= 150);
++		if (i)
++			CHECK(hw.dtmf_on[i] - hw.dtmf_off[i-1] >= 100);
++	}
++	req(RREQ_PTT, 0);
++	run(400);
++	req(RREQ_PTT, 1);
++	run(50);
++	dtmf('9', true);
++	dtmf('9', false);
++	req(RREQ_PTT, 0);
++	run(400);
++	req(RREQ_PTT, 1);
++	run(600);
++	CHECK(!hw.dtmf && hw.dtmf_n == 5);
++#if CONFIG_DTMF_MEMORY
++	req(RREQ_PTT, 0);
++	run(400);
++	req(RREQ_PTT, 1);
++	run(50);
++	req(RREQ_DTMF, RADIO_DTMF_MEMORY | 16);
++	run(1500);
++	CHECK(hw.dtmf_n == 9 && !memcmp(hw.dtmf_log + 5, "12#A", 4));
++	CHECK(hw.dtmf_on[5] - sm.tx_start_ms >= 300);
++#endif
++	req(RREQ_PTT, 0);
++	run(400);
++}
++
+ static void test_dtmf(void)
+ {
+ 	hal_radio_t radio_side = fake_radio;
+@@ -5716,6 +5765,7 @@
+ #if CONFIG_DTMF_MEMORY
+ 	test_dtmf_memory();
+ #endif
++	test_dtmf_repeater();
+ 	test_dtmf();
+ 	test_subtone_tail();
+ 	test_dtmf_tail();
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -3132,6 +3132,10 @@
+ 	CHECK(sm.view.state == RS_TX && sm.view.dtmf_ready);
+ 	CHECK(debuglink_radio_feature_op(DL_OP_DTMF, (const uint8_t[]){ 'D', 1 }, 2) == DL_ST_OK);
+ 	run(20);
++	// This VFO was copied from a split repeater channel. The debug link
++	// accepts the key immediately but RF must wait for the same lead as the keypad.
++	CHECK(!dtmf_on && !sm.view.dtmf && sm.view.dtmf_sent == 0);
++	run(RADIO_DTMF_LEAD_MS);
+ 	CHECK(dtmf_on == 'D' && sm.view.dtmf == 'D');
+ 	{
+ 		static char buf[2048];

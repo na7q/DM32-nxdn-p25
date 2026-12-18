@@ -36,6 +36,11 @@ def write_static_file(archive, name, data):
 
 def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "build/current"):
     strings = json.loads((ASSETS / "strings.json").read_text())
+    # Each editor feature's strings (strings-<feature>.json) are read after strings.json and may override its texts
+    for extra in sorted(ASSETS.glob("strings-*.json")):
+        more = json.loads(extra.read_text())
+        for lang in strings:
+            strings[lang].update(more.get(lang, {}))
     editor_source = firmware_tree / "site"
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp)
@@ -74,6 +79,16 @@ def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "b
         subprocess.run(["node", "--test", str(tree / "tests/capacity-plus.test.mjs")], check=True)
         shutil.copyfile(ASSETS / "p25-adp.test.mjs", tree / "tests/p25-adp.test.mjs")
         subprocess.run(["node", "--test", str(tree / "tests/p25-adp.test.mjs")], check=True)
+        # Channel networks: the Networks tab, a channel's network and hotspot prefix, the networks file and DMRGateway
+        # imports (records the firmware built with --extension networks reads)
+        git("apply", "-C1", str(ASSETS / "networks.patch"))
+        # The Channels tab's mode tabs: All, and a tab per mode with its own fields
+        git("apply", "-C1", str(ASSETS / "channel-tabs.patch"))
+        # Share the YSF channel format with the firmware tree. The offline editor has a separate CSV schema.
+        ysf_module = "static/js/codeplug/mode_ysf.js"
+        shutil.copyfile(editor_source / ysf_module, tree / ysf_module)
+        git("apply", "-C1", str(ASSETS / "ysf-room-csv.patch"))
+        subprocess.run(["node", "--test", str(tree / "tests/channel-tabs.test.mjs")], check=True)
         # The matching package uses the same default signal tools as this firmware.
         shutil.copyfile(ASSETS / "signal-tools-custommodes.js", tree / "static/js/flasher/custommodes.js")
         # The pinned editor predates the DM-36. Its offline catalog drives serial identification.
@@ -97,7 +112,8 @@ def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "b
             privacy_labels = json.loads((editor_source / f"i18n/{lang}.json").read_text())
             labels.update({key: value for key, value in privacy_labels.items()
                            if key.startswith(("editor.protected.", "editor.bulk_", "editor.keys.bulk_arc4",
-                                              "editor.csv.err.privacy_")) or key == "editor.csv.save_privacy"})
+                                              "editor.csv.err.privacy_", "editor.ysf.room"))
+                           or key in ("editor.csv.save_privacy", "editor.problem.ysf_room")})
             html = html[:mark.start(2)] + json.dumps(labels, ensure_ascii=False) + html[mark.end(2):]
             html = re.sub(r'<script[^>]*src="[^"]*/(?:pwa|kofi-supporters|visit-counter)\.js[^"]*"[^>]*></script>', "", html)
             p.write_text(html)
@@ -117,7 +133,7 @@ def package(out, source=URL, firmware_dir=ROOT / "dist", firmware_tree=ROOT / "b
         ysf_test.write_bytes((editor_source / "tests" / ysf_test.name).read_bytes())
         subprocess.run(["node", "--test", str(test_path), str(write_test), str(auto_test), str(transfer_test), str(ysf_test), str(tools_test),
                         str(tree / "generator/optional-read-pin.test.mjs"),
-                        str(tree / "tests/dm32-expanded.test.mjs")], check=True)
+                        str(tree / "tests/dm32-expanded.test.mjs"), str(tree / "tests/networks.test.mjs")], check=True)
         privacy_tests = []
         for name in ("editor", "csv", "protected-backup"):
             test_path = tree / "tests" / f"privacy-{name}.test.mjs"
